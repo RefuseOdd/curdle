@@ -105,7 +105,7 @@ priv fn vm_derive_u64(seed: str, fn_name: str, tag_name: str) -> u64 {
 }
 
 priv fn vm_build_opcode_perm(seed: str, fn_name: str) -> Vec<u64> {
-    let n: u64 = 38
+    let n: u64 = 40
     let perm: Vec<u64> = []
     let i: u64 = 0
     while i < n {
@@ -121,13 +121,6 @@ priv fn vm_build_opcode_perm(seed: str, fn_name: str) -> Vec<u64> {
         perm[r] = tmp
     }
     perm
-}
-
-@overflow(wrap)
-priv fn vm_keystream(k_mul: u64, k_lane: u64, k_seed: u64, k_mix: u64, pc: u64, lane: u64) -> u64 {
-    let x = pc * k_mul + lane * k_lane + k_seed
-    let y = x ^ (x >> 17)
-    y * k_mix
 }
 
 priv fn vm_find_matching_paren(s: str, lp: u64) -> Option<u64> {
