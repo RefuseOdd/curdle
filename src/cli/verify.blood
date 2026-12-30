@@ -40,33 +40,111 @@ pub fn exit_status_label(exit: std.sys.Exit) -> str {
     }
 }
 
-pub fn normalize_trap_stderr(raw: str) -> Option<(str, str)> {
-    let lines = raw.lines()
-    let prefix: Vec<str> = []
-    let i: u64 = 0
-    while i < lines.len() {
-        let l = lines[i]
-        if l.starts_with("blood trap: ") {
-            let after = l[12..l.len()]
-            let kind = try {
-                let in_pos = after.find(" in ")?
-                after[0..in_pos].trim().clone()
-            } catch {
-                std.NotFound { .. } => after.trim().clone(),
-            }
-            let detail = try {
-                let pc_pos = after.find(": ")?
-                after[pc_pos..after.len()].trim().clone()
-            } catch {
-                std.NotFound { .. } => "",
-            }
-            let sig = if detail.is_empty() { kind } else { "${kind}${detail}" }
-            return .Some((std.text.join(prefix, "\n"), sig))
-        }
-        prefix.push(l.clone())
-        i += 1
+priv fn is_backtrace_frame_line(line: str) -> bool {
+    let t = line.trim_start()
+    if !t.starts_with("#") || t.len() < 2 {
+        return false
     }
-    .None
+    let d = t.byte(1)
+    d >= '0' && d <= '9'
+}
+
+priv fn strip_trailing_backtrace(after_trap: str) -> str {
+    let pos: u64 = 0
+    if after_trap.starts_with("\r\n") {
+        pos = 2
+    } else if after_trap.starts_with("\n") {
+        pos = 1
+    } else {
+        return after_trap.clone()
+    }
+    let rest = after_trap[pos..after_trap.len()]
+    if rest.is_empty() {
+        return ""
+    }
+    let bt_len: u64 = 0
+    if rest.starts_with("backtrace:\r\n") {
+        bt_len = 12
+    } else if rest.starts_with("backtrace:\n") {
+        bt_len = 11
+    } else if rest == "backtrace:" {
+        return ""
+    } else {
+        return rest.clone()
+    }
+    let cur = pos + bt_len
+    while cur < after_trap.len() {
+        let line_end = try {
+            after_trap.find_from("\n", cur)?
+        } catch {
+            std.NotFound { .. } => after_trap.len(),
+        }
+        let line = after_trap[cur..line_end]
+        if is_backtrace_frame_line(line) {
+            cur = if line_end < after_trap.len() { line_end + 1 } else { after_trap.len() }
+        } else {
+            break
+        }
+    }
+    after_trap[cur..after_trap.len()].clone()
+}
+
+pub fn normalize_trap_stderr(raw: str) -> Option<(str, str, str)> {
+    let marker = "blood trap: "
+    let search_from: u64 = 0
+    let found = false
+    let best_idx: u64 = 0
+    let best_line_end: u64 = 0
+    let best_after = ""
+    let best_in_pos: u64 = 0
+    while search_from < raw.len() {
+        let idx = try {
+            raw.find_from(marker, search_from)?
+        } catch {
+            std.NotFound { .. } => break,
+        }
+        let line_end = try {
+            raw.find_from("\n", idx)?
+        } catch {
+            std.NotFound { .. } => raw.len(),
+        }
+        let content_end = if line_end > idx && raw.byte(line_end - 1) == '\r' {
+            line_end - 1
+        } else {
+            line_end
+        }
+        let after = raw[idx + marker.len()..content_end]
+        let has_in = try {
+            let in_pos = after.find(" in ")?
+            best_in_pos = in_pos
+            true
+        } catch {
+            std.NotFound { .. } => false,
+        }
+        if has_in {
+            found = true
+            best_idx = idx
+            best_line_end = line_end
+            best_after = after.clone()
+        }
+        search_from = idx + marker.len()
+    }
+    if !found {
+        return .None
+    }
+    let prefix = raw[0..best_idx].clone()
+    let kind = best_after[0..best_in_pos].trim().clone()
+    let loc_and_detail = best_after[best_in_pos + 4..best_after.len()]
+    let detail = try {
+        let pc_pos = loc_and_detail.find(": ")?
+        loc_and_detail[pc_pos..loc_and_detail.len()].trim().clone()
+    } catch {
+        std.NotFound { .. } => "",
+    }
+    let sig = if detail.is_empty() { kind } else { "${kind}${detail}" }
+    let after_trap = if best_line_end < raw.len() { raw[best_line_end..raw.len()].clone() } else { "" }
+    let suffix = strip_trailing_backtrace(after_trap)
+    .Some((prefix, sig, suffix))
 }
 
 pub fn verify_stderr_matches(
@@ -83,16 +161,20 @@ pub fn verify_stderr_matches(
     if strict_stderr || !strip_blame || plain_exit != "101" || obf_exit != "101" {
         return false
     }
-    let .Some((p_pre, p_sig)) = normalize_trap_stderr(plain_err) else { return false }
-    let .Some((o_pre, o_sig)) = normalize_trap_stderr(obf_err) else { return false }
-    p_pre == o_pre && p_sig == o_sig
+    let .Some((p_pre, p_sig, p_suf)) = normalize_trap_stderr(plain_err) else { return false }
+    let .Some((o_pre, o_sig, o_suf)) = normalize_trap_stderr(obf_err) else { return false }
+    p_pre == o_pre && p_sig == o_sig && p_suf == o_suf
 }
 
-priv fn is_timeout_io_error(err: std.sys.IoError, elapsed_ns: u64, timeout_ns: u64) -> bool {
+priv fn is_timeout_io_error(err: std.sys.IoError) -> bool {
     match err.kind {
         .TimedOut => true,
-        _ => elapsed_ns * 10 >= timeout_ns * 9,
+        _ => false,
     }
+}
+
+priv fn is_verify_reserved_flag(s: str) -> bool {
+    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--vm" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
 }
 
 pub fn parse_case_args(raw: str) -> Vec<str> {
@@ -165,7 +247,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             after_dash = true
             saw_dash = true
         } else if a == "--preset" {
-            if i + 1 >= args.len() {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
                 std.sys.Stdio.eprintln("curdle verify: --preset requires a value")
                 return 1
             }
@@ -178,7 +260,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
         } else if a == "--rename-pub" {
             cfg.rename_pub = true
         } else if a == "--vm" {
-            if i + 1 >= args.len() {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
                 std.sys.Stdio.eprintln("curdle verify: --vm requires a value")
                 return 1
             }
@@ -187,21 +269,21 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
         } else if a == "--tiny" {
             tiny = true
         } else if a == "--cc" {
-            if i + 1 >= args.len() {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
                 std.sys.Stdio.eprintln("curdle verify: --cc requires a value")
                 return 1
             }
             i += 1
             cc_override = args[i].clone()
         } else if a == "--seed" {
-            if i + 1 >= args.len() {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
                 std.sys.Stdio.eprintln("curdle verify: --seed requires a value")
                 return 1
             }
             i += 1
             cli_seed = args[i].clone()
         } else if a == "--seeds" {
-            if i + 1 >= args.len() {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
                 std.sys.Stdio.eprintln("curdle verify: --seeds requires a value")
                 return 1
             }
@@ -213,7 +295,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             }
             seeds_count = n
         } else if a == "--timeout" {
-            if i + 1 >= args.len() {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
                 std.sys.Stdio.eprintln("curdle verify: --timeout requires a value")
                 return 1
             }
@@ -225,7 +307,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             }
             timeout_secs = ts
         } else if a == "--case" {
-            if i + 1 >= args.len() {
+            if i + 1 >= args.len() || is_verify_reserved_flag(args[i + 1]) {
                 std.sys.Stdio.eprintln("curdle verify: --case requires a value")
                 return 1
             }
@@ -332,7 +414,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
                 plain_errs.push(pr.stderr)
             },
             .Err(ioe) => {
-                if is_timeout_io_error(ioe, elapsed, timeout_ns) {
+                if is_timeout_io_error(ioe) {
                     any_timeout = true
                     plain_exits.push("timeout")
                 } else {
@@ -400,7 +482,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             let (o_exit, o_out, o_err, o_fail_kind) = match orun_res {
                 .Ok(orun) => (exit_status_label(orun.status), orun.stdout, orun.stderr, ""),
                 .Err(ioe) => {
-                    if is_timeout_io_error(ioe, elapsed, timeout_ns) {
+                    if is_timeout_io_error(ioe) {
                         ("timeout", "", "", "timeout")
                     } else {
                         ("error", "", "", "launch_error")
@@ -432,7 +514,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             }
             let ex_ok = p_ex == o_exit
             let so_ok = plain_outs[cj] == o_out
-            let se_ok = verify_stderr_matches(p_ex, o_exit, plain_errs[cj], o_err, cfg.strip_blame, strict_stderr)
+            let se_ok = verify_stderr_matches(p_ex, o_exit, plain_errs[cj], o_err, cfg.strip_blame || tiny, strict_stderr)
             if ex_ok && so_ok && se_ok {
                 cases_passed += 1
             } else {
@@ -548,12 +630,27 @@ test "verify_stderr_matches normalizes stripped blood trap locations while rejec
     let obf_diff_idx = "before\nblood trap: bounds_check in ? (expr -1): index 98 out of bounds for len 5\n"
     let obf_diff_kind = "before\nblood trap: integer_overflow in ? (expr -1)\n"
     let obf_diff_pre = "OTHER\nblood trap: bounds_check in ? (expr -1): index 99 out of bounds for len 5\n"
+    let partial_plain = "progress...blood trap: division_by_zero in app.main at src/main.blood:5:9\nbacktrace:\n  #0 plain.exe+0x1\n"
+    let partial_obf = "progress...blood trap: division_by_zero in ? (expr -1)\nbacktrace:\n  #0 obf.exe+0x2\n"
+    let fake_a = "blood trap: user text\nblood trap: bounds_check in a\n"
+    let fake_b = "blood trap: user text\nblood trap: integer_overflow in b\n"
+    let blank_a = "\nblood trap: bounds_check in a\n"
+    let blank_b = "blood trap: bounds_check in b\n"
+    let crlf_a = "before\r\nblood trap: bounds_check in a\n"
+    let lf_b = "before\nblood trap: bounds_check in b\n"
+    let trail_a = "blood trap: bounds_check in a\nextra1\n"
+    let trail_b = "blood trap: bounds_check in b\nextra2\n"
 
     assert verify_stderr_matches("101", "101", plain_bounds, obf_bounds, true, false)
+    assert verify_stderr_matches("101", "101", partial_plain, partial_obf, true, false)
     assert !verify_stderr_matches("101", "101", plain_bounds, obf_bounds, true, true)
     assert !verify_stderr_matches("101", "101", plain_bounds, obf_bounds, false, false)
     assert !verify_stderr_matches("101", "101", plain_bounds, obf_diff_idx, true, false)
     assert !verify_stderr_matches("101", "101", plain_bounds, obf_diff_kind, true, false)
     assert !verify_stderr_matches("101", "101", plain_bounds, obf_diff_pre, true, false)
+    assert !verify_stderr_matches("101", "101", fake_a, fake_b, true, false)
+    assert !verify_stderr_matches("101", "101", blank_a, blank_b, true, false)
+    assert !verify_stderr_matches("101", "101", crlf_a, lf_b, true, false)
+    assert !verify_stderr_matches("101", "101", trail_a, trail_b, true, false)
     assert !verify_stderr_matches("1", "1", plain_bounds, obf_bounds, true, false)
 }

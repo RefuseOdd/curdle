@@ -97,6 +97,10 @@ pub fn render_build_summary(
     "${joined}\n"
 }
 
+priv fn format_failure_args(args: Vec<str>) -> str {
+    std.json.encode(args)
+}
+
 pub fn render_verify_report(
     ui: UiCtx,
     preset: str,
@@ -127,8 +131,8 @@ pub fn render_verify_report(
             "  rt markers:   plain=${p_rep.blood_runtime_markers_total}  obf=${o_rep.blood_runtime_markers_total}",
         ]
         for f in failures {
-            let args_disp = std.text.join(f.case_args, " ")
-            lines.push("  failure:      case #${f.case_index} seed=${f.seed} reason=${f.reason} plain=${f.plain_exit} obf=${f.obf_exit} args='${args_disp}'")
+            let args_disp = format_failure_args(f.case_args)
+            lines.push("  failure:      case #${f.case_index} seed=${f.seed} reason=${f.reason} plain=${f.plain_exit} obf=${f.obf_exit} args=${args_disp}")
         }
         if passed {
             lines.push("curdle verify: PASS")
@@ -138,7 +142,8 @@ pub fn render_verify_report(
     }
     let c = ui.color
     let badge = if passed { c_green(c, "PASS") } else { c_red(c, "FAIL") }
-    let ex_st = if p_exit == o_exit { c_green(c, "match") } else { c_red(c, "mismatch") }
+    let ex_ok = p_exit == o_exit && p_exit != "timeout" && p_exit != "error"
+    let ex_st = if ex_ok { c_green(c, "match") } else { c_red(c, "mismatch") }
     let so_st = if out_ok { c_green(c, "match") } else { c_red(c, "mismatch") }
     let se_st = if err_ok { c_green(c, "match") } else { c_red(c, "mismatch") }
     let cs_st = if cases_passed == cases_total { c_green(c, "${cases_passed}/${cases_total}") } else { c_red(c, "${cases_passed}/${cases_total}") }
@@ -156,8 +161,8 @@ pub fn render_verify_report(
         "  ${pad_right("rt markers", 14)}${pad_right("${p_rep.blood_runtime_markers_total}", 14)}${o_rep.blood_runtime_markers_total}",
     ]
     for f in failures {
-        let args_disp = std.text.join(f.case_args, " ")
-        lines.push("  ${c_red(c, "fail")}  case #${f.case_index}  ${c_dim(c, "seed")} ${f.seed}  ${f.reason}  ${c_dim(c, "(plain=${f.plain_exit} obf=${f.obf_exit}, args='${args_disp}')")}")
+        let args_disp = format_failure_args(f.case_args)
+        lines.push("  ${c_red(c, "fail")}  case #${f.case_index}  ${c_dim(c, "seed")} ${f.seed}  ${f.reason}  ${c_dim(c, "(plain=${f.plain_exit} obf=${f.obf_exit}, args=${args_disp})")}")
     }
     let joined = std.text.join(lines, "\n")
     "${joined}\n"

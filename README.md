@@ -166,7 +166,7 @@ pub fn _c3055132bdee71d82(key: str, user_id: u64) -> str {
 | `--vm <FN>` | `build`, `verify`, `ir` | Runs chosen functions (integers, `str` inputs, `phi`, direct helper calls) inside the bytecode VM (repeatable) |
 | `--tiny` | `build`, `verify` | Optimizes for a smaller binary (`--opt z`) |
 | `--seed <HEX>` / `--seeds <N>` | `build`, `verify`, `source`, `package`, `ir` | Uses a fixed seed or tests `N` random seeds (`verify`) |
-| `--case <ARGS>` / `--timeout <SECS>` / `--strict-stderr` / `--json` | `verify` | Runs multiple argument cases, sets per-case timeout, enforces raw trap stderr comparison, or outputs JSON with failing seeds/cases |
+| `--case <ARGS>` / `--timeout <SECS>` / `--strict-stderr` / `--json` | `verify` | Runs multiple argument cases, sets per-case timeout, enforces raw stderr comparison (fails on traps that print backtraces), or outputs JSON with failing seeds/cases |
 | `--min-len <N>` | `inspect` | Sets the minimum string length to count (default: `5`) |
 | `--deny <STR>` / `--fail-on-leak` / `--max-paths <N>` / `--max-markers <N>` / `--json` | `inspect` | Fails CI (exit `1`) on leaked secrets, `.blood` paths, or runtime markers, or outputs JSON |
 | `--map <PATH>` / `--build-id <ID>` | `reverse` | Picks the map file and checks that it matches the binary |
