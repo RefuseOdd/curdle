@@ -9,10 +9,10 @@ pub fn render_usage(ui: UiCtx) -> str {
             Usage:
               curdle init [--force]
               curdle source <IN.blood> -o <OUT.blood> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out curdle-map.json]
-              curdle ir <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--vm FN] [--seed HEX] [--map-out curdle-map.json]
+              curdle ir <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--protect FN] [--vm FN] [--seed HEX] [--map-out curdle-map.json]
               curdle package <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out curdle-map.json]
-              curdle build [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]
-              curdle verify [ENTRY] [--preset standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]
+              curdle build [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]
+              curdle verify [ENTRY] [--preset standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]
               curdle inspect <BINARY> [--min-len N] [--deny STR] [--max-paths N] [--max-markers N] [--fail-on-leak] [--json]
               curdle reverse <CRASH_LOG> [--map curdle-map.json] [--build-id ID]
             """
@@ -24,11 +24,11 @@ pub fn render_usage(ui: UiCtx) -> str {
         "",
         h_use,
         "  ${c_cyan(c, "curdle init")}     [--force]",
-        "  ${c_cyan(c, "curdle build")}    [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]",
-        "  ${c_cyan(c, "curdle verify")}   [ENTRY] [--preset standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]",
+        "  ${c_cyan(c, "curdle build")}    [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]",
+        "  ${c_cyan(c, "curdle verify")}   [ENTRY] [--preset standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]",
         "  ${c_cyan(c, "curdle source")}   <IN.blood> -o <OUT.blood> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
         "  ${c_cyan(c, "curdle package")}  <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
-        "  ${c_cyan(c, "curdle ir")}       <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--vm FN] [--seed HEX] [--map-out PATH]",
+        "  ${c_cyan(c, "curdle ir")}       <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--protect FN] [--vm FN] [--seed HEX] [--map-out PATH]",
         "  ${c_cyan(c, "curdle inspect")}  <BINARY> [--min-len N] [--deny STR] [--max-paths N] [--max-markers N] [--fail-on-leak] [--json]",
         "  ${c_cyan(c, "curdle reverse")}  <CRASH_LOG> [--map curdle-map.json] [--build-id ID]",
     ]
@@ -74,8 +74,9 @@ pub fn render_build_summary(
     build_id: str,
     map_out: str,
 ) -> str {
+    let show_harden_stats = totals[0] > 0 && (preset == .Hardened || totals[0] > totals[9])
     if !ui.tty && !ui.color {
-        let ir_line = if preset == .Hardened && totals[0] > 0 {
+        let ir_line = if show_harden_stats {
             "curdle ir: flattened ${totals[1]}/${totals[0]} user fns (vm=${totals[9]}, skipped: small=${totals[2]}, phi=${totals[3]}, ssa=${totals[4]}, other=${totals[5]}), mba=${totals[6]}, consts=${totals[7]}, qstr_globals=${totals[8]}, addr_entries=${addr_entries}, build_id=${build_id}, map -> ${map_out}\n"
         } else {
             "curdle ir: ir_renamed=${ir_renamed}, vm=${totals[9]}, qstr_globals=${totals[8]}, addr_entries=${addr_entries}, build_id=${build_id}, map -> ${map_out}\n"
@@ -84,7 +85,7 @@ pub fn render_build_summary(
     }
     let c = ui.color
     let lines: Vec<str> = []
-    if preset == .Hardened && totals[0] > 0 {
+    if show_harden_stats {
         let vm_str = if totals[9] > 0 { "  ${c_cyan(c, "${totals[9]} vm")}" } else { "" }
         lines.push("  ${c_dim(c, pad_right("llvm ir", 10))}${c_bold(c, "${totals[1]}/${totals[0]}")} flattened${vm_str}  ${totals[6]} mba  ${totals[7]} consts  ${c_dim(c, "qstr=${totals[8]}")}")
     } else {

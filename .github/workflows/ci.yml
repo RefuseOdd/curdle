@@ -97,6 +97,7 @@ jobs:
           }
           EOF
           cd /tmp/e2e
+          "$GITHUB_WORKSPACE/curdle" verify --preset standard --protect check --case "ADMINKEY" --case "OOB"
           "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "OOB" --case "" --seeds 2
           "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o e2e-obf
           "$GITHUB_WORKSPACE/curdle" inspect e2e-obf --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING

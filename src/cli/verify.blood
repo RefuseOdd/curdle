@@ -193,7 +193,7 @@ priv fn is_timeout_io_error(err: std.sys.IoError) -> bool {
 }
 
 priv fn is_verify_reserved_flag(s: str) -> bool {
-    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--vm" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
+    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--vm" || s == "--protect" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
 }
 
 pub fn parse_case_args(raw: str) -> Vec<str> {
@@ -285,6 +285,13 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             }
             i += 1
             cfg.vm_functions.push(args[i].clone())
+        } else if a == "--protect" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                std.sys.Stdio.eprintln("curdle verify: --protect requires a value")
+                return 1
+            }
+            i += 1
+            cfg.protect_functions.push(args[i].clone())
         } else if a == "--tiny" {
             tiny = true
         } else if a == "--cc" {

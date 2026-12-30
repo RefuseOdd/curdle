@@ -63,8 +63,10 @@ priv fn parse_inline_str_array(val: str, mut out: Vec<str>) -> bool {
 pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } {
     let cfg = default_config()
     let in_exclude = false
+    let in_protect = false
     let in_vm_funcs = false
     let custom_excludes: Vec<str> = []
+    let custom_protect: Vec<str> = []
     let custom_vm_funcs: Vec<str> = []
     let saw_exclude = false
 
@@ -74,13 +76,13 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
         if trimmed.is_empty() {
             continue
         }
-        if trimmed.starts_with("[") && !in_exclude && !in_vm_funcs {
+        if trimmed.starts_with("[") && !in_exclude && !in_protect && !in_vm_funcs {
             if trimmed != "[passes]" && trimmed != "[symbols]" {
                 fail ConfigError { message: "unknown config section '${trimmed}'" }
             }
             continue
         }
-        if in_exclude || in_vm_funcs {
+        if in_exclude || in_protect || in_vm_funcs {
             let line_for_items = trimmed.clone()
             let closing = trimmed.contains("]")
             if closing {
@@ -99,6 +101,8 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
                     }
                     if in_exclude {
                         custom_excludes.push(s)
+                    } else if in_protect {
+                        custom_protect.push(s)
                     } else {
                         custom_vm_funcs.push(s)
                     }
@@ -106,6 +110,7 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
             }
             if closing {
                 in_exclude = false
+                in_protect = false
                 in_vm_funcs = false
             }
             continue
@@ -161,6 +166,16 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
             } else {
                 fail ConfigError { message: "invalid exclude value: '${val}'" }
             }
+        } else if key == "protect" {
+            if val.starts_with("[") && val.ends_with("]") {
+                if !parse_inline_str_array(val, mut custom_protect) {
+                    fail ConfigError { message: "invalid inline protect array: '${val}'" }
+                }
+            } else if val == "[" {
+                in_protect = true
+            } else {
+                fail ConfigError { message: "invalid protect value: '${val}'" }
+            }
         } else if key == "vm_functions" {
             if val.starts_with("[") && val.ends_with("]") {
                 if !parse_inline_str_array(val, mut custom_vm_funcs) {
@@ -176,12 +191,13 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
         }
     }
 
-    if in_exclude || in_vm_funcs {
+    if in_exclude || in_protect || in_vm_funcs {
         fail ConfigError { message: "unterminated array in config (missing ']')" }
     }
     if saw_exclude {
         cfg.exclude = custom_excludes
     }
+    cfg.protect_functions = custom_protect
     cfg.vm_functions = custom_vm_funcs
     cfg
 }
@@ -268,20 +284,36 @@ test "parse_config_toml_strict supports inline arrays, empty arrays, trailing co
     assert match_vm_targets(cfg_strict, "s1", "blood$$v3_x_a.check$$99").is_empty()
     assert match_vm_targets(cfg_strict, "s1", "blood$$v3_v3.a.check$$99").is_empty()
     assert match_vm_targets(cfg_strict, "s1", "blood$$v3_a.check$$99").len() == 1
+
+    let cfg_prot_toml = parse_config_toml_strict("[symbols]\nprotect = [\"auth.\", \"license.verify\"]\n")?
+    assert cfg_prot_toml.protect_functions.len() == 2
+    assert cfg_prot_toml.protect_functions[0] == "auth."
+    assert cfg_prot_toml.protect_functions[1] == "license.verify"
+
+    let cfg_prot_multi = parse_config_toml_strict("[symbols]\nprotect = [\n  \"auth.\",\n  \"check_key\"\n]\n")?
+    assert cfg_prot_multi.protect_functions.len() == 2
+    assert match_protect_targets(cfg_prot_multi, "s1", "blood$$app_auth.jwt.verify$$99").contains("auth.")
+    assert match_protect_targets(cfg_prot_multi, "s1", "blood$$app_my_auth.verify$$99").is_empty()
+    let mangled_ck = mangle_symbol("s1", "check_key")
+    assert match_protect_targets(cfg_prot_multi, "s1", "blood$$app_app.${mangled_ck}$$99").contains("check_key")
 }
 
-test "cache_key changes when preset, seed, or excludes change" {
+test "cache_key changes when preset, seed, excludes, or protect change" {
     let c1 = default_config()
     let c2 = default_config()
     c2.preset = .Hardened
     let c3 = default_config()
     c3.exclude.push("hot_loop")
+    let c4 = default_config()
+    c4.protect_functions.push("auth.")
     let k1 = cache_key(c1, "seed-1")
     let k2 = cache_key(c2, "seed-1")
     let k3 = cache_key(c1, "seed-2")
     let k4 = cache_key(c3, "seed-1")
+    let k5 = cache_key(c4, "seed-1")
     assert k1.len() == 16
     assert k1 != k2
     assert k1 != k3
     assert k1 != k4
+    assert k1 != k5
 }

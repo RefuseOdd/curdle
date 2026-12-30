@@ -87,9 +87,14 @@ priv fn vm_ns_matches(ns_part: str, pat_ns: str) -> bool {
     pat_ns == cand_pkg || pat_ns.starts_with("${cand_pkg}.")
 }
 
-pub fn match_vm_targets(cfg: CurdleConfig, seed: str, symbol: str) -> Vec<str> {
+priv fn match_fn_targets(
+    targets: Vec<str>,
+    seed: str,
+    symbol: str,
+    allow_ns_prefix: bool,
+) -> Vec<str> {
     let matched: Vec<str> = []
-    if cfg.vm_functions.is_empty() {
+    if targets.is_empty() {
         return matched
     }
     if symbol.starts_with("llvm.")
@@ -128,8 +133,22 @@ pub fn match_vm_targets(cfg: CurdleConfig, seed: str, symbol: str) -> Vec<str> {
         ""
     }
 
-    for pat in cfg.vm_functions {
-        let hit = if symbol == pat || core == pat {
+    for pat in targets {
+        if pat.is_empty() {
+            continue
+        }
+        let hit = if allow_ns_prefix && pat.ends_with(".") {
+            let pat_ns = pat[0..(pat.len() - 1)]
+            if pat_ns.is_empty() {
+                false
+            } else {
+                core.starts_with(pat)
+                    || ns_part == pat_ns
+                    || ns_part.starts_with(pat)
+                    || vm_ns_matches(ns_part, pat_ns)
+                    || ns_prefix_excluded(core, pat)
+            }
+        } else if symbol == pat || core == pat {
             true
         } else {
             let pat_dot: u64 = 0
@@ -156,5 +175,13 @@ pub fn match_vm_targets(cfg: CurdleConfig, seed: str, symbol: str) -> Vec<str> {
         }
     }
     matched
+}
+
+pub fn match_vm_targets(cfg: CurdleConfig, seed: str, symbol: str) -> Vec<str> {
+    match_fn_targets(cfg.vm_functions, seed, symbol, false)
+}
+
+pub fn match_protect_targets(cfg: CurdleConfig, seed: str, symbol: str) -> Vec<str> {
+    match_fn_targets(cfg.protect_functions, seed, symbol, true)
 }
 
