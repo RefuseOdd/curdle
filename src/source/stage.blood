@@ -173,6 +173,26 @@ priv fn clean_stale_decoders(dir: str) needs { std.sys.Fs } fails { std.sys.IoEr
     }
 }
 
+priv fn filter_ns_renames(
+    ns_fn_keys: Vec<str>,
+    ns_fn_entries: Vec<SymbolEntry>,
+    file_ns: str,
+) -> Vec<SymbolEntry> {
+    let out: Vec<SymbolEntry> = []
+    let prefix = "${file_ns}::"
+    let i: u64 = 0
+    while i < ns_fn_keys.len() {
+        if ns_fn_keys[i].starts_with(prefix) {
+            out.push(SymbolEntry {
+                obfuscated: ns_fn_entries[i].obfuscated.clone(),
+                original: ns_fn_entries[i].original.clone(),
+            })
+        }
+        i += 1
+    }
+    out
+}
+
 pub fn obfuscate_package_dir(
     cfg: CurdleConfig,
     seed: str,
@@ -215,16 +235,37 @@ pub fn obfuscate_package_dir(
         }
     }
 
-    let seen: Vec<str> = []
-    let rename_list: Vec<SymbolEntry> = []
+    let all_seen_obf: Vec<str> = []
+    let all_renamed: Vec<SymbolEntry> = []
+    let ns_fn_keys: Vec<str> = []
+    let ns_fn_entries: Vec<SymbolEntry> = []
     let ns_const_keys: Vec<str> = []
     let ns_const_names: Vec<str> = []
 
     for rel in blood_files {
         let src_p = std.path.join(src_dir, rel)
         let content = std.sys.Fs.read_text(src_p)?
-        collect_priv_fns(cfg, seed, content, blocked, mut seen, mut rename_list)
         let file_ns = extract_namespace(content) ?? ""
+        let file_seen: Vec<str> = []
+        let file_fns: Vec<SymbolEntry> = []
+        collect_priv_fns(cfg, seed, content, blocked, mut file_seen, mut file_fns)
+        for fe in file_fns {
+            let fkey = "${file_ns}::${fe.original}"
+            if !ns_fn_keys.contains(fkey) {
+                ns_fn_keys.push(fkey)
+                ns_fn_entries.push(SymbolEntry {
+                    obfuscated: fe.obfuscated.clone(),
+                    original: fe.original.clone(),
+                })
+            }
+            if !all_seen_obf.contains(fe.obfuscated) {
+                all_seen_obf.push(fe.obfuscated.clone())
+                all_renamed.push(SymbolEntry {
+                    obfuscated: fe.obfuscated.clone(),
+                    original: fe.original.clone(),
+                })
+            }
+        }
         let file_consts: Vec<str> = []
         collect_priv_const_strs(cfg, content, const_blocked, mut file_consts)
         for cn in file_consts {
@@ -250,6 +291,7 @@ pub fn obfuscate_package_dir(
         std.sys.Fs.make_dir_all(parent)?
         let content = std.sys.Fs.read_text(src_p)?
         let file_ns = extract_namespace(content) ?? ""
+        let file_rename_list = filter_ns_renames(ns_fn_keys, ns_fn_entries, file_ns)
         let file_const_fns: Vec<str> = []
         let ci: u64 = 0
         while ci < ns_const_keys.len() {
@@ -258,7 +300,7 @@ pub fn obfuscate_package_dir(
             }
             ci += 1
         }
-        let res = obfuscate_blood_file_with_map(cfg, seed, content, rename_list, file_const_fns, false, mut str_idx)
+        let res = obfuscate_blood_file_with_map(cfg, seed, content, file_rename_list, file_const_fns, false, mut str_idx)
         std.sys.write_text(dst_p, res.source)?
         if res.strings_encrypted > 0 {
             if extract_namespace(content) is .Some(ns) {
@@ -301,7 +343,7 @@ pub fn obfuscate_package_dir(
     PackageObfReport {
         files_obfuscated: blood_files.len(),
         namespaces_seen: namespaces.len(),
-        renamed: rename_list,
+        renamed: all_renamed,
         strings_encrypted: total_enc,
         strings_skipped: total_skip,
     }
@@ -310,6 +352,51 @@ pub fn obfuscate_package_dir(
 test "extract_namespace handles dotted namespaces" {
     assert extract_namespace("namespace app.auth.jwt\npub fn f() {}\n") == .Some("app.auth.jwt")
     assert extract_namespace("namespace demo\n") == .Some("demo")
+}
+
+test "filter_ns_renames scopes private function renames per namespace" {
+    let auth_src = "namespace auth\npriv fn skip_me() -> u64 { 1 }\npub fn a() -> u64 { skip_me() }\n"
+    let my_auth_src = "namespace my_auth\npriv fn skip_me() -> u64 { 2 }\npub fn b() -> u64 { skip_me() }\n"
+    let cfg = default_config()
+    cfg.exclude.push("auth.skip_me")
+    let blocked: Vec<str> = []
+    let ns_fn_keys: Vec<str> = []
+    let ns_fn_entries: Vec<SymbolEntry> = []
+    for src in [auth_src.clone(), my_auth_src.clone()] {
+        let fns_seen: Vec<str> = []
+        let fns_out: Vec<SymbolEntry> = []
+        let fns = extract_namespace(src) ?? ""
+        collect_priv_fns(cfg, "seed-ns", src, blocked, mut fns_seen, mut fns_out)
+        for fe in fns_out {
+            ns_fn_keys.push("${fns}::${fe.original}")
+            ns_fn_entries.push(SymbolEntry {
+                obfuscated: fe.obfuscated.clone(),
+                original: fe.original.clone(),
+            })
+        }
+    }
+    let idx: u64 = 0
+    let empty_consts: Vec<str> = []
+    let auth_res = obfuscate_blood_file_with_map(
+        cfg,
+        "seed-ns",
+        auth_src,
+        filter_ns_renames(ns_fn_keys, ns_fn_entries, "auth"),
+        empty_consts,
+        false,
+        mut idx,
+    )
+    let my_auth_res = obfuscate_blood_file_with_map(
+        cfg,
+        "seed-ns",
+        my_auth_src,
+        filter_ns_renames(ns_fn_keys, ns_fn_entries, "my_auth"),
+        empty_consts,
+        false,
+        mut idx,
+    )
+    assert auth_res.source.contains("priv fn skip_me()")
+    assert !my_auth_res.source.contains("priv fn skip_me()")
 }
 
 test "extract_package_name reads package.blood name" {
