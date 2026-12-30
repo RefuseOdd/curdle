@@ -24,19 +24,23 @@ priv fn cmd_build(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sys.
         } else if a == "--rename-pub" {
             cfg.rename_pub = true
         } else if a == "--vm" {
-            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
-                std.sys.Stdio.eprintln("curdle build: --vm requires a value")
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle build: --vm requires a valid target name")
                 return 1
             }
             i += 1
-            cfg.vm_functions.push(args[i].clone())
+            if !cfg.vm_functions.contains(args[i]) {
+                cfg.vm_functions.push(args[i].clone())
+            }
         } else if a == "--protect" {
-            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
-                std.sys.Stdio.eprintln("curdle build: --protect requires a value")
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle build: --protect requires a valid target name")
                 return 1
             }
             i += 1
-            cfg.protect_functions.push(args[i].clone())
+            if !cfg.protect_functions.contains(args[i]) {
+                cfg.protect_functions.push(args[i].clone())
+            }
         } else if a == "--seed" && i + 1 < args.len() {
             i += 1
             cli_seed = args[i].clone()

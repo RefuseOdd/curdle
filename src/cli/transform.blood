@@ -151,19 +151,23 @@ priv fn cmd_ir(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
             }
             cfg.preset = p
         } else if a == "--vm" {
-            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
-                std.sys.Stdio.eprintln("curdle ir: --vm requires a value")
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle ir: --vm requires a valid target name")
                 return 1
             }
             i += 1
-            cfg.vm_functions.push(args[i].clone())
+            if !cfg.vm_functions.contains(args[i]) {
+                cfg.vm_functions.push(args[i].clone())
+            }
         } else if a == "--protect" {
-            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
-                std.sys.Stdio.eprintln("curdle ir: --protect requires a value")
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle ir: --protect requires a valid target name")
                 return 1
             }
             i += 1
-            cfg.protect_functions.push(args[i].clone())
+            if !cfg.protect_functions.contains(args[i]) {
+                cfg.protect_functions.push(args[i].clone())
+            }
         } else if a == "--seed" && i + 1 < args.len() {
             i += 1
             cli_seed = args[i].clone()

@@ -207,12 +207,16 @@ priv fn run_curdle_build(
         return 1
     }
 
+    let pkg_name_detected = ""
+    if has_pkg {
+        let pkg_text = std.sys.Fs.read_text("package.blood")?
+        pkg_name_detected = extract_package_name(pkg_text) ?? ""
+    }
     let final_output = output.clone()
     if final_output.is_empty() {
         if has_pkg {
-            let pkg_text = std.sys.Fs.read_text("package.blood")?
-            let pkg_name = extract_package_name(pkg_text) ?? "app"
-            final_output = "${pkg_name}${std.os.EXE_SUFFIX}"
+            let out_base = if pkg_name_detected.is_empty() { "app" } else { pkg_name_detected.clone() }
+            final_output = "${out_base}${std.os.EXE_SUFFIX}"
         } else if default_workspace_output(entry) is .Some(ws_out) {
             final_output = ws_out
         } else {
@@ -302,6 +306,9 @@ priv fn run_curdle_build(
     }
     if !cfg.protect_functions.is_empty() {
         overrides.push((ENV_PROTECT_FUNCS, std.text.join(cfg.protect_functions, ",")))
+    }
+    if !pkg_name_detected.is_empty() {
+        overrides.push((ENV_PKG_NAME, pkg_name_detected.clone()))
     }
     if std.sys.Fs.exists("curdle.toml")? {
         let abs_cfg = std.sys.Fs.resolve("curdle.toml")?

@@ -9,6 +9,7 @@ pub const ENV_MAP_OUT: str = "CURDLE_MAP_OUT"
 pub const ENV_SHIM_DIR: str = "CURDLE_SHIM_DIR"
 pub const ENV_VM_FUNCS: str = "CURDLE_VM_FUNCS"
 pub const ENV_PROTECT_FUNCS: str = "CURDLE_PROTECT_FUNCS"
+pub const ENV_PKG_NAME: str = "CURDLE_PKG_NAME"
 
 @derive(std.Eq)
 pub enum ClangInvocation {
@@ -179,6 +180,11 @@ pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std
                                 cfg.vm_functions.push(fn_pat.clone())
                             }
                         }
+                    }
+                }
+                if std.sys.Env.var(ENV_PKG_NAME) is .Some(pkg_name) {
+                    if !pkg_name.is_empty() {
+                        cfg.package_name = pkg_name.clone()
                     }
                 }
                 if std.sys.Env.var(ENV_PROTECT_FUNCS) is .Some(prot_csv) {

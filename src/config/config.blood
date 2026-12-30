@@ -29,6 +29,7 @@ pub fn parse_preset(s: str) -> Option<Preset> {
 pub struct CurdleConfig {
     pub preset: Preset,
     pub seed: str,
+    pub package_name: str,
     pub strip_blame: bool,
     pub rename_symbols: bool,
     pub rename_pub: bool,
@@ -57,6 +58,7 @@ pub fn default_config() -> CurdleConfig {
     CurdleConfig {
         preset: .Standard,
         seed: "",
+        package_name: "",
         strip_blame: true,
         rename_symbols: true,
         rename_pub: false,

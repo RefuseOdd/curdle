@@ -528,7 +528,7 @@ test "standard preset with protect hardens only targeted functions while respect
         """
     let cfg = default_config()
     cfg.preset = .Standard
-    cfg.exclude.push("excluded_fn")
+    cfg.exclude.push("auth.excluded_fn")
     cfg.protect_functions.push("auth.")
     let res = obfuscate_llvm_ir(cfg, "seed-prot", sample)
     assert res.user_functions_total == 1

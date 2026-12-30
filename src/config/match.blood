@@ -1,110 +1,6 @@
 namespace curdle
 
-priv fn extract_bare_ir_fn_name(symbol: str) -> str {
-    let base = if symbol.starts_with("blood$") {
-        let rest = symbol[6..symbol.len()]
-        let end = rest.find("$") catch { NotFound => rest.len() }
-        rest[0..end].clone()
-    } else {
-        symbol.clone()
-    }
-    let last_dot: u64 = 0
-    let found_dot = false
-    let i: u64 = 0
-    while i < base.len() {
-        if base.byte(i) == '.' {
-            last_dot = i
-            found_dot = true
-        }
-        i += 1
-    }
-    if found_dot && last_dot + 1 < base.len() {
-        return base[(last_dot + 1)..base.len()].clone()
-    }
-    base.clone()
-}
-
-priv fn ns_prefix_excluded(stripped: str, pat: str) -> bool {
-    if !pat.ends_with(".") || pat.len() < 2 {
-        return false
-    }
-    let needle = "_${pat}"
-    let pos = stripped.find(needle) catch { NotFound => return false }
-    if pos == 0 {
-        return false
-    }
-    let prefix = stripped[0..pos]
-    if prefix.contains(".") {
-        return false
-    }
-    if !prefix.contains("_") {
-        return true
-    }
-    let first_dot = pat.find(".") catch { NotFound => pat.len() }
-    let first_seg = pat[0..first_dot]
-    prefix == first_seg || prefix.starts_with("${first_seg}_")
-}
-
-pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
-    let stripped = if symbol.starts_with("blood$") {
-        symbol[6..symbol.len()]
-    } else {
-        symbol[0..symbol.len()]
-    }
-    let bare = extract_bare_ir_fn_name(symbol)
-    for pat in cfg.exclude {
-        if pat.ends_with(".") || pat.ends_with("_") {
-            if symbol.starts_with(pat) || stripped.starts_with(pat) || ns_prefix_excluded(stripped, pat) {
-                return true
-            }
-        } else {
-            if symbol == pat || stripped == pat || bare == pat {
-                return true
-            }
-        }
-    }
-    false
-}
-
-priv fn vm_ns_matches(ns_part: str, pat_ns: str) -> bool {
-    if ns_part.is_empty() || pat_ns.is_empty() {
-        return false
-    }
-    if ns_part == pat_ns {
-        return true
-    }
-    let suffix = "_${pat_ns}"
-    if !ns_part.ends_with(suffix) || ns_part.len() <= suffix.len() {
-        return false
-    }
-    let cand_pkg = ns_part[0..(ns_part.len() - suffix.len())]
-    if cand_pkg.contains(".") {
-        return false
-    }
-    if !cand_pkg.contains("_") {
-        return true
-    }
-    pat_ns == cand_pkg || pat_ns.starts_with("${cand_pkg}.")
-}
-
-priv fn match_fn_targets(
-    targets: Vec<str>,
-    seed: str,
-    symbol: str,
-    allow_ns_prefix: bool,
-) -> Vec<str> {
-    let matched: Vec<str> = []
-    if targets.is_empty() {
-        return matched
-    }
-    if symbol.starts_with("llvm.")
-        || symbol.starts_with("__")
-        || symbol.starts_with("blood$$std.")
-        || symbol.starts_with("blood$$pkg.")
-        || symbol.starts_with("blood_rt_")
-    {
-        return matched
-    }
+priv fn split_symbol_core(symbol: str) -> (str, str, str) {
     let core = if symbol.starts_with("blood$") {
         let rest = symbol[6..symbol.len()]
         let end = rest.find("$") catch { NotFound => rest.len() }
@@ -132,6 +28,155 @@ priv fn match_fn_targets(
     } else {
         ""
     }
+    (core, ns_part, fn_part)
+}
+
+priv fn extract_bare_ir_fn_name(symbol: str) -> str {
+    let (_, _, fn_part) = split_symbol_core(symbol)
+    fn_part
+}
+
+priv fn strip_known_pkg(s: str, pkg_name: str) -> str {
+    if pkg_name.is_empty() {
+        return s.clone()
+    }
+    let prefix = "${pkg_name}_"
+    if s.starts_with(prefix) && s.len() > prefix.len() {
+        return s[prefix.len()..s.len()].clone()
+    }
+    s.clone()
+}
+
+priv fn ns_prefix_excluded(stripped: str, pat: str, pkg_name: str) -> bool {
+    if !pat.ends_with(".") || pat.len() < 2 {
+        return false
+    }
+    if !pkg_name.is_empty() {
+        let unpkg = strip_known_pkg(stripped, pkg_name)
+        if unpkg != stripped {
+            return unpkg.starts_with(pat)
+        }
+    }
+    let needle = "_${pat}"
+    let pos = stripped.find(needle) catch { NotFound => return false }
+    if pos == 0 {
+        return false
+    }
+    let prefix = stripped[0..pos]
+    if prefix.contains(".") {
+        return false
+    }
+    if !prefix.contains("_") {
+        return true
+    }
+    let first_dot = pat.find(".") catch { NotFound => pat.len() }
+    let first_seg = pat[0..first_dot]
+    if prefix == first_seg {
+        return true
+    }
+    let lead = "${first_seg}_"
+    if !prefix.starts_with(lead) || prefix.len() <= lead.len() {
+        return false
+    }
+    let rest_pkg = prefix[lead.len()..prefix.len()].clone()
+    let after_needle = stripped[(pos + needle.len())..stripped.len()]
+    let rest_dots = rest_pkg.replace("_", ".")
+    after_needle == rest_dots || after_needle.starts_with("${rest_dots}.")
+}
+
+priv fn vm_ns_matches(ns_part: str, pat_ns: str, pkg_name: str) -> bool {
+    if ns_part.is_empty() || pat_ns.is_empty() {
+        return false
+    }
+    if ns_part == pat_ns {
+        return true
+    }
+    if !pkg_name.is_empty() {
+        let unpkg = strip_known_pkg(ns_part, pkg_name)
+        if unpkg != ns_part {
+            return unpkg == pat_ns
+        }
+    }
+    let suffix = "_${pat_ns}"
+    if !ns_part.ends_with(suffix) || ns_part.len() <= suffix.len() {
+        return false
+    }
+    let cand_pkg = ns_part[0..(ns_part.len() - suffix.len())]
+    if cand_pkg.contains(".") {
+        return false
+    }
+    if !cand_pkg.contains("_") {
+        return true
+    }
+    pat_ns == cand_pkg || pat_ns.starts_with("${cand_pkg}.")
+}
+
+priv fn split_last_dot(s: str) -> Option<(str, str)> {
+    let last_dot: u64 = 0
+    let has_dot = false
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '.' {
+            last_dot = i
+            has_dot = true
+        }
+        i += 1
+    }
+    if !has_dot {
+        return .None
+    }
+    .Some((s[0..last_dot].clone(), s[(last_dot + 1)..s.len()].clone()))
+}
+
+pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
+    let stripped = if symbol.starts_with("blood$") {
+        symbol[6..symbol.len()]
+    } else {
+        symbol[0..symbol.len()]
+    }
+    let (core, ns_part, bare) = split_symbol_core(symbol)
+    for pat in cfg.exclude {
+        if pat.ends_with(".") || pat.ends_with("_") {
+            if symbol.starts_with(pat)
+                || stripped.starts_with(pat)
+                || ns_prefix_excluded(stripped, pat, cfg.package_name)
+            {
+                return true
+            }
+        } else {
+            if symbol == pat || stripped == pat || core == pat || bare == pat {
+                return true
+            }
+            if split_last_dot(pat) is .Some((pat_ns, pat_fn)) {
+                if bare == pat_fn && vm_ns_matches(ns_part, pat_ns, cfg.package_name) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn match_fn_targets(
+    targets: Vec<str>,
+    seed: str,
+    symbol: str,
+    pkg_name: str,
+    allow_ns_prefix: bool,
+) -> Vec<str> {
+    let matched: Vec<str> = []
+    if targets.is_empty() {
+        return matched
+    }
+    if symbol.starts_with("llvm.")
+        || symbol.starts_with("__")
+        || symbol.starts_with("blood$$std.")
+        || symbol.starts_with("blood$$pkg.")
+        || symbol.starts_with("blood_rt_")
+    {
+        return matched
+    }
+    let (core, ns_part, fn_part) = split_symbol_core(symbol)
 
     for pat in targets {
         if pat.is_empty() {
@@ -145,29 +190,18 @@ priv fn match_fn_targets(
                 core.starts_with(pat)
                     || ns_part == pat_ns
                     || ns_part.starts_with(pat)
-                    || vm_ns_matches(ns_part, pat_ns)
-                    || ns_prefix_excluded(core, pat)
+                    || vm_ns_matches(ns_part, pat_ns, pkg_name)
+                    || ns_prefix_excluded(core, pat, pkg_name)
             }
         } else if symbol == pat || core == pat {
             true
         } else {
-            let pat_dot: u64 = 0
-            let pat_has_dot = false
-            let j: u64 = 0
-            while j < pat.len() {
-                if pat.byte(j) == '.' {
-                    pat_dot = j
-                    pat_has_dot = true
-                }
-                j += 1
-            }
-            if !pat_has_dot {
-                fn_part == pat || fn_part == mangle_symbol(seed, pat)
-            } else {
-                let pat_ns = pat[0..pat_dot]
-                let pat_fn = pat[(pat_dot + 1)..pat.len()]
-                let fn_ok = fn_part == pat_fn || fn_part == mangle_symbol(seed, pat_fn)
-                fn_ok && vm_ns_matches(ns_part, pat_ns)
+            match split_last_dot(pat) {
+                .None => fn_part == pat || fn_part == mangle_symbol(seed, pat),
+                .Some((pat_ns, pat_fn)) => {
+                    let fn_ok = fn_part == pat_fn || fn_part == mangle_symbol(seed, pat_fn)
+                    fn_ok && vm_ns_matches(ns_part, pat_ns, pkg_name)
+                },
             }
         }
         if hit && !matched.contains(pat) {
@@ -178,10 +212,17 @@ priv fn match_fn_targets(
 }
 
 pub fn match_vm_targets(cfg: CurdleConfig, seed: str, symbol: str) -> Vec<str> {
-    match_fn_targets(cfg.vm_functions, seed, symbol, false)
+    match_fn_targets(cfg.vm_functions, seed, symbol, cfg.package_name, false)
+}
+
+pub fn is_valid_fn_target(s: str) -> bool {
+    if s.is_empty() || s != s.trim() || s.starts_with("-") || s.contains(",") || s == "." {
+        return false
+    }
+    true
 }
 
 pub fn match_protect_targets(cfg: CurdleConfig, seed: str, symbol: str) -> Vec<str> {
-    match_fn_targets(cfg.protect_functions, seed, symbol, true)
+    match_fn_targets(cfg.protect_functions, seed, symbol, cfg.package_name, true)
 }
 
