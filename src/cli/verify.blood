@@ -41,10 +41,17 @@ pub fn exit_status_label(exit: std.sys.Exit) -> str {
 }
 
 priv fn is_backtrace_frame_line(line: str) -> bool {
-    if !line.starts_with("  #") || line.len() < 5 {
+    if !line.starts_with(" ") {
         return false
     }
-    let i: u64 = 3
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) == ' ' {
+        i += 1
+    }
+    if i >= line.len() || line.byte(i) != '#' {
+        return false
+    }
+    i += 1
     let digits: u64 = 0
     while i < line.len() {
         let b = line.byte(i)
@@ -58,7 +65,7 @@ priv fn is_backtrace_frame_line(line: str) -> bool {
     if digits == 0 || i >= line.len() || line.byte(i) != ' ' {
         return false
     }
-    line.contains("+0x") || line.contains(" + 0x") || line.contains("(0x")
+    line.contains("0x") || line.contains("0X")
 }
 
 priv fn strip_trailing_backtrace(after_trap: str) -> str {
