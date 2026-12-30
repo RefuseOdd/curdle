@@ -1,10 +1,21 @@
 namespace curdle
 
 @derive(std.Json)
+pub struct VerifyFailure {
+    pub seed: str,
+    pub case_index: u64,
+    pub case_args: Vec<str>,
+    pub reason: str,
+    pub plain_exit: str,
+    pub obf_exit: str,
+}
+
+@derive(std.Json)
 pub struct VerifySummary {
     pub passed: bool,
     pub preset: str,
     pub seeds_tested: u64,
+    pub seeds: Vec<str>,
     pub cases_per_seed: u64,
     pub cases_passed: u64,
     pub cases_total: u64,
@@ -18,6 +29,7 @@ pub struct VerifySummary {
     pub obf_rt_markers: u64,
     pub plain_ms: u64,
     pub obf_ms: u64,
+    pub failures: Vec<VerifyFailure>,
 }
 
 pub fn exit_status_label(exit: std.sys.Exit) -> str {
@@ -25,6 +37,61 @@ pub fn exit_status_label(exit: std.sys.Exit) -> str {
         .Code { code } => "${code}",
         .Signal { number } => "signal:${number}",
         .Unknown => "unknown",
+    }
+}
+
+pub fn normalize_trap_stderr(raw: str) -> Option<(str, str)> {
+    let lines = raw.lines()
+    let prefix: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i]
+        if l.starts_with("blood trap: ") {
+            let after = l[12..l.len()]
+            let kind = try {
+                let in_pos = after.find(" in ")?
+                after[0..in_pos].trim().clone()
+            } catch {
+                std.NotFound { .. } => after.trim().clone(),
+            }
+            let detail = try {
+                let pc_pos = after.find(": ")?
+                after[pc_pos..after.len()].trim().clone()
+            } catch {
+                std.NotFound { .. } => "",
+            }
+            let sig = if detail.is_empty() { kind } else { "${kind}${detail}" }
+            return .Some((std.text.join(prefix, "\n"), sig))
+        }
+        prefix.push(l.clone())
+        i += 1
+    }
+    .None
+}
+
+pub fn verify_stderr_matches(
+    plain_exit: str,
+    obf_exit: str,
+    plain_err: str,
+    obf_err: str,
+    strip_blame: bool,
+    strict_stderr: bool,
+) -> bool {
+    if plain_err == obf_err {
+        return true
+    }
+    if strict_stderr || !strip_blame || plain_exit != "101" || obf_exit != "101" {
+        return false
+    }
+    let .Some((p_pre, p_sig)) = normalize_trap_stderr(plain_err) else { return false }
+    let .Some((o_pre, o_sig)) = normalize_trap_stderr(obf_err) else { return false }
+    p_pre == o_pre && p_sig == o_sig
+}
+
+priv fn is_timeout_io_error(err: std.sys.IoError, elapsed_ns: u64, timeout_ns: u64) -> bool {
+    match err.kind {
+        .TimedOut => true,
+        _ => elapsed_ns * 10 >= timeout_ns * 9,
     }
 }
 
@@ -78,6 +145,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
     let tiny = false
     let cc_override = ""
     let json_out = false
+    let strict_stderr = false
     let seeds_count: u64 = 1
     let timeout_secs: u64 = 60
     let case_specs: Vec<str> = []
@@ -96,7 +164,11 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
         if a == "--" {
             after_dash = true
             saw_dash = true
-        } else if a == "--preset" && i + 1 < args.len() {
+        } else if a == "--preset" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("curdle verify: --preset requires a value")
+                return 1
+            }
             i += 1
             let .Some(p) = parse_preset(args[i]) else {
                 std.sys.Stdio.eprintln("curdle verify: unknown preset '${args[i]}'")
@@ -105,17 +177,41 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             cfg.preset = p
         } else if a == "--rename-pub" {
             cfg.rename_pub = true
-        } else if a == "--vm" && i + 1 < args.len() {
+        } else if a == "--vm" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("curdle verify: --vm requires a value")
+                return 1
+            }
             i += 1
             cfg.vm_functions.push(args[i].clone())
         } else if a == "--tiny" {
             tiny = true
-        } else if a == "--cc" && i + 1 < args.len() {
+        } else if a == "--cc" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("curdle verify: --cc requires a value")
+                return 1
+            }
             i += 1
             cc_override = args[i].clone()
-        } else if a == "--seed" && i + 1 < args.len() {
+        } else if a == "--seed" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("curdle verify: --seed requires a value")
+                return 1
+            }
             i += 1
             cli_seed = args[i].clone()
+        } else if a == "--seeds" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("curdle verify: --seeds requires a value")
+                return 1
+            }
+            i += 1
+            let .Some(n) = parse_verify_u64("--seeds", args[i]) else { return 1 }
+            if n == 0 || n > 10 {
+                std.sys.Stdio.eprintln("curdle verify: --seeds must be between 1 and 10")
+                return 1
+            }
+            seeds_count = n
         } else if a == "--timeout" {
             if i + 1 >= args.len() {
                 std.sys.Stdio.eprintln("curdle verify: --timeout requires a value")
@@ -135,18 +231,8 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             }
             i += 1
             case_specs.push(args[i].clone())
-        } else if a == "--seeds" {
-            if i + 1 >= args.len() {
-                std.sys.Stdio.eprintln("curdle verify: --seeds requires a value")
-                return 1
-            }
-            i += 1
-            let .Some(n) = parse_verify_u64("--seeds", args[i]) else { return 1 }
-            if n == 0 || n > 10 {
-                std.sys.Stdio.eprintln("curdle verify: --seeds must be between 1 and 10")
-                return 1
-            }
-            seeds_count = n
+        } else if a == "--strict-stderr" {
+            strict_stderr = true
         } else if a == "--json" {
             json_out = true
         } else if a.starts_with("-") {
@@ -222,6 +308,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
     let plain_errs: Vec<str> = []
     let plain_ns_total: u64 = 0
     let any_timeout = false
+    let any_launch_err = false
 
     let ci: u64 = 0
     while ci < cases.len() {
@@ -236,18 +323,22 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             timeout_ns: timeout_ns,
         })
         let t1 = std.sys.Clock.now()
-        if t1 > t0 {
-            plain_ns_total += (t1 - t0)
-        }
+        let elapsed = if t1 > t0 { t1 - t0 } else { 0 }
+        plain_ns_total += elapsed
         match pr_res {
             .Ok(pr) => {
                 plain_exits.push(exit_status_label(pr.status))
                 plain_outs.push(pr.stdout)
                 plain_errs.push(pr.stderr)
             },
-            .Err(_) => {
-                any_timeout = true
-                plain_exits.push("timeout")
+            .Err(ioe) => {
+                if is_timeout_io_error(ioe, elapsed, timeout_ns) {
+                    any_timeout = true
+                    plain_exits.push("timeout")
+                } else {
+                    any_launch_err = true
+                    plain_exits.push("error")
+                }
                 plain_outs.push("")
                 plain_errs.push("")
             },
@@ -263,6 +354,8 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
     let last_p_exit = if plain_exits.is_empty() { "0" } else { plain_exits[0].clone() }
     let last_o_exit = last_p_exit.clone()
     let obf_ns_total: u64 = 0
+    let tested_seeds: Vec<str> = []
+    let failures: Vec<VerifyFailure> = []
     let o_rep = InspectReport {
         file_size: 0,
         ascii_strings_count: 0,
@@ -279,11 +372,12 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
     let si: u64 = 0
     while si < seeds_count {
         let cur_seed = if si == 0 { first_seed.clone() } else { generate_random_seed()? }
+        tested_seeds.push(cur_seed.clone())
         let obf_bin = std.path.join(tmp, "obf_${si}${std.os.EXE_SUFFIX}")
         let map_path = std.path.join(tmp, "map_${si}.json")
         let obf_code = run_curdle_build(cfg, cur_seed, entry, obf_bin.clone(), tiny, cc.clone(), map_path, ui, quiet_sub)?
         if obf_code != 0 {
-            std.sys.Stdio.eprintln("curdle verify: `curdle build` failed")
+            std.sys.Stdio.eprintln("curdle verify: `curdle build` failed (seed=${cur_seed})")
             return obf_code
         }
         o_rep = inspect_binary(obf_bin, 5)?
@@ -301,31 +395,58 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
                 timeout_ns: timeout_ns,
             })
             let t1 = std.sys.Clock.now()
-            if t1 > t0 {
-                obf_ns_total += (t1 - t0)
+            let elapsed = if t1 > t0 { t1 - t0 } else { 0 }
+            obf_ns_total += elapsed
+            let (o_exit, o_out, o_err, o_fail_kind) = match orun_res {
+                .Ok(orun) => (exit_status_label(orun.status), orun.stdout, orun.stderr, ""),
+                .Err(ioe) => {
+                    if is_timeout_io_error(ioe, elapsed, timeout_ns) {
+                        ("timeout", "", "", "timeout")
+                    } else {
+                        ("error", "", "", "launch_error")
+                    }
+                },
             }
-            let (o_exit, o_out, o_err, o_timed_out) = match orun_res {
-                .Ok(orun) => (exit_status_label(orun.status), orun.stdout, orun.stderr, false),
-                .Err(_) => ("timeout", "", "", true),
-            }
-            if o_timed_out || plain_exits[cj] == "timeout" {
-                any_timeout = true
+            let p_ex = plain_exits[cj]
+            if !o_fail_kind.is_empty() || p_ex == "timeout" || p_ex == "error" {
+                let reason = if o_fail_kind == "timeout" || p_ex == "timeout" {
+                    any_timeout = true
+                    "timeout"
+                } else {
+                    any_launch_err = true
+                    "launch_error"
+                }
                 all_exit_ok = false
-                last_p_exit = plain_exits[cj].clone()
+                last_p_exit = p_ex.clone()
                 last_o_exit = o_exit.clone()
+                failures.push(VerifyFailure {
+                    seed: cur_seed.clone(),
+                    case_index: cj + 1,
+                    case_args: cases[cj].clone(),
+                    reason: reason,
+                    plain_exit: p_ex.clone(),
+                    obf_exit: o_exit.clone(),
+                })
                 cj += 1
                 continue
             }
-            let ex_ok = plain_exits[cj] == o_exit
+            let ex_ok = p_ex == o_exit
             let so_ok = plain_outs[cj] == o_out
-            let se_ok = plain_errs[cj] == o_err
+            let se_ok = verify_stderr_matches(p_ex, o_exit, plain_errs[cj], o_err, cfg.strip_blame, strict_stderr)
             if ex_ok && so_ok && se_ok {
                 cases_passed += 1
             } else {
-                if !ex_ok {
+                let reason = if !ex_ok {
                     all_exit_ok = false
-                    last_p_exit = plain_exits[cj].clone()
+                    last_p_exit = p_ex.clone()
                     last_o_exit = o_exit.clone()
+                    "exit_mismatch"
+                } else if !so_ok {
+                    all_out_ok = false
+                    "stdout_mismatch"
+                } else {
+                    all_err_ok = false
+                    "stderr_mismatch"
                 }
                 if !so_ok {
                     all_out_ok = false
@@ -333,6 +454,14 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
                 if !se_ok {
                     all_err_ok = false
                 }
+                failures.push(VerifyFailure {
+                    seed: cur_seed.clone(),
+                    case_index: cj + 1,
+                    case_args: cases[cj].clone(),
+                    reason: reason,
+                    plain_exit: p_ex.clone(),
+                    obf_exit: o_exit.clone(),
+                })
             }
             cj += 1
         }
@@ -341,13 +470,14 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
 
     let plain_ms = plain_ns_total / 1000000
     let obf_ms = (obf_ns_total / seeds_count) / 1000000
-    let passed = !any_timeout && all_exit_ok && all_out_ok && all_err_ok
+    let passed = !any_timeout && !any_launch_err && all_exit_ok && all_out_ok && all_err_ok
 
     if json_out {
         let summary = VerifySummary {
             passed: passed,
             preset: preset_name(cfg.preset),
             seeds_tested: seeds_count,
+            seeds: tested_seeds,
             cases_per_seed: cases.len(),
             cases_passed: cases_passed,
             cases_total: cases_total,
@@ -361,6 +491,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             obf_rt_markers: o_rep.blood_runtime_markers_total,
             plain_ms: plain_ms,
             obf_ms: obf_ms,
+            failures: failures,
         }
         let j = std.json.encode_pretty(summary)
         std.sys.Stdio.write_out("${j}\n")?
@@ -379,6 +510,7 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
                 obf_ms,
                 p_rep,
                 o_rep,
+                failures,
             )
         )?
     }
@@ -386,6 +518,8 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
     if !passed {
         if any_timeout {
             std.sys.Stdio.eprintln("curdle verify: TIMEOUT (exceeded ${timeout_secs}s)")
+        } else if any_launch_err {
+            std.sys.Stdio.eprintln("curdle verify: PROCESS LAUNCH ERROR")
         } else {
             std.sys.Stdio.eprintln("curdle verify: BEHAVIOR MISMATCH!")
         }
@@ -406,4 +540,20 @@ test "parse_case_args splits whitespace and quoted tokens cleanly" {
     assert quoted[0] == "--key"
     assert quoted[1] == "hello world"
     assert quoted[2] == "ok"
+}
+
+test "verify_stderr_matches normalizes stripped blood trap locations while rejecting trap kind or prefix mismatches" {
+    let plain_bounds = "before\nblood trap: bounds_check in app.vat at src/main.blood:4:5: index 99 out of bounds for len 5\nbacktrace:\n  #0 plain.exe+0x123\n"
+    let obf_bounds = "before\nblood trap: bounds_check in ? (expr -1): index 99 out of bounds for len 5\nbacktrace:\n  #0 obf.exe+0x999\n"
+    let obf_diff_idx = "before\nblood trap: bounds_check in ? (expr -1): index 98 out of bounds for len 5\n"
+    let obf_diff_kind = "before\nblood trap: integer_overflow in ? (expr -1)\n"
+    let obf_diff_pre = "OTHER\nblood trap: bounds_check in ? (expr -1): index 99 out of bounds for len 5\n"
+
+    assert verify_stderr_matches("101", "101", plain_bounds, obf_bounds, true, false)
+    assert !verify_stderr_matches("101", "101", plain_bounds, obf_bounds, true, true)
+    assert !verify_stderr_matches("101", "101", plain_bounds, obf_bounds, false, false)
+    assert !verify_stderr_matches("101", "101", plain_bounds, obf_diff_idx, true, false)
+    assert !verify_stderr_matches("101", "101", plain_bounds, obf_diff_kind, true, false)
+    assert !verify_stderr_matches("101", "101", plain_bounds, obf_diff_pre, true, false)
+    assert !verify_stderr_matches("1", "1", plain_bounds, obf_bounds, true, false)
 }
