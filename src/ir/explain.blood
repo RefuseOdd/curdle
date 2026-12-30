@@ -1,0 +1,300 @@
+namespace curdle
+
+@derive(std.Json)
+pub struct ExplainFnEntry {
+    pub name: str,
+    pub ir_symbol: str,
+    pub status: str,
+    pub cff_outcome: str,
+    pub vm_eligible: bool,
+    pub vm_reason: str,
+}
+
+@derive(std.Json)
+pub struct ExplainReport {
+    pub passed: bool,
+    pub preset: str,
+    pub total_functions: u64,
+    pub vm_targets_matched: u64,
+    pub vm_eligible_count: u64,
+    pub protect_matched: u64,
+    pub flattened_count: u64,
+    pub skipped_small: u64,
+    pub skipped_phi: u64,
+    pub skipped_ssa: u64,
+    pub skipped_other: u64,
+    pub excluded_count: u64,
+    pub vm_missing: Vec<str>,
+    pub protect_missing: Vec<str>,
+    pub functions: Vec<ExplainFnEntry>,
+}
+
+priv fn explain_clean_fn_name(symbol: str, pkg_name: str) -> str {
+    let (core, _, _) = split_symbol_core(symbol)
+    if !pkg_name.is_empty() {
+        let stripped = strip_known_pkg(core, pkg_name)
+        if stripped != core {
+            return stripped
+        }
+    }
+    core
+}
+
+priv fn is_explain_internal_fn(fn_name: str) -> bool {
+    fn_name.is_empty()
+        || fn_name.starts_with("llvm.")
+        || fn_name.starts_with("__")
+        || fn_name.starts_with("blood$$std.")
+        || fn_name.starts_with("blood$$pkg.")
+        || fn_name.starts_with("blood_rt_")
+        || fn_name.starts_with("_curdle_")
+}
+
+priv fn cff_outcome_label(o: FlattenOutcome) -> str {
+    match o {
+        .Flattened => "flattened",
+        .SkippedSmall => "skipped_small",
+        .SkippedPhi => "skipped_phi",
+        .SkippedSsa => "skipped_ssa",
+        .SkippedOther => "skipped_other",
+    }
+}
+
+pub fn explain_llvm_ir(
+    cfg: CurdleConfig,
+    ir: str,
+) -> (Vec<ExplainFnEntry>, Vec<str>, Vec<str>) {
+    let lines = ir.lines()
+    let entries: Vec<ExplainFnEntry> = []
+    let vm_matched: Vec<str> = []
+    let protect_matched: Vec<str> = []
+
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if line.starts_with("define ") && line.trim().ends_with("{") {
+            let fn_block: Vec<str> = []
+            fn_block.push(line.clone())
+            i += 1
+            while i < lines.len() {
+                let bl = lines[i]
+                fn_block.push(bl.clone())
+                i += 1
+                if bl.trim() == "}" {
+                    break
+                }
+            }
+            let fn_name = extract_defined_fn_name(line) ?? ""
+            if is_explain_internal_fn(fn_name) {
+                continue
+            }
+
+            let clean_name = explain_clean_fn_name(fn_name, cfg.package_name)
+            let matched_vm = match_vm_targets(cfg, "", fn_name)
+            for mp in matched_vm {
+                if !vm_matched.contains(mp) {
+                    vm_matched.push(mp.clone())
+                }
+            }
+
+            let excluded = is_excluded(cfg, fn_name)
+            let matched_prot = if !excluded {
+                match_protect_targets(cfg, "", fn_name)
+            } else {
+                []
+            }
+            for pp in matched_prot {
+                if !protect_matched.contains(pp) {
+                    protect_matched.push(pp.clone())
+                }
+            }
+
+            let vres = lower_ir_to_vm(clean_name, fn_block)
+            let vm_ok = vres.ok
+            let vm_reason = if vm_ok { "" } else { vres.error }
+
+            let status = if !matched_vm.is_empty() {
+                if vm_ok { "vm" } else { "vm_ineligible" }
+            } else if cfg.preset == .Noop {
+                "noop"
+            } else if excluded {
+                "excluded"
+            } else if cfg.preset == .Hardened || !matched_prot.is_empty() {
+                "protected"
+            } else {
+                "standard"
+            }
+
+            let cff_label = if !matched_vm.is_empty() && vm_ok {
+                "vm"
+            } else if excluded {
+                "excluded"
+            } else {
+                let (_, outcome) = flatten_ir_function(fn_name, move fn_block, "explain-seed")
+                cff_outcome_label(outcome)
+            }
+
+            entries.push(ExplainFnEntry {
+                name: clean_name,
+                ir_symbol: fn_name,
+                status: status,
+                cff_outcome: cff_label,
+                vm_eligible: vm_ok,
+                vm_reason: vm_reason,
+            })
+        } else {
+            i += 1
+        }
+    }
+
+    (entries, vm_matched, protect_matched)
+}
+
+pub fn build_explain_report(
+    cfg: CurdleConfig,
+    all_entries: Vec<ExplainFnEntry>,
+    vm_matched: Vec<str>,
+    protect_matched: Vec<str>,
+    filter_vm_only: bool,
+    filter_protect_only: bool,
+) -> ExplainReport {
+    let vm_missing: Vec<str> = []
+    for pat in cfg.vm_functions {
+        if !vm_matched.contains(pat) {
+            vm_missing.push(pat.clone())
+        }
+    }
+    let protect_missing: Vec<str> = []
+    for pat in cfg.protect_functions {
+        if !protect_matched.contains(pat) {
+            protect_missing.push(pat.clone())
+        }
+    }
+
+    let vm_targets_matched: u64 = 0
+    let vm_eligible_count: u64 = 0
+    let prot_count: u64 = 0
+    let flat_count: u64 = 0
+    let skip_small: u64 = 0
+    let skip_phi: u64 = 0
+    let skip_ssa: u64 = 0
+    let skip_other: u64 = 0
+    let excl_count: u64 = 0
+    let has_vm_ineligible = false
+    let shown: Vec<ExplainFnEntry> = []
+
+    for e in all_entries {
+        if e.vm_eligible {
+            vm_eligible_count += 1
+        }
+        if e.status == "vm" {
+            vm_targets_matched += 1
+        } else if e.status == "vm_ineligible" {
+            vm_targets_matched += 1
+            has_vm_ineligible = true
+        } else if e.status == "protected" {
+            prot_count += 1
+        } else if e.status == "excluded" {
+            excl_count += 1
+        }
+
+        if e.cff_outcome == "flattened" {
+            flat_count += 1
+        } else if e.cff_outcome == "skipped_small" {
+            skip_small += 1
+        } else if e.cff_outcome == "skipped_phi" {
+            skip_phi += 1
+        } else if e.cff_outcome == "skipped_ssa" {
+            skip_ssa += 1
+        } else if e.cff_outcome == "skipped_other" {
+            skip_other += 1
+        }
+
+        let include = if !filter_vm_only && !filter_protect_only {
+            true
+        } else {
+            let vm_hit = filter_vm_only && (e.status == "vm" || e.status == "vm_ineligible")
+            let prot_hit = filter_protect_only && (e.status == "protected" || !match_protect_targets(cfg, "", e.ir_symbol).is_empty())
+            vm_hit || prot_hit
+        }
+        if include {
+            shown.push(ExplainFnEntry {
+                name: e.name.clone(),
+                ir_symbol: e.ir_symbol.clone(),
+                status: e.status.clone(),
+                cff_outcome: e.cff_outcome.clone(),
+                vm_eligible: e.vm_eligible,
+                vm_reason: e.vm_reason.clone(),
+            })
+        }
+    }
+
+    let passed = vm_missing.is_empty() && protect_missing.is_empty() && !has_vm_ineligible
+    ExplainReport {
+        passed: passed,
+        preset: preset_name(cfg.preset),
+        total_functions: all_entries.len(),
+        vm_targets_matched: vm_targets_matched,
+        vm_eligible_count: vm_eligible_count,
+        protect_matched: prot_count,
+        flattened_count: flat_count,
+        skipped_small: skip_small,
+        skipped_phi: skip_phi,
+        skipped_ssa: skip_ssa,
+        skipped_other: skip_other,
+        excluded_count: excl_count,
+        vm_missing: vm_missing,
+        protect_missing: protect_missing,
+        functions: shown,
+    }
+}
+
+test "explain_llvm_ir reports vm eligibility, cff outcomes, exclusions, and missing targets" {
+    let sample = """
+        define internal fastcc i64 @blood$$app_auth.mix_key$$1(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %c = icmp eq i64 %x, 99887766
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          %r1 = add i64 %x, 123
+          ret i64 %r1
+        bb_2:
+          %r2 = xor i64 %x, 456
+          ret i64 %r2
+        }
+        define internal fastcc double @blood$$app_auth.float_fn$$2(double %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          ret double %x
+        }
+        define internal fastcc i64 @blood$$app_app.tiny_fn$$3(i64 %x) {
+        entry_alloca:
+          ret i64 %x
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    cfg.package_name = "app"
+    cfg.vm_functions.push("mix_key")
+    cfg.vm_functions.push("float_fn")
+    cfg.vm_functions.push("missing_fn")
+    let (entries, vm_m, prot_m) = explain_llvm_ir(cfg, sample)
+    let rep = build_explain_report(cfg, entries, vm_m, prot_m, false, false)
+    assert !rep.passed
+    assert rep.total_functions == 3
+    assert rep.vm_targets_matched == 2
+    assert rep.vm_missing.len() == 1
+    assert rep.vm_missing[0] == "missing_fn"
+    assert rep.functions[0].name == "auth.mix_key"
+    assert rep.functions[0].status == "vm"
+    assert rep.functions[0].vm_eligible
+    assert rep.functions[1].name == "auth.float_fn"
+    assert rep.functions[1].status == "vm_ineligible"
+    assert !rep.functions[1].vm_eligible
+    assert !rep.functions[1].vm_reason.is_empty()
+    assert rep.functions[2].name == "app.tiny_fn"
+    assert rep.functions[2].cff_outcome == "skipped_small"
+}

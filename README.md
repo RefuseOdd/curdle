@@ -151,6 +151,7 @@ pub fn _c3055132bdee71d82(key: str, user_id: u64) -> str {
 | `curdle init` | Creates a starter `curdle.toml` file |
 | `curdle build [ENTRY] [-o OUT]` | Obfuscates and builds a Blood package or workspace |
 | `curdle verify [ENTRY] [-- ARGS...]` | Compares stock and obfuscated builds and prints a leak report |
+| `curdle explain [ENTRY] [--vm FN] [--protect FN] [--ir FILE.ll] [--json]` | Reports per-function VM eligibility, unsupported-instruction reasons, and CFF skip coverage |
 | `curdle inspect <BINARY>` | Scans a binary for leaked `.blood` paths, runtime markers, and panic hints |
 | `curdle reverse <CRASH_LOG>` | Decodes obfuscated names and `+0x...` crash offsets using your map |
 | `curdle source <IN> -o <OUT>` | Obfuscates a single `.blood` file |

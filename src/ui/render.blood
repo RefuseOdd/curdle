@@ -13,6 +13,7 @@ pub fn render_usage(ui: UiCtx) -> str {
               curdle package <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out curdle-map.json]
               curdle build [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]
               curdle verify [ENTRY] [--preset standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]
+              curdle explain [ENTRY] [--preset standard|hardened] [--protect FN] [--vm FN] [--ir FILE.ll] [--cc PATH] [--json]
               curdle inspect <BINARY> [--min-len N] [--deny STR] [--max-paths N] [--max-markers N] [--fail-on-leak] [--json]
               curdle reverse <CRASH_LOG> [--map curdle-map.json] [--build-id ID]
             """
@@ -26,6 +27,7 @@ pub fn render_usage(ui: UiCtx) -> str {
         "  ${c_cyan(c, "curdle init")}     [--force]",
         "  ${c_cyan(c, "curdle build")}    [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]",
         "  ${c_cyan(c, "curdle verify")}   [ENTRY] [--preset standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]",
+        "  ${c_cyan(c, "curdle explain")}  [ENTRY] [--preset standard|hardened] [--protect FN] [--vm FN] [--ir FILE.ll] [--cc PATH] [--json]",
         "  ${c_cyan(c, "curdle source")}   <IN.blood> -o <OUT.blood> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
         "  ${c_cyan(c, "curdle package")}  <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
         "  ${c_cyan(c, "curdle ir")}       <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--protect FN] [--vm FN] [--seed HEX] [--map-out PATH]",
@@ -230,6 +232,60 @@ pub fn render_inspect_report(
     for d in report.deny_hits {
         let kind = if d.split_chunk { "split chunk '${d.matched}'" } else { "exact" }
         lines.push("    ${c_red(c, "[deny]")} ${d.pattern} ${c_dim(c, "(${kind})")}")
+    }
+    let joined = std.text.join(lines, "\n")
+    "${joined}\n"
+}
+
+pub fn render_explain_report(
+    ui: UiCtx,
+    report: ExplainReport,
+) -> str {
+    if !ui.tty && !ui.color {
+        let lines: Vec<str> = [
+            "curdle explain (preset=${report.preset}):",
+            "  functions:   ${report.total_functions} total (${report.vm_eligible_count} vm-eligible, ${report.flattened_count} flattenable, ${report.excluded_count} excluded)",
+            "  cff skips:   small=${report.skipped_small} phi=${report.skipped_phi} ssa=${report.skipped_ssa} other=${report.skipped_other}",
+        ]
+        if !report.vm_missing.is_empty() {
+            lines.push("  vm missing:  ${std.text.join(report.vm_missing, ", ")}")
+        }
+        if !report.protect_missing.is_empty() {
+            lines.push("  protect miss: ${std.text.join(report.protect_missing, ", ")}")
+        }
+        for f in report.functions {
+            let vm_tag = if f.vm_eligible { "vm=yes" } else { "vm=no" }
+            let reason_part = if !f.vm_eligible && !f.vm_reason.is_empty() { " (${f.vm_reason})" } else { "" }
+            lines.push("  ${f.name}  status=${f.status}  cff=${f.cff_outcome}  ${vm_tag}${reason_part}")
+        }
+        let joined = std.text.join(lines, "\n")
+        return "${joined}\n"
+    }
+    let c = ui.color
+    let badge = if report.passed { c_green(c, "OK") } else { c_red(c, "ISSUES") }
+    let lines: Vec<str> = [
+        "${c_red(c, "curdle")} ${c_bold(c, "explain")}  ${c_cyan(c, report.preset)}  ${badge}",
+        "  ${c_dim(c, pad_right("functions", 14))}${report.total_functions} total  ${c_green(c, "${report.vm_eligible_count} vm-eligible")}  ${report.flattened_count} flattenable  ${report.excluded_count} excluded",
+        "  ${c_dim(c, pad_right("cff skips", 14))}small=${report.skipped_small}  phi=${report.skipped_phi}  ssa=${report.skipped_ssa}  other=${report.skipped_other}",
+    ]
+    if !report.vm_missing.is_empty() {
+        lines.push("  ${c_red(c, pad_right("vm missing", 14))}${std.text.join(report.vm_missing, ", ")}")
+    }
+    if !report.protect_missing.is_empty() {
+        lines.push("  ${c_red(c, pad_right("protect miss", 14))}${std.text.join(report.protect_missing, ", ")}")
+    }
+    for f in report.functions {
+        let st_pad = pad_right(f.status, 16)
+        let st_col = if f.status == "vm_ineligible" {
+            c_red(c, st_pad)
+        } else if f.status == "vm" || f.status == "protected" {
+            c_green(c, st_pad)
+        } else {
+            c_dim(c, st_pad)
+        }
+        let vm_col = if f.vm_eligible { c_green(c, "vm=yes") } else { c_dim(c, "vm=no") }
+        let reason_part = if !f.vm_eligible && !f.vm_reason.is_empty() { "  ${c_yellow(c, f.vm_reason)}" } else { "" }
+        lines.push("  ${pad_right(f.name, 28)}${st_col}${pad_right(f.cff_outcome, 16)}${vm_col}${reason_part}")
     }
     let joined = std.text.join(lines, "\n")
     "${joined}\n"

@@ -1,0 +1,265 @@
+namespace curdle
+
+priv fn collect_explain_results(
+    shim_dir: str,
+) -> (Vec<ExplainFnEntry>, Vec<str>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let entries: Vec<ExplainFnEntry> = []
+    let seen_ir: Vec<str> = []
+    let vm_matched: Vec<str> = []
+    let protect_matched: Vec<str> = []
+
+    if shim_dir.is_empty() || !std.sys.Fs.exists(shim_dir)? {
+        return (entries, vm_matched, protect_matched)
+    }
+
+    let files = std.sys.Fs.list(shim_dir)?
+    for f in files {
+        if f.kind != .File {
+            continue
+        }
+        let p = std.path.join(shim_dir, f.name)
+        if f.name.starts_with("explain_") && f.name.ends_with(".tsv") {
+            let text = std.sys.Fs.read_text(p)?
+            for line in text.lines() {
+                if line.trim().is_empty() {
+                    continue
+                }
+                let cols = line.split("\t")
+                if cols.len() >= 6 {
+                    let ir_sym = cols[1].clone()
+                    if !seen_ir.contains(ir_sym) {
+                        seen_ir.push(ir_sym.clone())
+                        entries.push(ExplainFnEntry {
+                            name: cols[0].clone(),
+                            ir_symbol: ir_sym,
+                            status: cols[2].clone(),
+                            cff_outcome: cols[3].clone(),
+                            vm_eligible: cols[4] == "1",
+                            vm_reason: cols[5].clone(),
+                        })
+                    }
+                }
+            }
+        } else if f.name.starts_with("vm_") && f.name.ends_with(".tsv") {
+            let text = std.sys.Fs.read_text(p)?
+            for line in text.lines() {
+                let pat = line.trim()
+                if !pat.is_empty() && !vm_matched.contains(pat) {
+                    vm_matched.push(pat.clone())
+                }
+            }
+        } else if f.name.starts_with("protect_") && f.name.ends_with(".tsv") {
+            let text = std.sys.Fs.read_text(p)?
+            for line in text.lines() {
+                let pat = line.trim()
+                if !pat.is_empty() && !protect_matched.contains(pat) {
+                    protect_matched.push(pat.clone())
+                }
+            }
+        }
+    }
+
+    (entries, vm_matched, protect_matched)
+}
+
+priv fn cmd_explain(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    let .Some(cfg) = load_project_config()? else { return 1 }
+    let cc = find_default_clang()?
+    let entry = ""
+    let ir_path = ""
+    let json_out = false
+    let cli_vm = false
+    let cli_protect = false
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--preset" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                std.sys.Stdio.eprintln("curdle explain: --preset requires a value")
+                return 1
+            }
+            i += 1
+            let .Some(p) = parse_preset(args[i]) else {
+                std.sys.Stdio.eprintln("curdle explain: unknown preset '${args[i]}' (expected: noop, standard, hardened)")
+                return 1
+            }
+            cfg.preset = p
+        } else if a == "--vm" {
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle explain: --vm requires a valid target name")
+                return 1
+            }
+            i += 1
+            cli_vm = true
+            if !cfg.vm_functions.contains(args[i]) {
+                cfg.vm_functions.push(args[i].clone())
+            }
+        } else if a == "--protect" {
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle explain: --protect requires a valid target name")
+                return 1
+            }
+            i += 1
+            cli_protect = true
+            if !cfg.protect_functions.contains(args[i]) {
+                cfg.protect_functions.push(args[i].clone())
+            }
+        } else if a == "--ir" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                std.sys.Stdio.eprintln("curdle explain: --ir requires a file path")
+                return 1
+            }
+            i += 1
+            ir_path = args[i].clone()
+        } else if a == "--cc" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                std.sys.Stdio.eprintln("curdle explain: --cc requires a value")
+                return 1
+            }
+            i += 1
+            cc = args[i].clone()
+        } else if a == "--json" {
+            json_out = true
+        } else if a.starts_with("-") {
+            std.sys.Stdio.eprintln("curdle explain: unknown flag '${a}'")
+            return 1
+        } else if entry.is_empty() {
+            entry = a.clone()
+        } else {
+            std.sys.Stdio.eprintln("curdle explain: unexpected argument '${a}'")
+            return 1
+        }
+        i += 1
+    }
+
+    if !ir_path.is_empty() && !entry.is_empty() {
+        std.sys.Stdio.eprintln("curdle explain: cannot combine --ir with ENTRY")
+        return 1
+    }
+    if cfg.preset == .Noop && !cfg.vm_functions.is_empty() {
+        std.sys.Stdio.eprintln("curdle explain: --vm / vm_functions cannot be used with preset 'noop'")
+        return 1
+    }
+    if cfg.preset == .Noop && !cfg.protect_functions.is_empty() {
+        std.sys.Stdio.eprintln("curdle explain: --protect / protect cannot be used with preset 'noop'")
+        return 1
+    }
+
+    if !ir_path.is_empty() {
+        if !std.sys.Fs.exists(ir_path)? {
+            std.sys.Stdio.eprintln("curdle explain: file not found '${ir_path}'")
+            return 1
+        }
+        let raw = std.sys.Fs.read_text(ir_path)?
+        let (entries, vm_m, prot_m) = explain_llvm_ir(cfg, raw)
+        let rep = build_explain_report(cfg, entries, vm_m, prot_m, cli_vm, cli_protect)
+        if json_out {
+            let j = std.json.encode_pretty(rep)
+            std.sys.Stdio.write_out("${j}\n")?
+        } else {
+            std.sys.Stdio.write_out(render_explain_report(ui, rep))?
+        }
+        return if rep.passed { 0 } else { 1 }
+    }
+
+    let has_pkg = std.sys.Fs.exists("package.blood")?
+    let has_ws = std.sys.Fs.exists("workspace.blood")?
+    if !has_pkg && !has_ws {
+        std.sys.Stdio.eprintln("curdle explain: no package.blood or workspace.blood found (or pass --ir <FILE.ll>)")
+        return 1
+    }
+
+    let pkg_name_detected = ""
+    if has_pkg {
+        let pkg_text = std.sys.Fs.read_text("package.blood")?
+        pkg_name_detected = extract_package_name(pkg_text) ?? ""
+        if !pkg_name_detected.is_empty() {
+            cfg.package_name = pkg_name_detected.clone()
+        }
+    }
+
+    let tmp_root = temp_root()
+    let nonce = std.rand.below(std.u64.MAX)?
+    let pid = std.sys.Process.pid()
+    let work_dir = std.path.join(tmp_root, "curdle-explain-${pid}-${nonce}")
+    let cache_dir = std.path.join(work_dir, "cache")
+    let shim_dir = std.path.join(work_dir, "shim")
+    std.sys.Fs.make_dir_all(cache_dir)?
+    std.sys.Fs.make_dir_all(shim_dir)?
+    defer {
+        cleanup_dir_quiet(work_dir)
+    }
+
+    let out_bin = std.path.join(work_dir, "explain_out${std.os.EXE_SUFFIX}")
+    let self_exe = std.sys.Process.self_path()?
+    let blood_args: Vec<str> = []
+    blood_args.push("build")
+    blood_args.push("--release")
+    blood_args.push("--lto")
+    blood_args.push("off")
+    if !entry.is_empty() {
+        blood_args.push(entry.clone())
+    }
+    blood_args.push("-o")
+    blood_args.push(out_bin)
+
+    let overrides: Vec<(str, str)> = []
+    overrides.push(("BLOOD_RELEASE_CC", "clang"))
+    overrides.push(("BLOOD_CC", self_exe))
+    overrides.push(("BLOOD_CACHE_DIR", cache_dir))
+    overrides.push((ENV_SHIM_MODE, "1"))
+    overrides.push((ENV_EXPLAIN_MODE, "1"))
+    overrides.push((ENV_REAL_CC, cc))
+    overrides.push((ENV_PRESET, preset_name(cfg.preset)))
+    overrides.push((ENV_SHIM_DIR, shim_dir.clone()))
+    if !cfg.vm_functions.is_empty() {
+        overrides.push((ENV_VM_FUNCS, std.text.join(cfg.vm_functions, ",")))
+    }
+    if !cfg.protect_functions.is_empty() {
+        overrides.push((ENV_PROTECT_FUNCS, std.text.join(cfg.protect_functions, ",")))
+    }
+    if !pkg_name_detected.is_empty() {
+        overrides.push((ENV_PKG_NAME, pkg_name_detected.clone()))
+    }
+    if std.sys.Fs.exists("curdle.toml")? {
+        let abs_cfg = std.sys.Fs.resolve("curdle.toml")?
+        overrides.push((ENV_CONFIG, abs_cfg))
+    }
+
+    let child_env = build_child_env(overrides)
+    let cmd = std.sys.Command {
+        program: "blood",
+        args: blood_args,
+        cwd: "",
+        env: .Some(child_env),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0,
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("curdle explain: could not launch `blood` (is Blood installed on PATH?)")
+            return 1
+        }
+    }
+    let code = exit_to_u8(out.status)
+    if code != 0 {
+        let err_s = std.bytes.to_str(out.stderr) catch { std.Malformed { .. } => "" }
+        if !err_s.is_empty() {
+            std.sys.Stdio.eprintln(err_s)
+        }
+        std.sys.Stdio.eprintln("curdle explain: `blood build` failed")
+        return code
+    }
+
+    let (entries, vm_m, prot_m) = collect_explain_results(shim_dir)?
+    let rep = build_explain_report(cfg, entries, vm_m, prot_m, cli_vm, cli_protect)
+    if json_out {
+        let j = std.json.encode_pretty(rep)
+        std.sys.Stdio.write_out("${j}\n")?
+    } else {
+        std.sys.Stdio.write_out(render_explain_report(ui, rep))?
+    }
+    if rep.passed { 0 } else { 1 }
+}
