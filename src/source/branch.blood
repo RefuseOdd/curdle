@@ -373,6 +373,19 @@ priv fn analyze_match_expr(
                         } else if kt.text == "," && abd == 0 && apd == 0 && abrd == 0 {
                             break
                         }
+                    } else if kt.kind == .Newline && abd == 0 && apd == 0 && abrd == 0 {
+                        if !expr_code_indices(toks, arm_start, k).is_empty() {
+                            let next_cont = if next_code_tok(toks, k + 1) is .Some(ni) {
+                                let nt = toks[ni]
+                                (nt.kind == .Punct && (nt.text == "." || nt.text == "+" || nt.text == "-" || nt.text == "*" || nt.text == "/" || nt.text == "&" || nt.text == "|"))
+                                    || (nt.kind == .Ident && (nt.text == "else" || nt.text == "catch"))
+                            } else {
+                                false
+                            }
+                            if !next_cont {
+                                break
+                            }
+                        }
                     }
                     k += 1
                 }
