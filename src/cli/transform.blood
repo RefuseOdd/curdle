@@ -150,9 +150,24 @@ priv fn cmd_ir(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
                 return 1
             }
             cfg.preset = p
-        } else if a == "--vm" && i + 1 < args.len() {
+        } else if a == "--vm" {
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle ir: --vm requires a valid target name")
+                return 1
+            }
             i += 1
-            cfg.vm_functions.push(args[i].clone())
+            if !cfg.vm_functions.contains(args[i]) {
+                cfg.vm_functions.push(args[i].clone())
+            }
+        } else if a == "--protect" {
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle ir: --protect requires a valid target name")
+                return 1
+            }
+            i += 1
+            if !cfg.protect_functions.contains(args[i]) {
+                cfg.protect_functions.push(args[i].clone())
+            }
         } else if a == "--seed" && i + 1 < args.len() {
             i += 1
             cli_seed = args[i].clone()
@@ -168,6 +183,10 @@ priv fn cmd_ir(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
 
     if cfg.preset == .Noop && !cfg.vm_functions.is_empty() {
         std.sys.Stdio.eprintln("curdle ir: --vm / vm_functions cannot be used with preset 'noop'")
+        return 1
+    }
+    if cfg.preset == .Noop && !cfg.protect_functions.is_empty() {
+        std.sys.Stdio.eprintln("curdle ir: --protect / protect cannot be used with preset 'noop'")
         return 1
     }
 
@@ -186,6 +205,16 @@ priv fn cmd_ir(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }
     if !missing_vm.is_empty() {
         std.sys.Stdio.eprintln("curdle ir: vm_functions matched 0 functions for: ${std.text.join(missing_vm, ", ")}")
+        return 1
+    }
+    let missing_protect: Vec<str> = []
+    for pat in cfg.protect_functions {
+        if !res.protect_matched.contains(pat) {
+            missing_protect.push(pat.clone())
+        }
+    }
+    if !missing_protect.is_empty() {
+        std.sys.Stdio.eprintln("curdle ir: protect matched 0 functions for: ${std.text.join(missing_protect, ", ")}")
         return 1
     }
 

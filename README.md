@@ -163,6 +163,7 @@ pub fn _c3055132bdee71d82(key: str, user_id: u64) -> str {
 | --- | --- | --- |
 | `--preset noop\|standard\|hardened` | `build`, `verify`, `source`, `package`, `ir` | Picks the protection level (default: `standard`) |
 | `--rename-pub` | `build`, `verify`, `source`, `package` | Also renames safe public functions and constants |
+| `--protect <FN>` | `build`, `verify`, `ir` | Hardens only chosen functions or `namespace.` prefixes (CFF + MBA + constant hiding) on `standard` builds without full-binary bloat (repeatable) |
 | `--vm <FN>` | `build`, `verify`, `ir` | Runs chosen functions (integers, `str` inputs, `phi`, direct helper calls) inside the bytecode VM (repeatable) |
 | `--tiny` | `build`, `verify` | Optimizes for a smaller binary (`--opt z`) |
 | `--seed <HEX>` / `--seeds <N>` | `build`, `verify`, `source`, `package`, `ir` | Uses a fixed seed or tests `N` random seeds (`verify`) |
@@ -187,7 +188,6 @@ strip_blame = true
 rename_symbols = true
 rename_pub = false
 encrypt_strings = true
-vm_functions = []
 
 [symbols]
 exclude = [
@@ -198,6 +198,8 @@ exclude = [
   "tls.",
   "pkg.tls.",
 ]
+protect = []
+vm_functions = []
 ```
 
 - Omit `seed` to generate a fresh random seed on every build.

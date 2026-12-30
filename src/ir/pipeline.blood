@@ -15,6 +15,7 @@ pub struct IrObfResult {
     pub constants_hidden: u64,
     pub qstr_globals_found: u64,
     pub vm_matched: Vec<str>,
+    pub protect_matched: Vec<str>,
     pub vm_error: str,
 }
 pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
@@ -28,7 +29,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                 continue
             }
             if extract_defined_local_fn(line) is .Some(name) {
-                if !is_excluded(cfg, name) && !name.starts_with("llvm.") && !seen.contains(name) {
+                if !is_excluded_with_seed(cfg, seed, name) && !name.starts_with("llvm.") && !seen.contains(name) {
                     seen.push(name.clone())
                     let obf = mangle_symbol(seed, name)
                     rename_list.push(SymbolEntry {
@@ -55,7 +56,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         }
         let cur = if cfg.strip_blame { strip_inline_dbg(line) } else { line.clone() }
         cur = replace_ir_symbols_in_line(cur, rename_list)
-        if (cfg.preset == .Hardened || cfg.encrypt_strings || !cfg.vm_functions.is_empty()) && (cur.starts_with("attributes #") || cur.starts_with("declare ")) {
+        if (cfg.preset == .Hardened || cfg.encrypt_strings || !cfg.vm_functions.is_empty() || !cfg.protect_functions.is_empty()) && (cur.starts_with("attributes #") || cur.starts_with("declare ")) {
             cur = strip_pure_mem_attrs(cur)
         }
         cleaned_lines.push(cur)
@@ -79,10 +80,11 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let total_mba: u64 = 0
     let total_const: u64 = 0
     let vm_matched_list: Vec<str> = []
+    let protect_matched_list: Vec<str> = []
     let vm_err = ""
     let final_lines: Vec<str> = []
 
-    if cfg.preset == .Hardened || !cfg.vm_functions.is_empty() {
+    if cfg.preset == .Hardened || !cfg.vm_functions.is_empty() || !cfg.protect_functions.is_empty() {
         let i: u64 = 0
         while i < cleaned_lines.len() {
             let line = cleaned_lines[i]
@@ -121,13 +123,32 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                                 vm_matched_list.push(mp.clone())
                             }
                         }
+                        if is_user_app_fn(cfg, seed, orig_name) {
+                            let matched_prot = match_protect_targets(cfg, seed, orig_name)
+                            for pp in matched_prot {
+                                if !protect_matched_list.contains(pp) {
+                                    protect_matched_list.push(pp.clone())
+                                }
+                            }
+                        }
                         for fl in vres.lines {
                             final_lines.push(fl.clone())
                         }
                         continue
                     }
                 }
-                if cfg.preset == .Hardened && !fn_name.is_empty() && is_user_app_fn(cfg, orig_name) {
+                let matched_prot = if !fn_name.is_empty() && is_user_app_fn(cfg, seed, orig_name) {
+                    match_protect_targets(cfg, seed, orig_name)
+                } else {
+                    []
+                }
+                for pp in matched_prot {
+                    if !protect_matched_list.contains(pp) {
+                        protect_matched_list.push(pp.clone())
+                    }
+                }
+                let should_harden = (cfg.preset == .Hardened || !matched_prot.is_empty()) && !fn_name.is_empty() && is_user_app_fn(cfg, seed, orig_name)
+                if should_harden {
                     total_user += 1
                     let (f_lines, outcome) = flatten_ir_function(fn_name, move fn_block, seed)
                     match outcome {
@@ -178,6 +199,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         constants_hidden: total_const,
         qstr_globals_found: qstr_count,
         vm_matched: vm_matched_list,
+        protect_matched: protect_matched_list,
         vm_error: vm_err,
     }
 }
@@ -463,4 +485,103 @@ test "hardened hides large i64 switch constants used for short match-arm strings
     assert !res.ir.contains("6001234567890123456")
     assert !res.ir.contains("MAIN-MATCH-SECRET-999")
     assert res.ir.contains("call fastcc i32 @__curdle_qcmp_")
+}
+
+test "standard preset with protect hardens only targeted functions while respecting excludes and vm precedence" {
+    let sample = """
+        define internal fastcc i64 @blood$$app_auth.secret_check$$1(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %c = icmp eq i64 %x, 99887766
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          %r1 = add i64 %x, 123456
+          ret i64 %r1
+        bb_2:
+          %r2 = xor i64 %x, 654321
+          ret i64 %r2
+        }
+        define internal fastcc i64 @blood$$app_app.hot_loop$$2(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %c = icmp eq i64 %x, 11223344
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          %r1 = add i64 %x, 777777
+          ret i64 %r1
+        bb_2:
+          ret i64 %x
+        }
+        define internal fastcc i64 @blood$$app_auth.excluded_fn$$3(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %c = icmp eq i64 %x, 44556677
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          ret i64 1
+        bb_2:
+          ret i64 0
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Standard
+    cfg.exclude.push("auth.excluded_fn")
+    cfg.protect_functions.push("auth.")
+    let res = obfuscate_llvm_ir(cfg, "seed-prot", sample)
+    assert res.user_functions_total == 1
+    assert res.functions_flattened == 1
+    assert res.mba_ops_rewritten >= 2
+    assert res.constants_hidden >= 1
+    assert res.protect_matched.len() == 1
+    assert res.protect_matched.contains("auth.")
+    assert !res.ir.contains("99887766")
+    assert res.ir.contains("11223344")
+    assert res.ir.contains("44556677")
+
+    let cfg_vm = default_config()
+    cfg_vm.preset = .Standard
+    cfg_vm.protect_functions.push("secret_check")
+    cfg_vm.vm_functions.push("secret_check")
+    let res_vm = obfuscate_llvm_ir(cfg_vm, "seed-prot", sample)
+    assert res_vm.vm_error.is_empty()
+    assert res_vm.functions_virtualized == 1
+    assert res_vm.functions_flattened == 0
+    assert res_vm.vm_matched.contains("secret_check")
+    assert res_vm.protect_matched.contains("secret_check")
+
+    let mangled_chk = mangle_symbol("seed-shared", "check")
+    let shared_ir = """
+        define internal fastcc i64 @blood$$app_auth.${mangled_chk}$$1(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %c = icmp eq i64 %x, 88776655
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          ret i64 1
+        bb_2:
+          ret i64 0
+        }
+        define internal fastcc i64 @blood$$app_billing.${mangled_chk}$$2(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %c = icmp eq i64 %x, 33221100
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          ret i64 1
+        bb_2:
+          ret i64 0
+        }
+        """
+    let cfg_shared = default_config()
+    cfg_shared.preset = .Hardened
+    cfg_shared.exclude.push("auth.check")
+    let res_shared = obfuscate_llvm_ir(cfg_shared, "seed-shared", shared_ir)
+    assert res_shared.functions_flattened == 1
+    assert res_shared.ir.contains("88776655")
+    assert !res_shared.ir.contains("33221100")
 }

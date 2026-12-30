@@ -37,34 +37,46 @@ priv fn parse_toml_bool(v: str) -> Option<bool> {
     .None
 }
 
-priv fn parse_inline_str_array(val: str, mut out: Vec<str>) -> bool {
-    let t = val.trim()
-    if !t.starts_with("[") || !t.ends_with("]") {
-        return false
-    }
-    let inner = t[1..(t.len() - 1)].trim()
+priv fn parse_toml_list_items(raw_items: str, mut out: Vec<str>) -> bool {
+    let inner = raw_items.trim()
     if inner.is_empty() {
         return true
     }
     let parts = inner.split(",")
-    for p in parts {
-        let item = p.trim()
+    let n = parts.len()
+    let i: u64 = 0
+    while i < n {
+        let item = parts[i].trim()
         if item.is_empty() {
-            continue
+            if i + 1 == n && i > 0 {
+                return true
+            }
+            return false
         }
         let .Some(s) = unquote_toml_str(item) else {
             return false
         }
         out.push(s)
+        i += 1
     }
     true
+}
+
+priv fn parse_inline_str_array(val: str, mut out: Vec<str>) -> bool {
+    let t = val.trim()
+    if !t.starts_with("[") || !t.ends_with("]") {
+        return false
+    }
+    parse_toml_list_items(t[1..(t.len() - 1)], mut out)
 }
 
 pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } {
     let cfg = default_config()
     let in_exclude = false
+    let in_protect = false
     let in_vm_funcs = false
     let custom_excludes: Vec<str> = []
+    let custom_protect: Vec<str> = []
     let custom_vm_funcs: Vec<str> = []
     let saw_exclude = false
 
@@ -74,38 +86,38 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
         if trimmed.is_empty() {
             continue
         }
-        if trimmed.starts_with("[") && !in_exclude && !in_vm_funcs {
+        if trimmed.starts_with("[") && !in_exclude && !in_protect && !in_vm_funcs {
             if trimmed != "[passes]" && trimmed != "[symbols]" {
                 fail ConfigError { message: "unknown config section '${trimmed}'" }
             }
             continue
         }
-        if in_exclude || in_vm_funcs {
+        if in_exclude || in_protect || in_vm_funcs {
             let line_for_items = trimmed.clone()
             let closing = trimmed.contains("]")
             if closing {
                 let close_pos = trimmed.find("]") catch { NotFound => trimmed.len() }
+                let trailing = trimmed[(close_pos + 1)..trimmed.len()].trim()
+                if !trailing.is_empty() {
+                    fail ConfigError { message: "unexpected trailing text after ']': '${trailing}'" }
+                }
                 line_for_items = trimmed[0..close_pos].trim().clone()
             }
             if !line_for_items.is_empty() {
-                let parts = line_for_items.split(",")
-                for p in parts {
-                    let item = p.trim()
-                    if item.is_empty() {
-                        continue
-                    }
-                    let .Some(s) = unquote_toml_str(item) else {
-                        fail ConfigError { message: "invalid string in list: '${item}'" }
-                    }
-                    if in_exclude {
-                        custom_excludes.push(s)
-                    } else {
-                        custom_vm_funcs.push(s)
-                    }
+                let ok = if in_exclude {
+                    parse_toml_list_items(line_for_items, mut custom_excludes)
+                } else if in_protect {
+                    parse_toml_list_items(line_for_items, mut custom_protect)
+                } else {
+                    parse_toml_list_items(line_for_items, mut custom_vm_funcs)
+                }
+                if !ok {
+                    fail ConfigError { message: "invalid string list syntax: '${line_for_items}'" }
                 }
             }
             if closing {
                 in_exclude = false
+                in_protect = false
                 in_vm_funcs = false
             }
             continue
@@ -156,17 +168,36 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
                 if !parse_inline_str_array(val, mut custom_excludes) {
                     fail ConfigError { message: "invalid inline exclude array: '${val}'" }
                 }
-            } else if val == "[" {
+            } else if val.starts_with("[") {
+                if !parse_toml_list_items(val[1..val.len()], mut custom_excludes) {
+                    fail ConfigError { message: "invalid exclude array: '${val}'" }
+                }
                 in_exclude = true
             } else {
                 fail ConfigError { message: "invalid exclude value: '${val}'" }
+            }
+        } else if key == "protect" {
+            if val.starts_with("[") && val.ends_with("]") {
+                if !parse_inline_str_array(val, mut custom_protect) {
+                    fail ConfigError { message: "invalid inline protect array: '${val}'" }
+                }
+            } else if val.starts_with("[") {
+                if !parse_toml_list_items(val[1..val.len()], mut custom_protect) {
+                    fail ConfigError { message: "invalid protect array: '${val}'" }
+                }
+                in_protect = true
+            } else {
+                fail ConfigError { message: "invalid protect value: '${val}'" }
             }
         } else if key == "vm_functions" {
             if val.starts_with("[") && val.ends_with("]") {
                 if !parse_inline_str_array(val, mut custom_vm_funcs) {
                     fail ConfigError { message: "invalid inline vm_functions array: '${val}'" }
                 }
-            } else if val == "[" {
+            } else if val.starts_with("[") {
+                if !parse_toml_list_items(val[1..val.len()], mut custom_vm_funcs) {
+                    fail ConfigError { message: "invalid vm_functions array: '${val}'" }
+                }
                 in_vm_funcs = true
             } else {
                 fail ConfigError { message: "invalid vm_functions value: '${val}'" }
@@ -176,12 +207,23 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
         }
     }
 
-    if in_exclude || in_vm_funcs {
+    if in_exclude || in_protect || in_vm_funcs {
         fail ConfigError { message: "unterminated array in config (missing ']')" }
     }
     if saw_exclude {
         cfg.exclude = custom_excludes
     }
+    for item in custom_protect {
+        if !is_valid_fn_target(item) {
+            fail ConfigError { message: "invalid protect target '${item}'" }
+        }
+    }
+    for item in custom_vm_funcs {
+        if !is_valid_fn_target(item) {
+            fail ConfigError { message: "invalid vm_functions target '${item}'" }
+        }
+    }
+    cfg.protect_functions = custom_protect
     cfg.vm_functions = custom_vm_funcs
     cfg
 }
@@ -268,20 +310,74 @@ test "parse_config_toml_strict supports inline arrays, empty arrays, trailing co
     assert match_vm_targets(cfg_strict, "s1", "blood$$v3_x_a.check$$99").is_empty()
     assert match_vm_targets(cfg_strict, "s1", "blood$$v3_v3.a.check$$99").is_empty()
     assert match_vm_targets(cfg_strict, "s1", "blood$$v3_a.check$$99").len() == 1
+
+    let cfg_prot_toml = parse_config_toml_strict("[symbols]\nprotect = [\"auth.\", \"license.verify\"]\n")?
+    assert cfg_prot_toml.protect_functions.len() == 2
+    assert cfg_prot_toml.protect_functions[0] == "auth."
+    assert cfg_prot_toml.protect_functions[1] == "license.verify"
+
+    let cfg_prot_multi = parse_config_toml_strict("[symbols]\nprotect = [\n  \"auth.\",\n  \"check_key\"\n]\n")?
+    assert cfg_prot_multi.protect_functions.len() == 2
+    assert match_protect_targets(cfg_prot_multi, "s1", "blood$$app_auth.jwt.verify$$99").contains("auth.")
+    assert match_protect_targets(cfg_prot_multi, "s1", "blood$$app_my_auth.verify$$99").is_empty()
+    assert match_protect_targets(cfg_prot_multi, "s1", "blood$$auth_my_auth.verify$$99").is_empty()
+    let mangled_ck = mangle_symbol("s1", "check_key")
+    assert match_protect_targets(cfg_prot_multi, "s1", "blood$$app_app.${mangled_ck}$$99").contains("check_key")
+
+    let cfg_first_line = parse_config_toml_strict("[symbols]\nprotect = [\"auth.\",\n  \"check_key\"\n]\n")?
+    assert cfg_first_line.protect_functions.len() == 2
+    assert cfg_first_line.protect_functions[0] == "auth."
+    assert cfg_first_line.protect_functions[1] == "check_key"
+
+    let bad_dbl_comma = try parse_config_toml_strict("[symbols]\nprotect = [\"a\",, \"b\"]\n")
+    assert bad_dbl_comma.is_err()
+    let bad_only_comma = try parse_config_toml_strict("[symbols]\nprotect = [,]\n")
+    assert bad_only_comma.is_err()
+    let bad_empty_prot = try parse_config_toml_strict("[symbols]\nprotect = [\"\"]\n")
+    assert bad_empty_prot.is_err()
+    let bad_dot_prot = try parse_config_toml_strict("[symbols]\nprotect = [\".\"]\n")
+    assert bad_dot_prot.is_err()
+    let bad_trailing = try parse_config_toml_strict("[symbols]\nprotect = [\n  \"a\"\n] extra\n")
+    assert bad_trailing.is_err()
+
+    let cfg_src = default_config()
+    cfg_src.exclude.push("auth.")
+    cfg_src.exclude.push("auth.skip_me")
+    cfg_src.exclude.push("sqlite_")
+    assert !is_excluded(cfg_src, "my_auth.skip_me")
+    assert !is_excluded(cfg_src, "my_auth.other")
+    assert is_excluded(cfg_src, "auth.skip_me")
+    assert is_excluded(cfg_src, "auth.other")
+    assert is_excluded(cfg_src, "app.sqlite_open")
+    assert is_excluded(cfg_src, "sqlite_open")
+
+    let cfg_under = default_config()
+    cfg_under.package_name = "my_app"
+    cfg_under.protect_functions.push("auth.")
+    cfg_under.protect_functions.push("auth.check")
+    cfg_under.exclude.push("auth.skip_me")
+    assert match_protect_targets(cfg_under, "s1", "blood$$my_app_auth.check$$99").len() == 2
+    assert is_excluded(cfg_under, "blood$$my_app_auth.skip_me$$99")
+    assert !is_excluded(cfg_under, "blood$$my_app_auth.check$$99")
+    assert !is_excluded(cfg_under, "blood$$my_app_other.skip_me$$99")
 }
 
-test "cache_key changes when preset, seed, or excludes change" {
+test "cache_key changes when preset, seed, excludes, or protect change" {
     let c1 = default_config()
     let c2 = default_config()
     c2.preset = .Hardened
     let c3 = default_config()
     c3.exclude.push("hot_loop")
+    let c4 = default_config()
+    c4.protect_functions.push("auth.")
     let k1 = cache_key(c1, "seed-1")
     let k2 = cache_key(c2, "seed-1")
     let k3 = cache_key(c1, "seed-2")
     let k4 = cache_key(c3, "seed-1")
+    let k5 = cache_key(c4, "seed-1")
     assert k1.len() == 16
     assert k1 != k2
     assert k1 != k3
     assert k1 != k4
+    assert k1 != k5
 }

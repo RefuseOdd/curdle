@@ -193,7 +193,7 @@ priv fn is_timeout_io_error(err: std.sys.IoError) -> bool {
 }
 
 priv fn is_verify_reserved_flag(s: str) -> bool {
-    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--vm" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
+    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--vm" || s == "--protect" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
 }
 
 pub fn parse_case_args(raw: str) -> Vec<str> {
@@ -279,12 +279,23 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
         } else if a == "--rename-pub" {
             cfg.rename_pub = true
         } else if a == "--vm" {
-            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
-                std.sys.Stdio.eprintln("curdle verify: --vm requires a value")
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle verify: --vm requires a valid target name")
                 return 1
             }
             i += 1
-            cfg.vm_functions.push(args[i].clone())
+            if !cfg.vm_functions.contains(args[i]) {
+                cfg.vm_functions.push(args[i].clone())
+            }
+        } else if a == "--protect" {
+            if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
+                std.sys.Stdio.eprintln("curdle verify: --protect requires a valid target name")
+                return 1
+            }
+            i += 1
+            if !cfg.protect_functions.contains(args[i]) {
+                cfg.protect_functions.push(args[i].clone())
+            }
         } else if a == "--tiny" {
             tiny = true
         } else if a == "--cc" {
@@ -354,6 +365,14 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
     }
     if seeds_count > 1 && (!cli_seed.is_empty() || !cfg.seed.is_empty()) {
         std.sys.Stdio.eprintln("curdle verify: cannot combine --seeds > 1 with a fixed seed")
+        return 1
+    }
+    if cfg.preset == .Noop && !cfg.vm_functions.is_empty() {
+        std.sys.Stdio.eprintln("curdle verify: --vm / vm_functions cannot be used with preset 'noop'")
+        return 1
+    }
+    if cfg.preset == .Noop && !cfg.protect_functions.is_empty() {
+        std.sys.Stdio.eprintln("curdle verify: --protect / protect cannot be used with preset 'noop'")
         return 1
     }
 

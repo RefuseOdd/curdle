@@ -15,4 +15,5 @@ exclude = [
   "tls.",
   "pkg.tls.",
 ]
+protect = []
 vm_functions = []

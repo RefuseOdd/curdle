@@ -335,6 +335,7 @@ pub fn collect_priv_fns(
     if !cfg.rename_symbols {
         return
     }
+    let ns = extract_namespace(source) ?? ""
     let toks = lex_blood(source)
     let brace_depth: u64 = 0
     let i: u64 = 0
@@ -360,8 +361,10 @@ pub fn collect_priv_fns(
                                 false
                             }
                             let name = toks[name_idx].text
+                            let qual = if ns.is_empty() { name.clone() } else { "${ns}.${name}" }
                             let allow_name = !blocked.contains(name)
                                 && !is_excluded(cfg, name)
+                                && !is_excluded(cfg, qual)
                                 && (!is_pub || name != "main")
                             if !is_method_on_type && allow_name && !seen.contains(name) {
                                 seen.push(name.clone())
