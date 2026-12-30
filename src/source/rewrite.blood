@@ -311,6 +311,7 @@ pub fn obfuscate_blood_file_with_map(
                     }
                 }
                 let enc_before = total_encrypted
+                let skip_before = total_skipped
                 let rewritten = rewrite_string_interpolations(
                     tok.text,
                     rename_list,
@@ -320,8 +321,9 @@ pub fn obfuscate_blood_file_with_map(
                     seed,
                     mut str_idx,
                     mut total_encrypted,
+                    mut total_skipped,
                 )
-                if total_encrypted == enc_before {
+                if total_encrypted == enc_before && total_skipped == skip_before {
                     total_skipped += 1
                 }
                 out.push_str(rewritten)
@@ -330,6 +332,7 @@ pub fn obfuscate_blood_file_with_map(
                 continue
             }
             let dummy_enc: u64 = 0
+            let dummy_skip: u64 = 0
             out.push_str(rewrite_string_interpolations(
                 tok.text,
                 rename_list,
@@ -339,6 +342,7 @@ pub fn obfuscate_blood_file_with_map(
                 seed,
                 mut str_idx,
                 mut dummy_enc,
+                mut dummy_skip,
             ))
             prev_code_text = "\"\""
             i += 1
@@ -516,15 +520,21 @@ test "encrypts is .None body, preserves comma-less match arms, and encrypts stru
 }
 
 test "skips encrypting string literals sharing if/match branches with borrowed index/slice views or view str fns" {
-    let sample = "namespace demo\npriv fn borrow_it(s: str) -> view str { if s.len() > 0 { s } else { \"view-fallback\" } }\npub fn pick(args: Vec<str>, c: bool) -> str {\n    let a = if args.len() > 0 { args[0] } else { \"if-fallback\" }\n    let b = match args.len() { 0 => \"match-fallback\", _ => args[0] }\n    let d = if c { \"owned-yes\" } else { \"owned-no\" }\n    let e = if c { args[0].clone() } else { \"cloned-fallback\" }\n    \"$${a}:$${b}:$${d}:$${e}\"\n}\n"
+    let sample = "namespace demo\nstruct H { val: str }\npriv fn H.get(h: H) -> view str {\n    eat(\"VIEW-INNER-SECRET\")\n    if h.val.len() > 0 { h.val } else { \"view-method-fallback\" }\n}\npriv fn H.secret(h: H) -> str {\n    \"METHOD-OWNED-SECRET\"\n}\npub fn pick(args: Vec<str>, c: bool, d: bool, n: u64, m: u64) -> str {\n    let a = if args.len() > 0 { (args[0]) } else { (\"if-fallback\") }\n    let b = match args.len() { 0 => \"match-fallback\", _ => args[0] }\n    let p1 = if c { if d { args[1] } else { args[0] } } else { \"nested-if-1\" }\n    let p2 = if c { args[0] } else { if d { \"nested-if-2a\" } else { \"nested-if-2b\" } }\n    let p3 = match n { 0 => \"nested-m-1\", _ => match m { 0 => \"nested-m-2\", _ => args[0] } }\n    let p4 = \"prefix:$${if args.len() > 0 { args[0] } else { \"interp-fallback\" }}\"\n    let owned = if c { args[0].clone() } else { \"cloned-fallback\" }\n    \"$${a}:$${b}:$${p1}:$${p2}:$${p3}:$${p4}:$${owned}\"\n}\n"
     let cfg = default_config()
     cfg.preset = .Hardened
     let res = obfuscate_blood_source(cfg, "seed-branch", sample)
-    assert res.source.contains("\"view-fallback\"")
+    assert res.source.contains("\"view-method-fallback\"")
+    assert !res.source.contains("VIEW-INNER-SECRET")
+    assert !res.source.contains("METHOD-OWNED-SECRET")
     assert res.source.contains("\"if-fallback\"")
     assert res.source.contains("\"match-fallback\"")
-    assert !res.source.contains("owned-yes")
-    assert !res.source.contains("owned-no")
+    assert res.source.contains("\"nested-if-1\"")
+    assert res.source.contains("\"nested-if-2a\"")
+    assert res.source.contains("\"nested-if-2b\"")
+    assert res.source.contains("\"nested-m-1\"")
+    assert res.source.contains("\"nested-m-2\"")
+    assert res.source.contains("\"interp-fallback\"")
     assert !res.source.contains("cloned-fallback")
-    assert res.strings_skipped >= 3
+    assert res.strings_skipped == 9
 }

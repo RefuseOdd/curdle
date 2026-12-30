@@ -72,6 +72,7 @@ priv fn rewrite_interpolated_expr(
     seed: str,
     mut str_idx: u64,
     mut encrypted_count: u64,
+    mut skipped_count: u64,
 ) -> str {
     let expr_toks = lex_blood(expr_src)
     let unsafe_branch_strs = collect_unsafe_branch_str_indices(expr_toks)
@@ -199,7 +200,11 @@ priv fn rewrite_interpolated_expr(
         } else if et.kind == .StringLit && et.text.len() > 2 {
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
-            let in_pat = in_is_pat || in_match_pat || unsafe_branch_strs.contains(i)
+            let is_branch_unsafe = unsafe_branch_strs.contains(i)
+            let in_pat = in_is_pat || in_match_pat || is_branch_unsafe
+            if encrypt_inner && is_branch_unsafe {
+                skipped_count += 1
+            }
             if encrypt_inner && !in_pat {
                 if decode_simple_string_lit(et.text) is .Some(bytes) {
                     if !bytes.is_empty() {
@@ -222,11 +227,16 @@ priv fn rewrite_interpolated_expr(
                 seed,
                 mut str_idx,
                 mut encrypted_count,
+                mut skipped_count,
             ))
         } else if encrypt_inner && et.kind == .RawString {
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
-            if !in_is_pat && !in_match_pat && !unsafe_branch_strs.contains(i) {
+            let is_branch_unsafe = unsafe_branch_strs.contains(i)
+            if is_branch_unsafe {
+                skipped_count += 1
+            }
+            if !in_is_pat && !in_match_pat && !is_branch_unsafe {
                 if decode_raw_string_lit(et.text) is .Some(bytes) {
                     if !bytes.is_empty() {
                         let nonce = derive_string_nonce(seed, str_idx)
@@ -257,6 +267,7 @@ priv fn rewrite_string_interpolations(
     seed: str,
     mut str_idx: u64,
     mut encrypted_count: u64,
+    mut skipped_count: u64,
 ) -> str {
     if lit.len() < 2 || lit.byte(0) != '"' || lit.byte(lit.len() - 1) != '"' {
         return lit.clone()
@@ -404,6 +415,7 @@ priv fn rewrite_string_interpolations(
                 seed,
                 mut str_idx,
                 mut encrypted_count,
+                mut skipped_count,
             ))
             if i < end && lit.byte(i) == '}' {
                 out.push_byte('}')
@@ -514,7 +526,8 @@ priv fn rewrite_block_interpolations(lit: str, rename_list: Vec<SymbolEntry>, co
             let block_expr = lit[expr_start..i].clone()
             let dummy_idx: u64 = 0
             let dummy_enc: u64 = 0
-            out.push_str(rewrite_interpolated_expr(block_expr, rename_list, const_str_fns, false, false, "", mut dummy_idx, mut dummy_enc))
+            let dummy_skip: u64 = 0
+            out.push_str(rewrite_interpolated_expr(block_expr, rename_list, const_str_fns, false, false, "", mut dummy_idx, mut dummy_enc, mut dummy_skip))
             if i < n && lit.byte(i) == '}' {
                 out.push_byte('}')
                 i += 1
