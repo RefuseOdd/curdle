@@ -134,6 +134,31 @@ pub fn extract_ascii_strings(bytes: [u8], min_len: u64) -> Vec<str> {
     out
 }
 
+priv fn is_blood_source_path(s: str) -> bool {
+    let pos: u64 = 0
+    while pos + 6 <= s.len() {
+        let idx = s.find_from(".blood", pos) catch { NotFound => return false }
+        let after = idx + 6
+        let has_stem = if idx > 0 {
+            let pb = s.byte(idx - 1)
+            (pb >= 'a' && pb <= 'z') || (pb >= 'A' && pb <= 'Z') || (pb >= '0' && pb <= '9') || pb == '_' || pb == '-'
+        } else {
+            false
+        }
+        let end_ok = if after == s.len() {
+            true
+        } else {
+            let nb = s.byte(after)
+            nb == ':' || nb == ' ' || nb == '\t' || nb == '"' || nb == '\'' || nb == ')' || nb == ',' || nb == ';' || nb == ']'
+        }
+        if has_stem && end_ok {
+            return true
+        }
+        pos = idx + 1
+    }
+    false
+}
+
 pub fn inspect_binary_with_denies(
     path: str,
     min_len: u64,
@@ -152,7 +177,7 @@ pub fn inspect_binary_with_denies(
     let hints_total: u64 = 0
 
     for s in scan_strings {
-        if s.contains(".blood") {
+        if is_blood_source_path(s) {
             paths_total += 1
             push_unique(mut paths, s.clone(), 25)
         }
@@ -209,6 +234,10 @@ test "extracts leaked blood strings and detects full, split, and unicode deny pa
     assert found.contains("__blood_trap")
     assert found.contains("integer overflow")
     assert !found.contains("ok")
+    assert is_blood_source_path("src/auth.blood")
+    assert is_blood_source_path("src/auth.blood:42:10")
+    assert !is_blood_source_path(".blood.profile.st")
+    assert !is_blood_source_path("blood.profile.stats.v1")
 
     let pats: Vec<str> = ["abcdefghij", "abcdefghijklmnop", "1234567éabcdefgh", "aключ-秘密-пароль"]
     let hits = check_deny_patterns(b, pats)
