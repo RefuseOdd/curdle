@@ -215,6 +215,19 @@ priv fn flatten_ir_function(
         li += 1
     }
 
+    let decoy_ids: Vec<u64> = []
+    let di_gen: u64 = 0
+    while di_gen < 2 {
+        let salt: u64 = 0
+        let did = derive_u32_state(seed, fn_name, "curdle_decoy_${di_gen}", salt)
+        while state_ids.contains(did) || decoy_ids.contains(did) {
+            salt += 1
+            did = derive_u32_state(seed, fn_name, "curdle_decoy_${di_gen}", salt)
+        }
+        decoy_ids.push(did)
+        di_gen += 1
+    }
+
     let .Some(bb0_id) = lookup_state_id(bb_labels, state_ids, "bb_0") else {
         return (fn_lines, .SkippedOther)
     }
@@ -244,7 +257,21 @@ priv fn flatten_ir_function(
         out.push("    i32 ${state_ids[li]}, label %${bb_labels[li]}")
         li += 1
     }
+    out.push("    i32 ${decoy_ids[0]}, label %curdle_decoy_0")
+    out.push("    i32 ${decoy_ids[1]}, label %curdle_decoy_1")
     out.push("  ]")
+    out.push("curdle_decoy_0:")
+    let d0_next = decoy_ids[0] ^ decoy_ids[1]
+    out.push("  %curdle_dc0 = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+    out.push("  %curdle_dn0 = xor i32 %curdle_dc0, ${d0_next}")
+    out.push("  store i32 %curdle_dn0, ptr %curdle_st_slot, align 4")
+    out.push("  br label %curdle_disp")
+    out.push("curdle_decoy_1:")
+    let d1_next = decoy_ids[1] ^ bb0_id
+    out.push("  %curdle_dc1 = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+    out.push("  %curdle_dn1 = xor i32 %curdle_dc1, ${d1_next}")
+    out.push("  store i32 %curdle_dn1, ptr %curdle_st_slot, align 4")
+    out.push("  br label %curdle_disp")
     out.push("curdle_unreach:")
     out.push("  unreachable")
 
@@ -295,8 +322,16 @@ priv fn flatten_ir_function(
             let target = raw_target[0..tc].trim()
             if lookup_state_id(bb_labels, state_ids, target) is .Some(tid) {
                 let delta = cur_id ^ tid
+                let decoy_tid = decoy_ids[sel_id % 2]
+                let decoy_delta = cur_id ^ decoy_tid
                 out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
-                out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${delta}")
+                out.push("  %curdle_op1_${sel_id} = add i32 %curdle_cs_${sel_id}, 1")
+                out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
+                out.push("  %curdle_op2_${sel_id} = mul i32 %curdle_cs_${sel_id}, %curdle_op1h_${sel_id}")
+                out.push("  %curdle_op3_${sel_id} = and i32 %curdle_op2_${sel_id}, 1")
+                out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op3_${sel_id}, 0")
+                out.push("  %curdle_dl_${sel_id} = select i1 %curdle_opc_${sel_id}, i32 ${delta}, i32 ${decoy_delta}")
+                out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, %curdle_dl_${sel_id}")
                 out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
                 out.push("  br label %curdle_disp")
                 sel_id += 1
