@@ -1,0 +1,61 @@
+namespace generics_enums
+
+pub struct ParseErr {
+    pub code: u64,
+}
+
+pub enum Token {
+    Num(i64),
+    Label(str),
+    Empty,
+}
+
+pub struct Counter {
+    pub base: i64,
+}
+
+pub fn Counter.step(c: Counter, delta: i64) -> i64 {
+    c.base + delta
+}
+
+priv fn pick_first<T>(move a: T, move b: T, take_a: bool) -> T {
+    if take_a { a } else { b }
+}
+
+priv fn scale_float(x: f64) -> f64 {
+    (x * 2.5) + 1.25
+}
+
+priv fn decode_token(raw: str) -> Token fails { ParseErr } {
+    if raw == "BAD" {
+        fail ParseErr { code: 400 }
+    }
+    if raw == "NUM" {
+        return .Num(42)
+    }
+    if raw == "TAG" {
+        return .Label("ENUM-PAYLOAD-SECRET-77")
+    }
+    .Empty
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let mode = if args.len() > 0 { args[0] } else { "TAG" }
+    let c = Counter { base: 10 }
+    let stepped = c.step(pick_first(5, 9, mode == "NUM"))
+    let f = scale_float(4.0)
+    let tok = decode_token(mode) catch {
+        ParseErr { code } => {
+            std.sys.Stdio.write_out("err:${code}:${stepped}:${f}\n")?
+            return 0
+        }
+    }
+    let desc = match tok {
+        .Num(n) => "num:${n}",
+        .Label(s) => "lbl:${s}",
+        .Empty => "empty",
+    }
+    std.sys.Stdio.write_out("${desc}:${stepped}:${f}\n")?
+    0
+}

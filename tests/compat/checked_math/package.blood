@@ -1,0 +1,6 @@
+Package {
+    name: "checked_math"
+    version: "0.1.0"
+    entry: "checked_math.main"
+    src: "src"
+}

@@ -1,0 +1,54 @@
+namespace license_vm
+
+priv fn mix_key(x: u64) -> u64 {
+    let a = x ^ 0x1337c0de
+    a.wrapping_add(42)
+}
+
+priv fn byte_at(k: str, idx: u64) -> u8 {
+    k.byte(idx)
+}
+
+priv fn check_str_vm(k: str) -> bool {
+    if k.len() < 4 || k.len() > 64 {
+        return false
+    }
+    let acc = mix_key(byte_at(k, 0).to_u64())
+    let b0: u8 = byte_at(k, 0) + 1
+    acc != 0 && b0 == 66
+}
+
+priv fn check(k: str) -> u8 {
+    match k {
+        "ADMINKEY" => 1,
+        "ROOTPASS" => 2,
+        "OPERATOR" => 3,
+        "MATCH-ARM-SECRET-9981" => 4,
+        _ => 0,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let k = if args.len() > 0 { args[0] } else { "fallback" }
+    if k == "OOB" {
+        let _ = byte_at("hi", 99)
+    }
+    let k2 = match args.len() { 0 => "match-fallback", _ => args[0] }
+    let m = mix_key(7)
+    let ok = check(k)
+    let vstr = check_str_vm(k)
+    let direct: u8 = match k {
+        "MAINKEY8" => 9,
+        "MAIN-ARM-SECRET-7777" => 8,
+        _ => 0,
+    }
+    let branch = match ok {
+        1 => if direct == 0 { "ARMTHENBODY" } else { "ARMELSEBODY" },
+        _ => "ARMDEFBODY",
+    }
+    let opt: Option<str> = if k == "fallback" { .None } else { .Some(k.clone()) }
+    let miss = if opt is .None { "LICENSESECRETMISSING" } else { "PRESENT" }
+    std.sys.Stdio.eprintln("${m}:${ok}:${vstr}:${direct}:${branch}:${miss}:${k2}")
+    0
+}

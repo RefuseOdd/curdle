@@ -1,0 +1,6 @@
+Package {
+    name: "license_vm"
+    version: "0.1.0"
+    entry: "license_vm.main"
+    src: "src"
+}

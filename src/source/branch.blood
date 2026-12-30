@@ -529,3 +529,12 @@ pub fn collect_unsafe_branch_str_indices(toks: Vec<Token>) -> Vec<u64> {
 
     unsafe_idxs
 }
+
+test "collect_unsafe_branch_str_indices marks borrowed if and match literals while preserving owned branches" {
+    let src = "fn f(args: Vec<str>, c: bool) {\n  let a = if c { args[0] } else { \"BORROWED\" }\n  let b = if c { args[0].clone() } else { \"OWNED\" }\n  let m = match args.len() { 0 => \"MATCH_BORROW\", _ => args[0] }\n}\n"
+    let toks = lex_blood(src)
+    let idxs = collect_unsafe_branch_str_indices(toks)
+    assert idxs.len() == 2
+    assert toks[idxs[0]].text == "\"BORROWED\""
+    assert toks[idxs[1]].text == "\"MATCH_BORROW\""
+}

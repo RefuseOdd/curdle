@@ -1,0 +1,63 @@
+namespace checked_math
+
+priv fn score64(a: i64, b: i64) -> i64 {
+    let s1 = a + b
+    let s2 = s1 - 3
+    let acc: i64 = 0
+    let i: i64 = 0
+    while i < 5 {
+        acc = acc + (s2 ^ i)
+        i = i + 1
+    }
+    if acc == 42 {
+        acc + 100
+    } else if acc < -5 {
+        acc - 7
+    } else {
+        acc
+    }
+}
+
+priv fn score32(a: i32, b: i32) -> i32 {
+    let x = a + b
+    let y = x - 11
+    if y == 42 { y ^ 99 } else { y }
+}
+
+priv fn add_u8_vm(a: u8, b: u8) -> u8 {
+    a + b
+}
+
+priv fn wrap_mix(a: u64, b: u64) -> u64 {
+    let x = a.wrapping_add(b)
+    let y = x.wrapping_sub(0x12345)
+    y ^ a ^ b
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let mode = if args.len() > 0 { args[0] } else { "norm" }
+    if mode == "ovf64" {
+        let r = score64(9223372036854775807, 1)
+        std.sys.Stdio.write_out("${r}\n")?
+    } else if mode == "ovf32" {
+        let r = score32(2147483647, 1)
+        std.sys.Stdio.write_out("${r}\n")?
+    } else if mode == "ovf8" {
+        let r = add_u8_vm(250, 20)
+        std.sys.Stdio.write_out("${r}\n")?
+    } else if mode == "neg" {
+        let r1 = score64(-100, -50)
+        let r2 = score32(-200, 15)
+        let r3 = wrap_mix(0, 1)
+        let r4 = add_u8_vm(10, 20)
+        std.sys.Stdio.write_out("${r1}:${r2}:${r3}:${r4}\n")?
+    } else {
+        let r1 = score64(10, 5)
+        let r2 = score32(30, 23)
+        let r3 = wrap_mix(99887766, 123456)
+        let r4 = add_u8_vm(100, 55)
+        std.sys.Stdio.write_out("${r1}:${r2}:${r3}:${r4}\n")?
+    }
+    0
+}
