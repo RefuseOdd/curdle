@@ -296,23 +296,20 @@ priv fn run_curdle_build(
     overrides.push(("BLOOD_CC", self_exe))
     overrides.push(("BLOOD_CACHE_DIR", cache_dir.clone()))
     overrides.push((ENV_SHIM_MODE, "1"))
+    overrides.push((ENV_EXPLAIN_MODE, "0"))
     overrides.push((ENV_REAL_CC, cc.clone()))
     overrides.push((ENV_SEED, seed.clone()))
     overrides.push((ENV_PRESET, preset_name(cfg.preset)))
     overrides.push((ENV_MAP_OUT, map_out.clone()))
     overrides.push((ENV_SHIM_DIR, shim_dir.clone()))
-    if !cfg.vm_functions.is_empty() {
-        overrides.push((ENV_VM_FUNCS, std.text.join(cfg.vm_functions, ",")))
-    }
-    if !cfg.protect_functions.is_empty() {
-        overrides.push((ENV_PROTECT_FUNCS, std.text.join(cfg.protect_functions, ",")))
-    }
-    if !pkg_name_detected.is_empty() {
-        overrides.push((ENV_PKG_NAME, pkg_name_detected.clone()))
-    }
+    overrides.push((ENV_VM_FUNCS, std.text.join(cfg.vm_functions, ",")))
+    overrides.push((ENV_PROTECT_FUNCS, std.text.join(cfg.protect_functions, ",")))
+    overrides.push((ENV_PKG_NAME, pkg_name_detected.clone()))
     if std.sys.Fs.exists("curdle.toml")? {
         let abs_cfg = std.sys.Fs.resolve("curdle.toml")?
         overrides.push((ENV_CONFIG, abs_cfg))
+    } else {
+        overrides.push((ENV_CONFIG, ""))
     }
 
     let child_env = build_child_env(overrides)

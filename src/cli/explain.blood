@@ -151,7 +151,16 @@ priv fn cmd_explain(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sy
             std.sys.Stdio.eprintln("curdle explain: file not found '${ir_path}'")
             return 1
         }
-        let raw = std.sys.Fs.read_text(ir_path)?
+        let raw = std.sys.Fs.read_text(ir_path) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("curdle explain: cannot read '${ir_path}' (expected a readable .ll file)")
+                return 1
+            },
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("curdle explain: '${ir_path}' is not valid UTF-8 text")
+                return 1
+            },
+        }
         let (entries, vm_m, prot_m) = explain_llvm_ir(cfg, raw)
         let rep = build_explain_report(cfg, entries, vm_m, prot_m, cli_vm, cli_protect)
         if json_out {
@@ -213,18 +222,14 @@ priv fn cmd_explain(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sy
     overrides.push((ENV_REAL_CC, cc))
     overrides.push((ENV_PRESET, preset_name(cfg.preset)))
     overrides.push((ENV_SHIM_DIR, shim_dir.clone()))
-    if !cfg.vm_functions.is_empty() {
-        overrides.push((ENV_VM_FUNCS, std.text.join(cfg.vm_functions, ",")))
-    }
-    if !cfg.protect_functions.is_empty() {
-        overrides.push((ENV_PROTECT_FUNCS, std.text.join(cfg.protect_functions, ",")))
-    }
-    if !pkg_name_detected.is_empty() {
-        overrides.push((ENV_PKG_NAME, pkg_name_detected.clone()))
-    }
+    overrides.push((ENV_VM_FUNCS, std.text.join(cfg.vm_functions, ",")))
+    overrides.push((ENV_PROTECT_FUNCS, std.text.join(cfg.protect_functions, ",")))
+    overrides.push((ENV_PKG_NAME, pkg_name_detected.clone()))
     if std.sys.Fs.exists("curdle.toml")? {
         let abs_cfg = std.sys.Fs.resolve("curdle.toml")?
         overrides.push((ENV_CONFIG, abs_cfg))
+    } else {
+        overrides.push((ENV_CONFIG, ""))
     }
 
     let child_env = build_child_env(overrides)
