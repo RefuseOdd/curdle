@@ -231,57 +231,40 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     }
     out.push("  ]")
 
-    let handlers: Vec<Vec<str>> = []
+    out.push("vm_decoy_0:")
+    out.push("  %dc0_v = xor i64 %w2, %vm_kl")
+    out.push("  %dc0_r = add i64 %dc0_v, %w3")
+    out.push("  %dc0_h = call i64 asm sideeffect \"\", \"=r,0\"(i64 %dc0_r)")
+    out.push("  %dc0_p = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 0")
+    out.push("  store i64 %dc0_h, ptr %dc0_p, align 8")
+    out.push("  br label %vm_loop")
 
-    let h_d0: Vec<str> = [
-        "vm_decoy_0:",
-        "  %dc0_v = xor i64 %w2, %vm_kl",
-        "  %dc0_r = add i64 %dc0_v, %w3",
-        "  %dc0_h = call i64 asm sideeffect \"\", \"=r,0\"(i64 %dc0_r)",
-        "  %dc0_p = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 0",
-        "  store i64 %dc0_h, ptr %dc0_p, align 8",
-        "  br label %vm_loop",
-    ]
-    handlers.push(h_d0)
+    out.push("vm_decoy_1:")
+    out.push("  %dc1_v = mul i64 %w1, %vm_km")
+    out.push("  %dc1_r = xor i64 %dc1_v, %vm_ks")
+    out.push("  %dc1_h = call i64 asm sideeffect \"\", \"=r,0\"(i64 %dc1_r)")
+    out.push("  %dc1_p = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 0")
+    out.push("  store i64 %dc1_h, ptr %dc1_p, align 8")
+    out.push("  br label %vm_loop")
 
-    let h_d1: Vec<str> = [
-        "vm_decoy_1:",
-        "  %dc1_v = mul i64 %w1, %vm_km",
-        "  %dc1_r = xor i64 %dc1_v, %vm_ks",
-        "  %dc1_h = call i64 asm sideeffect \"\", \"=r,0\"(i64 %dc1_r)",
-        "  %dc1_p = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 0",
-        "  store i64 %dc1_h, ptr %dc1_p, align 8",
-        "  br label %vm_loop",
-    ]
-    handlers.push(h_d1)
+    out.push("vm_imm:")
+    out.push("  %im_d = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1")
+    out.push("  store i64 %w3, ptr %im_d, align 8")
+    out.push("  br label %vm_loop")
 
-    let h_imm: Vec<str> = [
-        "vm_imm:",
-        "  %im_d = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1",
-        "  store i64 %w3, ptr %im_d, align 8",
-        "  br label %vm_loop",
-    ]
-    handlers.push(h_imm)
+    out.push("vm_ldloc:")
+    out.push("  %ll_s = getelementptr inbounds [${n_locs} x i64], ptr %vm_locs, i64 0, i64 %w2")
+    out.push("  %ll_v = load i64, ptr %ll_s, align 8")
+    out.push("  %ll_d = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1")
+    out.push("  store i64 %ll_v, ptr %ll_d, align 8")
+    out.push("  br label %vm_loop")
 
-    let h_ldl: Vec<str> = [
-        "vm_ldloc:",
-        "  %ll_s = getelementptr inbounds [${n_locs} x i64], ptr %vm_locs, i64 0, i64 %w2",
-        "  %ll_v = load i64, ptr %ll_s, align 8",
-        "  %ll_d = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1",
-        "  store i64 %ll_v, ptr %ll_d, align 8",
-        "  br label %vm_loop",
-    ]
-    handlers.push(h_ldl)
-
-    let h_stl: Vec<str> = [
-        "vm_stloc:",
-        "  %sl_s = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w2",
-        "  %sl_v = load i64, ptr %sl_s, align 8",
-        "  %sl_d = getelementptr inbounds [${n_locs} x i64], ptr %vm_locs, i64 0, i64 %w1",
-        "  store i64 %sl_v, ptr %sl_d, align 8",
-        "  br label %vm_loop",
-    ]
-    handlers.push(h_stl)
+    out.push("vm_stloc:")
+    out.push("  %sl_s = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w2")
+    out.push("  %sl_v = load i64, ptr %sl_s, align 8")
+    out.push("  %sl_d = getelementptr inbounds [${n_locs} x i64], ptr %vm_locs, i64 0, i64 %w1")
+    out.push("  store i64 %sl_v, ptr %sl_d, align 8")
+    out.push("  br label %vm_loop")
 
     let bin_lbls: Vec<str> = ["vm_add", "vm_sub", "vm_mul", "vm_udiv", "vm_sdiv", "vm_urem", "vm_srem", "vm_and", "vm_or", "vm_xor", "vm_shl", "vm_lshr", "vm_ashr"]
     let bin_ops: Vec<str> = ["add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "and", "or", "xor", "shl", "lshr", "ashr"]
@@ -289,29 +272,26 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     while bi < bin_lbls.len() {
         let lbl = bin_lbls[bi]
         let op = bin_ops[bi]
-        let hb: Vec<str> = [
-            "${lbl}:",
-            "  %${lbl}_pa = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w2",
-            "  %${lbl}_pb = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w3",
-            "  %${lbl}_va = load i64, ptr %${lbl}_pa, align 8",
-            "  %${lbl}_vb = load i64, ptr %${lbl}_pb, align 8",
-        ]
+        out.push("${lbl}:")
+        out.push("  %${lbl}_pa = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w2")
+        out.push("  %${lbl}_pb = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w3")
+        out.push("  %${lbl}_va = load i64, ptr %${lbl}_pa, align 8")
+        out.push("  %${lbl}_vb = load i64, ptr %${lbl}_pb, align 8")
         if op == "xor" {
             let v = vm_derive_u64(seed, fn_name, "h_xor") % 3
-            emit_mba_op(mut hb, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 0, v, 9001)
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 0, v, 9001)
         } else if op == "add" {
             let v = vm_derive_u64(seed, fn_name, "h_add") % 3
-            emit_mba_op(mut hb, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 1, v, 9002)
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 1, v, 9002)
         } else if op == "sub" {
             let v = vm_derive_u64(seed, fn_name, "h_sub") % 3
-            emit_mba_op(mut hb, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9003)
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9003)
         } else {
-            hb.push("  %${lbl}_r = ${op} i64 %${lbl}_va, %${lbl}_vb")
+            out.push("  %${lbl}_r = ${op} i64 %${lbl}_va, %${lbl}_vb")
         }
-        hb.push("  %${lbl}_pd = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1")
-        hb.push("  store i64 %${lbl}_r, ptr %${lbl}_pd, align 8")
-        hb.push("  br label %vm_loop")
-        handlers.push(hb)
+        out.push("  %${lbl}_pd = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1")
+        out.push("  store i64 %${lbl}_r, ptr %${lbl}_pd, align 8")
+        out.push("  br label %vm_loop")
         bi += 1
     }
 
@@ -321,42 +301,17 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     while ci2 < cmp_lbls.len() {
         let lbl = cmp_lbls[ci2]
         let pr = cmp_preds[ci2]
-        let hc: Vec<str> = [
-            "${lbl}:",
-            "  %${lbl}_pa = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w2",
-            "  %${lbl}_pb = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w3",
-            "  %${lbl}_va = load i64, ptr %${lbl}_pa, align 8",
-            "  %${lbl}_vb = load i64, ptr %${lbl}_pb, align 8",
-            "  %${lbl}_c = icmp ${pr} i64 %${lbl}_va, %${lbl}_vb",
-            "  %${lbl}_r = zext i1 %${lbl}_c to i64",
-            "  %${lbl}_pd = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1",
-            "  store i64 %${lbl}_r, ptr %${lbl}_pd, align 8",
-            "  br label %vm_loop",
-        ]
-        handlers.push(hc)
+        out.push("${lbl}:")
+        out.push("  %${lbl}_pa = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w2")
+        out.push("  %${lbl}_pb = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w3")
+        out.push("  %${lbl}_va = load i64, ptr %${lbl}_pa, align 8")
+        out.push("  %${lbl}_vb = load i64, ptr %${lbl}_pb, align 8")
+        out.push("  %${lbl}_c = icmp ${pr} i64 %${lbl}_va, %${lbl}_vb")
+        out.push("  %${lbl}_r = zext i1 %${lbl}_c to i64")
+        out.push("  %${lbl}_pd = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1")
+        out.push("  store i64 %${lbl}_r, ptr %${lbl}_pd, align 8")
+        out.push("  br label %vm_loop")
         ci2 += 1
-    }
-
-    let h_order: Vec<u64> = []
-    let hoi: u64 = 0
-    while hoi < handlers.len() {
-        h_order.push(hoi)
-        hoi += 1
-    }
-    let h_rng = vm_derive_u64(seed, fn_name, "hshuf")
-    let h_k = h_order.len() - 1
-    while h_k > 0 {
-        h_rng = h_rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
-        let h_j = (h_rng >> 33) % (h_k + 1)
-        let h_tmp = h_order[h_k]
-        h_order[h_k] = h_order[h_j]
-        h_order[h_j] = h_tmp
-        h_k -= 1
-    }
-    for hidx in h_order {
-        for hl in handlers[hidx] {
-            out.push(hl.clone())
-        }
     }
 
     out.push("vm_sext:")
