@@ -67,6 +67,11 @@ jobs:
           "$CURDLE" build --preset hardened --rename-pub -o generics-obf
           "$CURDLE" inspect generics-obf --fail-on-leak --max-paths 0 --deny ENUM-PAYLOAD-SECRET-77
 
+      - name: Run differential fuzzer and benchmark budgets (Linux)
+        run: |
+          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle" --count 4 --curdle-seeds 2
+          python3 tests/bench/bench.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+
   verify-windows:
     runs-on: windows-latest
     steps:
@@ -149,6 +154,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
 
+      - name: Run differential fuzzer and benchmark budgets (Windows)
+        shell: pwsh
+        run: |
+          python tests/fuzz/diff_fuzz.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --count 3 --curdle-seeds 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/bench/bench.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   verify-macos:
     runs-on: macos-latest
     steps:
@@ -193,3 +206,7 @@ jobs:
           "$GITHUB_WORKSPACE/curdle" verify --preset hardened --rename-pub --case "TAG" --case "NUM" --case "BAD" --case "OTHER"
           "$GITHUB_WORKSPACE/curdle" build --preset hardened --rename-pub -o generics-obf
           "$GITHUB_WORKSPACE/curdle" inspect generics-obf --fail-on-leak --max-paths 0 --deny ENUM-PAYLOAD-SECRET-77
+
+          cd "$GITHUB_WORKSPACE"
+          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2
+          python3 tests/bench/bench.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
