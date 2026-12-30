@@ -422,7 +422,7 @@ test "hardened flattens eligible blood llvm ir functions and applies mba and con
     let res = obfuscate_llvm_ir(cfg, "seed-v4", sample)
     assert res.functions_flattened == 1
     assert res.mba_ops_rewritten >= 1
-    assert res.constants_hidden == 1
+    assert res.constants_hidden == 2
     assert res.ir.contains("curdle_disp:")
     assert res.ir.contains("asm sideeffect")
     assert res.ir.contains("%curdle_mh_")
@@ -449,7 +449,7 @@ test "hardened applies i32 mba and i32 constant hiding" {
     cfg.preset = .Hardened
     let res = obfuscate_llvm_ir(cfg, "seed-i32", sample)
     assert res.mba_ops_rewritten == 2
-    assert res.constants_hidden == 1
+    assert res.constants_hidden == 2
     assert res.ir.contains("call i32 asm sideeffect")
     assert res.ir.contains("%curdle_mnh_")
     assert !res.ir.contains("987654")
