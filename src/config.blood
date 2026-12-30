@@ -1,0 +1,349 @@
+namespace curdle
+
+@derive(std.Eq, Copy)
+pub enum Preset {
+    Noop,
+    Standard,
+    Hardened,
+}
+
+pub fn preset_name(p: Preset) -> str {
+    match p {
+        .Noop => "noop",
+        .Standard => "standard",
+        .Hardened => "hardened",
+    }
+}
+
+pub fn parse_preset(s: str) -> Option<Preset> {
+    match s {
+        "noop" => .Some(.Noop),
+        "standard" => .Some(.Standard),
+        "hardened" => .Some(.Hardened),
+        _ => .None,
+    }
+}
+
+pub struct CurdleConfig {
+    pub preset: Preset,
+    pub seed: str,
+    pub strip_blame: bool,
+    pub rename_symbols: bool,
+    pub encrypt_strings: bool,
+    pub exclude: Vec<str>,
+}
+
+pub struct ConfigError {
+    pub message: str,
+}
+
+pub fn default_excludes() -> Vec<str> {
+    let xs: Vec<str> = []
+    xs.push("main")
+    xs.push("__blood_")
+    xs.push("std.crypto.")
+    xs.push("pkg.tls.")
+    xs
+}
+
+pub fn default_config() -> CurdleConfig {
+    CurdleConfig {
+        preset: .Standard,
+        seed: "",
+        strip_blame: true,
+        rename_symbols: true,
+        encrypt_strings: true,
+        exclude: default_excludes(),
+    }
+}
+
+pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
+    let stripped = if symbol.starts_with("blood$") {
+        symbol[6..symbol.len()]
+    } else {
+        symbol[0..symbol.len()]
+    }
+    for pat in cfg.exclude {
+        if pat.ends_with(".") || pat.ends_with("_") {
+            if symbol.starts_with(pat) || stripped.starts_with(pat) {
+                return true
+            }
+        } else {
+            if symbol == pat || stripped == pat {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn mangle_symbol(seed: str, symbol: str) -> str {
+    let key = std.bytes.of_str(seed)
+    let data = std.bytes.of_str(symbol)
+    let tag = std.crypto.hmac_sha256(key, data)
+    let full_hex = std.enc.hex_32(tag)
+    let short_hex = full_hex[0..16]
+    "_c${short_hex}"
+}
+
+pub fn short_seed_preview(seed: str) -> str {
+    let end = if seed.len() > 8 { 8 } else { seed.len() }
+    seed[0..end].clone()
+}
+
+pub fn cache_key(preset: Preset, seed: str, strip_blame: bool) -> str {
+    let flag = if strip_blame { "1" } else { "0" }
+    let raw = "${preset_name(preset)}:${seed}:${flag}"
+    let digest = std.crypto.sha256(std.bytes.of_str(raw))
+    let full_hex = std.enc.hex_32(digest)
+    full_hex[0..16].clone()
+}
+
+pub fn default_config_toml() -> str {
+    """
+    preset = "standard"
+
+    [passes]
+    strip_blame = true
+    rename_symbols = true
+    encrypt_strings = true
+
+    [symbols]
+    exclude = [
+      "main",
+      "__blood_",
+      "std.crypto.",
+      "pkg.tls.",
+    ]
+    """
+}
+
+priv fn strip_toml_comment(line: str) -> str {
+    let in_str = false
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == '"' {
+            in_str = !in_str
+        } else if in_str && b == '\\' && i + 1 < line.len() {
+            i += 2
+            continue
+        } else if !in_str && b == '#' {
+            return line[0..i].clone()
+        }
+        i += 1
+    }
+    line.clone()
+}
+
+priv fn unquote_toml_str(v: str) -> Option<str> {
+    let t = v.trim()
+    if t.len() >= 2 && t.byte(0) == '"' && t.byte(t.len() - 1) == '"' {
+        return .Some(t[1..(t.len() - 1)].clone())
+    }
+    .None
+}
+
+priv fn parse_toml_bool(v: str) -> Option<bool> {
+    let t = v.trim()
+    if t == "true" {
+        return .Some(true)
+    }
+    if t == "false" {
+        return .Some(false)
+    }
+    .None
+}
+
+priv fn parse_inline_str_array(val: str, mut out: Vec<str>) -> bool {
+    let t = val.trim()
+    if !t.starts_with("[") || !t.ends_with("]") {
+        return false
+    }
+    let inner = t[1..(t.len() - 1)].trim()
+    if inner.is_empty() {
+        return true
+    }
+    let parts = inner.split(",")
+    for p in parts {
+        let item = p.trim()
+        if item.is_empty() {
+            continue
+        }
+        let .Some(s) = unquote_toml_str(item) else {
+            return false
+        }
+        out.push(s)
+    }
+    true
+}
+
+pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } {
+    let cfg = default_config()
+    let in_exclude = false
+    let custom_excludes: Vec<str> = []
+    let saw_exclude = false
+
+    for raw_line in raw.lines() {
+        let cleaned = strip_toml_comment(raw_line)
+        let trimmed = cleaned.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        if trimmed.starts_with("[") && !in_exclude {
+            if trimmed != "[passes]" && trimmed != "[symbols]" {
+                fail ConfigError { message: "unknown config section '${trimmed}'" }
+            }
+            continue
+        }
+        if in_exclude {
+            let line_for_items = trimmed.clone()
+            if trimmed.contains("]") {
+                let close_pos = trimmed.find("]") catch { NotFound => trimmed.len() }
+                line_for_items = trimmed[0..close_pos].trim().clone()
+                in_exclude = false
+            }
+            if !line_for_items.is_empty() {
+                let parts = line_for_items.split(",")
+                for p in parts {
+                    let item = p.trim()
+                    if item.is_empty() {
+                        continue
+                    }
+                    let .Some(s) = unquote_toml_str(item) else {
+                        fail ConfigError { message: "invalid string in exclude list: '${item}'" }
+                    }
+                    custom_excludes.push(s)
+                }
+            }
+            continue
+        }
+
+        let eq = trimmed.find("=") catch {
+            NotFound => fail ConfigError { message: "invalid config line: '${trimmed}'" }
+        }
+        let key = trimmed[0..eq].trim()
+        let val = trimmed[(eq + 1)..trimmed.len()].trim()
+
+        if key == "preset" {
+            let .Some(s) = unquote_toml_str(val) else {
+                fail ConfigError { message: "preset must be a quoted string" }
+            }
+            let .Some(p) = parse_preset(s) else {
+                fail ConfigError { message: "unknown preset '${s}' (expected: noop, standard, hardened)" }
+            }
+            cfg.preset = p
+        } else if key == "seed" {
+            let .Some(s) = unquote_toml_str(val) else {
+                fail ConfigError { message: "seed must be a quoted string" }
+            }
+            cfg.seed = s
+        } else if key == "strip_blame" {
+            let .Some(b) = parse_toml_bool(val) else {
+                fail ConfigError { message: "strip_blame must be true or false" }
+            }
+            cfg.strip_blame = b
+        } else if key == "rename_symbols" {
+            let .Some(b) = parse_toml_bool(val) else {
+                fail ConfigError { message: "rename_symbols must be true or false" }
+            }
+            cfg.rename_symbols = b
+        } else if key == "encrypt_strings" {
+            let .Some(b) = parse_toml_bool(val) else {
+                fail ConfigError { message: "encrypt_strings must be true or false" }
+            }
+            cfg.encrypt_strings = b
+        } else if key == "exclude" {
+            saw_exclude = true
+            if val.starts_with("[") && val.ends_with("]") {
+                if !parse_inline_str_array(val, mut custom_excludes) {
+                    fail ConfigError { message: "invalid inline exclude array: '${val}'" }
+                }
+            } else if val == "[" {
+                in_exclude = true
+            } else {
+                fail ConfigError { message: "invalid exclude value: '${val}'" }
+            }
+        } else {
+            fail ConfigError { message: "unknown config key '${key}'" }
+        }
+    }
+
+    if saw_exclude {
+        cfg.exclude = custom_excludes
+    }
+    cfg
+}
+
+pub fn generate_random_seed() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let w1 = std.rand.below(std.u64.MAX)?
+    let w2 = std.rand.below(std.u64.MAX)?
+    let digest = std.crypto.sha256(std.bytes.of_str("${w1}:${w2}"))
+    let full = std.enc.hex_32(digest)
+    full[0..32].clone()
+}
+
+test "mangle_symbol is deterministic per seed" {
+    let a = mangle_symbol("seed-1", "app.auth.verify_token")
+    let b = mangle_symbol("seed-1", "app.auth.verify_token")
+    let c = mangle_symbol("seed-2", "app.auth.verify_token")
+    assert a == b
+    assert a != c
+    assert a.starts_with("_c")
+    assert a.len() == 18
+}
+
+test "default excludes match main exactly and prefixes ending in dot or underscore" {
+    let cfg = default_config()
+    assert is_excluded(cfg, "main")
+    assert !is_excluded(cfg, "maintain_license")
+    assert is_excluded(cfg, "__blood_trap")
+    assert is_excluded(cfg, "std.crypto.aes_gcm")
+    assert is_excluded(cfg, "blood$$std.crypto.aes_gcm")
+    assert !is_excluded(cfg, "app.license.check")
+}
+
+test "short_seed_preview handles short seeds without trapping" {
+    assert short_seed_preview("abc") == "abc"
+    assert short_seed_preview("0123456789abcdef") == "01234567"
+}
+
+test "parse_config_toml_strict supports inline arrays, empty arrays, trailing comments, and rejects typos" {
+    let raw = """
+        preset = "hardened" # comment
+        seed = "abc"
+        [passes]
+        strip_blame = false # trailing
+        [symbols]
+        exclude = ["main", "secret_fn"]
+        """
+    let cfg = parse_config_toml_strict(raw)?
+    assert cfg.preset == .Hardened
+    assert cfg.seed == "abc"
+    assert !cfg.strip_blame
+    assert is_excluded(cfg, "secret_fn")
+    assert !is_excluded(cfg, "std.crypto.aes")
+
+    let empty_ex = parse_config_toml_strict("exclude = []\n")?
+    assert empty_ex.exclude.is_empty()
+
+    let multi_same_line = parse_config_toml_strict("exclude = [\n  \"alpha\", \"beta\",\n  \"gamma\"\n]\n")?
+    assert is_excluded(multi_same_line, "alpha")
+    assert is_excluded(multi_same_line, "beta")
+    assert is_excluded(multi_same_line, "gamma")
+
+    let bad = try parse_config_toml_strict("preset = \"hardend\"\n")
+    assert bad.is_err()
+
+    let bad_key = try parse_config_toml_strict("mba = true\n")
+    assert bad_key.is_err()
+}
+
+test "cache_key changes when preset or seed changes" {
+    let k1 = cache_key(.Standard, "seed-1", true)
+    let k2 = cache_key(.Hardened, "seed-1", true)
+    let k3 = cache_key(.Standard, "seed-2", true)
+    assert k1.len() == 16
+    assert k1 != k2
+    assert k1 != k3
+}

@@ -1,0 +1,91 @@
+namespace curdle
+
+pub struct InspectReport {
+    pub file_size: u64,
+    pub ascii_strings_count: u64,
+    pub blood_source_paths: Vec<str>,
+    pub blood_runtime_markers: Vec<str>,
+    pub panic_or_blame_hints: Vec<str>,
+}
+
+priv fn push_unique(mut list: Vec<str>, item: str, limit: u64) {
+    if list.len() < limit && !list.contains(item) {
+        list.push(item.clone())
+    }
+}
+
+pub fn extract_ascii_strings(bytes: [u8], min_len: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+
+    for b in bytes {
+        if b >= 0x20 && b <= 0x7e {
+            cur.push_byte(b)
+        } else {
+            if cur.len() >= min_len {
+                let s = cur.to_str() catch { std.Malformed { .. } => "" }
+                if !s.is_empty() {
+                    out.push(s)
+                }
+            }
+            cur.clear()
+        }
+    }
+
+    if cur.len() >= min_len {
+        let s = cur.to_str() catch { std.Malformed { .. } => "" }
+        if !s.is_empty() {
+            out.push(s)
+        }
+    }
+
+    out
+}
+
+pub fn inspect_binary(path: str, min_len: u64) -> InspectReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let strings = extract_ascii_strings(bytes, min_len)
+
+    let paths: Vec<str> = []
+    let markers: Vec<str> = []
+    let hints: Vec<str> = []
+
+    for s in strings {
+        if s.contains(".blood") {
+            push_unique(mut paths, s.clone(), 25)
+        }
+        if s.contains("__blood_") || s.contains("blood.") {
+            push_unique(mut markers, s.clone(), 25)
+        }
+        if s.contains("panic") || s.contains("trap") || s.contains("overflow") {
+            push_unique(mut hints, s.clone(), 25)
+        }
+    }
+
+    InspectReport {
+        file_size: bytes.len(),
+        ascii_strings_count: strings.len(),
+        blood_source_paths: paths,
+        blood_runtime_markers: markers,
+        panic_or_blame_hints: hints,
+    }
+}
+
+test "extracts leaked blood strings" {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    b.push_str("src/auth.blood")
+    b.push_byte(0)
+    b.push_str("__blood_trap")
+    b.push_byte(0)
+    b.push_str("integer overflow")
+    b.push_byte(0)
+    b.push_str("ok")
+    b.push_byte(0)
+
+    let found = extract_ascii_strings(b, 4)
+    assert found.contains("src/auth.blood")
+    assert found.contains("__blood_trap")
+    assert found.contains("integer overflow")
+    assert !found.contains("ok")
+}

@@ -1,0 +1,153 @@
+namespace curdle
+
+pub const ENV_SHIM_MODE: str = "CURDLE_SHIM_MODE"
+pub const ENV_REAL_CC: str = "CURDLE_REAL_CC"
+pub const ENV_SEED: str = "CURDLE_SEED"
+pub const ENV_PRESET: str = "CURDLE_PRESET"
+pub const ENV_CONFIG: str = "CURDLE_CONFIG"
+pub const ENV_MAP_OUT: str = "CURDLE_MAP_OUT"
+
+@derive(std.Eq)
+pub enum ClangInvocation {
+    LlvmTextIr { input: str, index: u64 },
+    PassThrough,
+}
+
+pub fn classify_invocation(args: Vec<str>) -> ClangInvocation {
+    let n = args.len()
+    for i in 0..n {
+        let arg = args[i]
+        if arg.starts_with("-") {
+            continue
+        }
+        if arg.ends_with(".ll") {
+            return .LlvmTextIr { input: arg.clone(), index: i }
+        }
+    }
+    .PassThrough
+}
+
+pub fn replace_ll_extension(path: str) -> str {
+    if path.ends_with(".ll") {
+        let stem = path[0..(path.len() - 3)]
+        "${stem}.curdle.ll"
+    } else {
+        "${path}.curdle.ll"
+    }
+}
+
+pub fn exit_to_u8(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+pub fn find_default_clang() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Env.var(ENV_REAL_CC) is .Some(cc) {
+        if !cc.is_empty() {
+            return cc
+        }
+    }
+    let win_llvm = "C:\\Program Files\\LLVM\\bin\\clang.exe"
+    if std.sys.Fs.exists(win_llvm)? {
+        return win_llvm
+    }
+    "clang"
+}
+
+priv fn load_shim_config() -> Option<CurdleConfig> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Env.var(ENV_CONFIG) is .Some(path) {
+        if !path.is_empty() {
+            if !std.sys.Fs.exists(path)? {
+                std.sys.Stdio.eprintln("curdle shim: config file not found at '${path}'")
+                return .None
+            }
+            let raw = std.sys.Fs.read_text(path)?
+            let cfg = parse_config_toml_strict(raw) catch {
+                ConfigError { message } => {
+                    std.sys.Stdio.eprintln("curdle shim: invalid config '${path}': ${message}")
+                    return .None
+                }
+            }
+            return .Some(cfg)
+        }
+    }
+    .Some(default_config())
+}
+
+pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let real_cc = find_default_clang()?
+    let preset = std.sys.Env.var(ENV_PRESET) ?? "standard"
+    let seed = std.sys.Env.var(ENV_SEED) ?? "curdle-default-seed"
+    let raw_args = std.os.args()
+
+    let forward_args: Vec<str> = []
+    for a in raw_args {
+        forward_args.push(a.clone())
+    }
+
+    let tmp_obf_ir = ""
+    if preset != "noop" {
+        if classify_invocation(raw_args) is .LlvmTextIr { input, index } {
+            if std.sys.Fs.exists(input)? {
+                let .Some(cfg) = load_shim_config()? else { return 1 }
+                let ir_text = std.sys.Fs.read_text(input)?
+                let res = obfuscate_llvm_ir(cfg, seed, ir_text)
+                let obf_path = replace_ll_extension(input)
+                std.sys.write_text(obf_path, res.ir)?
+                forward_args[index] = obf_path.clone()
+                tmp_obf_ir = obf_path
+            }
+        }
+    }
+
+    let cc_cmd = std.sys.Command {
+        program: real_cc.clone(),
+        args: forward_args,
+        cwd: "",
+        env: .None,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        timeout_ns: 0,
+    }
+    let cc_out = std.sys.Process.run_status(cc_cmd) catch {
+        std.sys.IoError { .. } => {
+            if !tmp_obf_ir.is_empty() {
+                std.sys.Fs.remove(tmp_obf_ir) catch { std.sys.IoError { .. } => () }
+            }
+            std.sys.Stdio.eprintln("curdle shim: could not launch clang at '${real_cc}' (pass --cc PATH or install LLVM)")
+            return 1
+        }
+    }
+    if !tmp_obf_ir.is_empty() {
+        std.sys.Fs.remove(tmp_obf_ir) catch { std.sys.IoError { .. } => () }
+    }
+    exit_to_u8(cc_out.status)
+}
+
+test "detects llvm text ir shards" {
+    let args: Vec<str> = []
+    args.push("-O2")
+    args.push("-c")
+    args.push("shard_0.ll")
+    args.push("-o")
+    args.push("shard_0.o")
+    assert classify_invocation(args) == .LlvmTextIr { input: "shard_0.ll", index: 2 }
+}
+
+test "passes through c and link invocations" {
+    let c_args: Vec<str> = []
+    c_args.push("-c")
+    c_args.push("runtime.c")
+    c_args.push("-o")
+    c_args.push("rt.o")
+    assert classify_invocation(c_args) == .PassThrough
+
+    let link_args: Vec<str> = []
+    link_args.push("shard_0.o")
+    link_args.push("-o")
+    link_args.push("app")
+    assert classify_invocation(link_args) == .PassThrough
+}

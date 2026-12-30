@@ -1,0 +1,6 @@
+Package {
+    name: "curdle"
+    version: "0.1.0"
+    entry: "curdle.main"
+    src: "src"
+}

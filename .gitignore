@@ -1,0 +1,7 @@
+curdle
+curdle.exe
+curdle-map.json
+*.curdle.ll
+docs/
+AGENTS.md
+.DS_Store
