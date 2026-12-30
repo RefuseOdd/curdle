@@ -6,23 +6,37 @@ pub const ENV_SEED: str = "CURDLE_SEED"
 pub const ENV_PRESET: str = "CURDLE_PRESET"
 pub const ENV_CONFIG: str = "CURDLE_CONFIG"
 pub const ENV_MAP_OUT: str = "CURDLE_MAP_OUT"
+pub const ENV_SHIM_DIR: str = "CURDLE_SHIM_DIR"
+pub const ENV_VM_FUNCS: str = "CURDLE_VM_FUNCS"
 
 @derive(std.Eq)
 pub enum ClangInvocation {
     LlvmTextIr { input: str, index: u64 },
+    Link,
     PassThrough,
 }
 
 pub fn classify_invocation(args: Vec<str>) -> ClangInvocation {
     let n = args.len()
+    let is_compile_only = false
+    let has_output = false
     for i in 0..n {
         let arg = args[i]
+        if arg == "-c" || arg == "-S" || arg == "-E" || arg == "--version" || arg == "-v" {
+            is_compile_only = true
+        }
+        if arg == "-o" {
+            has_output = true
+        }
         if arg.starts_with("-") {
             continue
         }
         if arg.ends_with(".ll") {
             return .LlvmTextIr { input: arg.clone(), index: i }
         }
+    }
+    if !is_compile_only && has_output {
+        return .Link
     }
     .PassThrough
 }
@@ -77,10 +91,53 @@ priv fn load_shim_config() -> Option<CurdleConfig> needs { std.sys.Env, std.sys.
     .Some(default_config())
 }
 
-pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn record_shim_ir_artifacts(
+    shim_dir: str,
+    res: IrObfResult,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    if shim_dir.is_empty() {
+        return
+    }
+    let pid = std.sys.Process.pid()
+    let nonce = std.rand.below(std.u64.MAX)?
+    let stats_line = "${res.user_functions_total}\t${res.functions_flattened}\t${res.skipped_small}\t${res.skipped_phi}\t${res.skipped_ssa}\t${res.skipped_other}\t${res.mba_ops_rewritten}\t${res.constants_hidden}\t${res.qstr_globals_found}\t${res.functions_virtualized}\n"
+    let stats_path = std.path.join(shim_dir, "stats_${pid}_${nonce}.tsv")
+    std.sys.write_text(stats_path, stats_line)?
+
+    if !res.renamed.is_empty() {
+        let buf = std.bytes.Bytes.new()
+        for e in res.renamed {
+            buf.push_str(e.obfuscated)
+            buf.push_str("\t")
+            buf.push_str(e.original)
+            buf.push_str("\n")
+        }
+        let text = buf.to_str() catch { std.Malformed { .. } => "" }
+        if !text.is_empty() {
+            let map_path = std.path.join(shim_dir, "ir_${pid}_${nonce}.tsv")
+            std.sys.write_text(map_path, text)?
+        }
+    }
+
+    if !res.vm_matched.is_empty() {
+        let vbuf = std.bytes.Bytes.new()
+        for pat in res.vm_matched {
+            vbuf.push_str(pat)
+            vbuf.push_str("\n")
+        }
+        let vtext = vbuf.to_str() catch { std.Malformed { .. } => "" }
+        if !vtext.is_empty() {
+            let vm_path = std.path.join(shim_dir, "vm_${pid}_${nonce}.tsv")
+            std.sys.write_text(vm_path, vtext)?
+        }
+    }
+}
+
+pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let real_cc = find_default_clang()?
     let preset = std.sys.Env.var(ENV_PRESET) ?? "standard"
     let seed = std.sys.Env.var(ENV_SEED) ?? "curdle-default-seed"
+    let shim_dir = std.sys.Env.var(ENV_SHIM_DIR) ?? ""
     let raw_args = std.os.args()
 
     let forward_args: Vec<str> = []
@@ -90,16 +147,52 @@ pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std
 
     let tmp_obf_ir = ""
     if preset != "noop" {
-        if classify_invocation(raw_args) is .LlvmTextIr { input, index } {
-            if std.sys.Fs.exists(input)? {
+        match classify_invocation(raw_args) {
+            .LlvmTextIr { input, index } => {
+                if !std.sys.Fs.exists(input)? {
+                    std.sys.Stdio.eprintln("curdle shim: expected LLVM IR shard '${input}' does not exist")
+                    return 1
+                }
                 let .Some(cfg) = load_shim_config()? else { return 1 }
+                if parse_preset(preset) is .Some(p) {
+                    cfg.preset = p
+                }
+                if std.sys.Env.var(ENV_VM_FUNCS) is .Some(vm_csv) {
+                    if !vm_csv.is_empty() {
+                        for item in vm_csv.split(",") {
+                            let fn_pat = item.trim()
+                            if !fn_pat.is_empty() && !cfg.vm_functions.contains(fn_pat) {
+                                cfg.vm_functions.push(fn_pat.clone())
+                            }
+                        }
+                    }
+                }
                 let ir_text = std.sys.Fs.read_text(input)?
                 let res = obfuscate_llvm_ir(cfg, seed, ir_text)
+                if !res.vm_error.is_empty() {
+                    std.sys.Stdio.eprintln("curdle shim: ${res.vm_error}")
+                    return 1
+                }
+                record_shim_ir_artifacts(shim_dir, res)?
                 let obf_path = replace_ll_extension(input)
                 std.sys.write_text(obf_path, res.ir)?
                 forward_args[index] = obf_path.clone()
                 tmp_obf_ir = obf_path
-            }
+            },
+            .Link => {
+                if !shim_dir.is_empty() {
+                    let link_map = std.path.join(shim_dir, "link.map")
+                    if std.os.EXE_SUFFIX == ".exe" {
+                        forward_args.push("-Wl,/MAP:${link_map}")
+                    } else {
+                        let is_macos = std.sys.Fs.exists("/System/Library/CoreServices") catch { std.sys.IoError { .. } => false }
+                        if !is_macos {
+                            forward_args.push("-Wl,-Map=${link_map}")
+                        }
+                    }
+                }
+            },
+            .PassThrough => (),
         }
     }
 
@@ -137,7 +230,7 @@ test "detects llvm text ir shards" {
     assert classify_invocation(args) == .LlvmTextIr { input: "shard_0.ll", index: 2 }
 }
 
-test "passes through c and link invocations" {
+test "detects c compile passthrough and link invocations" {
     let c_args: Vec<str> = []
     c_args.push("-c")
     c_args.push("runtime.c")
@@ -149,5 +242,5 @@ test "passes through c and link invocations" {
     link_args.push("shard_0.o")
     link_args.push("-o")
     link_args.push("app")
-    assert classify_invocation(link_args) == .PassThrough
+    assert classify_invocation(link_args) == .Link
 }

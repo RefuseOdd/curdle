@@ -1,0 +1,134 @@
+namespace curdle
+
+priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
+    let .Some(cfg) = load_project_config()? else { return 1 }
+    let cli_seed = ""
+    let entry = ""
+    let tiny = false
+    let cc_override = ""
+    let run_args: Vec<str> = []
+    let after_dash = false
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if after_dash {
+            run_args.push(a.clone())
+            i += 1
+            continue
+        }
+        if a == "--" {
+            after_dash = true
+        } else if a == "--preset" && i + 1 < args.len() {
+            i += 1
+            let .Some(p) = parse_preset(args[i]) else {
+                std.sys.Stdio.eprintln("curdle verify: unknown preset '${args[i]}'")
+                return 1
+            }
+            cfg.preset = p
+        } else if a == "--rename-pub" {
+            cfg.rename_pub = true
+        } else if a == "--vm" && i + 1 < args.len() {
+            i += 1
+            cfg.vm_functions.push(args[i].clone())
+        } else if a == "--tiny" {
+            tiny = true
+        } else if a == "--cc" && i + 1 < args.len() {
+            i += 1
+            cc_override = args[i].clone()
+        } else if a == "--seed" && i + 1 < args.len() {
+            i += 1
+            cli_seed = args[i].clone()
+        } else if a.starts_with("-") {
+            std.sys.Stdio.eprintln("curdle verify: unknown flag '${a}'")
+            return 1
+        } else if entry.is_empty() {
+            entry = a.clone()
+        } else {
+            std.sys.Stdio.eprintln("curdle verify: unexpected argument '${a}'")
+            return 1
+        }
+        i += 1
+    }
+
+    let seed = resolve_seed(cfg, cli_seed)?
+    let seed_short = short_seed_preview(seed)
+    let tmp = std.path.join(temp_root(), "curdle-verify-${seed_short}-${std.sys.Process.pid()}")
+    std.sys.Fs.make_dir_all(tmp)?
+    defer {
+        cleanup_dir_quiet(tmp)
+    }
+
+    let plain_bin = std.path.join(tmp, "plain${std.os.EXE_SUFFIX}")
+    let obf_bin = std.path.join(tmp, "obf${std.os.EXE_SUFFIX}")
+    let map_path = std.path.join(tmp, "map.json")
+
+    let plain_args: Vec<str> = []
+    plain_args.push("build")
+    plain_args.push("--release")
+    if !entry.is_empty() {
+        plain_args.push(entry.clone())
+    }
+    plain_args.push("-o")
+    plain_args.push(plain_bin.clone())
+
+    let plain_stdout = if ui.tty { std.sys.Stream.Capture } else { std.sys.Stream.Inherit }
+    let plain_build = std.sys.Process.run_status(std.sys.Command {
+        program: "blood",
+        args: plain_args,
+        cwd: "",
+        env: .None,
+        stdout: plain_stdout,
+        stderr: .Inherit,
+        timeout_ns: 0,
+    })?
+    if exit_to_u8(plain_build.status) != 0 {
+        std.sys.Stdio.eprintln("curdle verify: stock `blood build` failed")
+        return 1
+    }
+
+    let cc = if cc_override.is_empty() { find_default_clang()? } else { cc_override }
+    let obf_code = run_curdle_build(cfg, seed, entry, obf_bin.clone(), tiny, cc, map_path, ui, ui.tty)?
+    if obf_code != 0 {
+        std.sys.Stdio.eprintln("curdle verify: `curdle build` failed")
+        return obf_code
+    }
+
+    let timeout_60s: u64 = 60000000000
+    let plain_run = std.sys.Process.run_status(std.sys.Command {
+        program: plain_bin.clone(),
+        args: run_args.clone(),
+        cwd: "",
+        env: .None,
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: timeout_60s,
+    })?
+    let obf_run = std.sys.Process.run_status(std.sys.Command {
+        program: obf_bin.clone(),
+        args: run_args,
+        cwd: "",
+        env: .None,
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: timeout_60s,
+    })?
+
+    let p_code = exit_to_u8(plain_run.status)
+    let o_code = exit_to_u8(obf_run.status)
+    let p_rep = inspect_binary(plain_bin, 5)?
+    let o_rep = inspect_binary(obf_bin, 5)?
+
+    let out_ok = plain_run.stdout == obf_run.stdout
+    let err_ok = plain_run.stderr == obf_run.stderr
+    std.sys.Stdio.write_out(
+        render_verify_report(ui, preset_name(cfg.preset), p_code, o_code, out_ok, err_ok, p_rep, o_rep)
+    )?
+
+    if p_code != o_code || !out_ok || !err_ok {
+        std.sys.Stdio.eprintln("curdle verify: BEHAVIOR MISMATCH!")
+        return 1
+    }
+    0
+}
+

@@ -1,0 +1,466 @@
+namespace curdle
+
+pub struct IrObfResult {
+    pub ir: str,
+    pub renamed: Vec<SymbolEntry>,
+    pub stripped_lines: u64,
+    pub user_functions_total: u64,
+    pub functions_flattened: u64,
+    pub functions_virtualized: u64,
+    pub skipped_small: u64,
+    pub skipped_phi: u64,
+    pub skipped_ssa: u64,
+    pub skipped_other: u64,
+    pub mba_ops_rewritten: u64,
+    pub constants_hidden: u64,
+    pub qstr_globals_found: u64,
+    pub vm_matched: Vec<str>,
+    pub vm_error: str,
+}
+pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
+    let lines = ir.lines()
+    let rename_list: Vec<SymbolEntry> = []
+    let seen: Vec<str> = []
+
+    if cfg.rename_symbols {
+        for line in lines {
+            if line.contains("returns_twice") {
+                continue
+            }
+            if extract_defined_local_fn(line) is .Some(name) {
+                if !is_excluded(cfg, name) && !name.starts_with("llvm.") && !seen.contains(name) {
+                    seen.push(name.clone())
+                    let obf = mangle_symbol(seed, name)
+                    rename_list.push(SymbolEntry {
+                        obfuscated: obf,
+                        original: name,
+                    })
+                }
+            }
+        }
+    }
+
+    let cleaned_lines: Vec<str> = []
+    let stripped: u64 = 0
+    let qstr_count: u64 = 0
+
+    for line in lines {
+        if cfg.strip_blame && is_metadata_leak_line(line) {
+            stripped += 1
+            continue
+        }
+        let trimmed = line.trim()
+        if trimmed.starts_with("@.qstr_") && trimmed.contains(" c\"") {
+            qstr_count += 1
+        }
+        let cur = if cfg.strip_blame { strip_inline_dbg(line) } else { line.clone() }
+        cur = replace_ir_symbols_in_line(cur, rename_list)
+        if (cfg.preset == .Hardened || cfg.encrypt_strings || !cfg.vm_functions.is_empty()) && (cur.starts_with("attributes #") || cur.starts_with("declare ")) {
+            cur = strip_pure_mem_attrs(cur)
+        }
+        cleaned_lines.push(cur)
+    }
+
+    if cfg.preset != .Noop && cfg.encrypt_strings {
+        let (q_lines, q_hidden) = obfuscate_qstr_patterns(cfg, seed, cleaned_lines, rename_list)
+        cleaned_lines = q_lines
+        if qstr_count >= q_hidden {
+            qstr_count -= q_hidden
+        }
+    }
+
+    let total_user: u64 = 0
+    let total_flat: u64 = 0
+    let total_vm: u64 = 0
+    let total_skip_small: u64 = 0
+    let total_skip_phi: u64 = 0
+    let total_skip_ssa: u64 = 0
+    let total_skip_other: u64 = 0
+    let total_mba: u64 = 0
+    let total_const: u64 = 0
+    let vm_matched_list: Vec<str> = []
+    let vm_err = ""
+    let final_lines: Vec<str> = []
+
+    if cfg.preset == .Hardened || !cfg.vm_functions.is_empty() {
+        let i: u64 = 0
+        while i < cleaned_lines.len() {
+            let line = cleaned_lines[i]
+            if line.starts_with("define ") && line.trim().ends_with("{") {
+                let fn_block: Vec<str> = []
+                fn_block.push(line.clone())
+                i += 1
+                while i < cleaned_lines.len() {
+                    let bl = cleaned_lines[i]
+                    fn_block.push(bl.clone())
+                    i += 1
+                    if bl.trim() == "}" {
+                        break
+                    }
+                }
+                let fn_name = extract_defined_fn_name(line) ?? ""
+                let orig_name = fn_name.clone()
+                for entry in rename_list {
+                    if entry.obfuscated == fn_name {
+                        orig_name = entry.original.clone()
+                        break
+                    }
+                }
+                if !fn_name.is_empty() {
+                    let matched_pats = match_vm_targets(cfg, seed, orig_name)
+                    if !matched_pats.is_empty() {
+                        total_user += 1
+                        let vres = virtualize_ir_function(fn_name, matched_pats[0].clone(), move fn_block, seed)
+                        if !vres.ok {
+                            vm_err = vres.error
+                            break
+                        }
+                        total_vm += 1
+                        for mp in matched_pats {
+                            if !vm_matched_list.contains(mp) {
+                                vm_matched_list.push(mp.clone())
+                            }
+                        }
+                        for fl in vres.lines {
+                            final_lines.push(fl.clone())
+                        }
+                        continue
+                    }
+                }
+                if cfg.preset == .Hardened && !fn_name.is_empty() && is_user_app_fn(cfg, orig_name) {
+                    total_user += 1
+                    let (f_lines, outcome) = flatten_ir_function(fn_name, move fn_block, seed)
+                    match outcome {
+                        .Flattened => { total_flat += 1 },
+                        .SkippedSmall => { total_skip_small += 1 },
+                        .SkippedPhi => { total_skip_phi += 1 },
+                        .SkippedSsa => { total_skip_ssa += 1 },
+                        .SkippedOther => { total_skip_other += 1 },
+                    }
+                    let m_lines = apply_mba_and_const_hiding(fn_name, move f_lines, seed, mut total_mba, mut total_const)
+                    for fl in m_lines {
+                        final_lines.push(fl.clone())
+                    }
+                } else if cfg.preset == .Hardened && !fn_name.is_empty() && extract_bare_ir_fn_name(orig_name) == "main" {
+                    let m_lines = apply_mba_and_const_hiding(fn_name, move fn_block, seed, mut total_mba, mut total_const)
+                    for fl in m_lines {
+                        final_lines.push(fl.clone())
+                    }
+                } else {
+                    for fl in fn_block {
+                        final_lines.push(fl.clone())
+                    }
+                }
+            } else {
+                final_lines.push(line.clone())
+                i += 1
+            }
+        }
+    } else {
+        for cl in cleaned_lines {
+            final_lines.push(cl.clone())
+        }
+    }
+
+    let joined = std.text.join(final_lines, "\n")
+    IrObfResult {
+        ir: "${joined}\n",
+        renamed: rename_list,
+        stripped_lines: stripped,
+        user_functions_total: total_user,
+        functions_flattened: total_flat,
+        functions_virtualized: total_vm,
+        skipped_small: total_skip_small,
+        skipped_phi: total_skip_phi,
+        skipped_ssa: total_skip_ssa,
+        skipped_other: total_skip_other,
+        mba_ops_rewritten: total_mba,
+        constants_hidden: total_const,
+        qstr_globals_found: qstr_count,
+        vm_matched: vm_matched_list,
+        vm_error: vm_err,
+    }
+}
+
+test "obfuscates internal llvm ir functions without corrupting prefix matches" {
+    let sample = """
+        source_filename = "secret/license.blood"
+        define internal i64 @app.foo(i64 %x) {
+          ret i64 %x, !dbg !12
+        }
+        define hidden i64 @app.foo_ext(i64 %x) {
+          %r = call i64 @app.foo(i64 %x)
+          ret i64 %r
+        }
+        define i64 @main() {
+          %r = call i64 @app.foo_ext(i64 42)
+          ret i64 %r
+        }
+        """
+    let cfg = default_config()
+    let res = obfuscate_llvm_ir(cfg, "seed-42", sample)
+    assert res.stripped_lines == 1
+    assert !res.ir.contains("secret/license.blood")
+    assert !res.ir.contains("!dbg !12")
+    assert res.renamed.len() == 1
+    assert res.ir.contains("define hidden i64 @app.foo_ext")
+    assert res.ir.contains("call i64 @app.foo_ext")
+    assert res.ir.contains("call i64 @${res.renamed[0].obfuscated}")
+}
+
+test "skips blood$-prefixed crypto and returns_twice functions in llvm ir" {
+    let sample = """
+        define internal void @blood$$std.crypto.aes_block() {
+          ret void
+        }
+        define internal void @app.trap.handler() returns_twice {
+          ret void
+        }
+        """
+    let cfg = default_config()
+    let res = obfuscate_llvm_ir(cfg, "seed-42", sample)
+    assert res.renamed.len() == 0
+    assert res.ir.contains("@blood$$std.crypto.aes_block")
+    assert res.ir.contains("@app.trap.handler")
+}
+
+test "hardened skips internal blood$std functions and demotes cross-block scalar SSA" {
+    let std_sample = """
+        define internal fastcc i64 @blood$$std.foo$$99(i64 %arg_0, i64 %arg_1) {
+        entry_alloca:
+          %slot_0 = alloca i64, align 8
+          br label %bb_0
+        bb_0:
+          %r_0 = add i64 %arg_0, %arg_1
+          br label %bb_1
+        bb_1:
+          br label %bb_2
+        bb_2:
+          ret i64 %r_0
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res1 = obfuscate_llvm_ir(cfg, "seed-v4", std_sample)
+    assert res1.functions_flattened == 0
+    assert res1.mba_ops_rewritten == 0
+
+    let ssa_sample = """
+        define internal fastcc i64 @blood$$demo_demo.cross$$1(i64 %arg_0) {
+        entry_alloca:
+          %slot_0 = alloca i64, align 8
+          br label %bb_0
+        bb_0:
+          %arg_tmp = add i64 %arg_0, 1
+          br label %bb_1
+        bb_1:
+          br label %bb_2
+        bb_2:
+          ret i64 %arg_tmp
+        }
+        """
+    let res2 = obfuscate_llvm_ir(cfg, "seed-v4", ssa_sample)
+    assert res2.functions_flattened == 1
+    assert res2.ir.contains("%curdle_sp_0 = alloca i64")
+    assert res2.ir.contains("store i64 %arg_tmp, ptr %curdle_sp_0")
+    assert res2.ir.contains("load i64, ptr %curdle_sp_0")
+}
+
+test "hardened flattens switch and intra-unit phi with encoded state transitions" {
+    let sample = """
+        define internal fastcc i64 @blood$$demo_demo.sw$$1(i8 %arg_0, i1 %arg_1) {
+        entry_alloca:
+          %slot_0 = alloca i64, align 8
+          br label %bb_0
+        bb_0:
+          br i1 %arg_1, label %sc_rhs, label %sc_done
+        sc_rhs:
+          br label %sc_done
+        sc_done:
+          %p = phi i1 [ false, %bb_0 ], [ true, %sc_rhs ]
+          switch i8 %arg_0, label %bb_2 [
+            i8 0, label %bb_1
+            i8 1, label %bb_2
+          ]
+        bb_1:
+          store i64 10, ptr %slot_0, align 8
+          br label %bb_2
+        bb_2:
+          %r = load i64, ptr %slot_0, align 8
+          ret i64 %r
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_llvm_ir(cfg, "seed-v4", sample)
+    assert res.functions_flattened == 1
+    assert res.ir.contains("curdle_disp:")
+    assert res.ir.contains("curdle_sw_0_0:")
+    assert res.ir.contains("call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+    assert res.ir.contains("xor i32 %curdle_swcs_0_0,")
+}
+
+test "hardened preserves single-line switch cases and orders consecutive phi spills cleanly" {
+    let inline_sw = """
+        define internal fastcc i64 @blood$$demo_demo.inlsw$$1(i8 %arg_0) {
+        entry_alloca:
+          %slot_0 = alloca i64, align 8
+          br label %bb_0
+        bb_0:
+          switch i8 %arg_0, label %bb_2 [ i8 0, label %bb_1 ]
+        bb_1:
+          ret i64 10
+        bb_2:
+          ret i64 20
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res_sw = obfuscate_llvm_ir(cfg, "seed-v4", inline_sw)
+    assert res_sw.functions_flattened == 0
+    assert res_sw.ir.contains("i8 0, label %bb_1")
+
+    let split_sw = """
+        define internal fastcc i64 @blood$$demo_demo.splsw$$1(i8 %arg_0) {
+        entry_alloca:
+          %slot_0 = alloca i64, align 8
+          br label %bb_0
+        bb_0:
+          switch i8 %arg_0, label %bb_2 [ i8 0, label %bb_1
+          ]
+        bb_1:
+          ret i64 10
+        bb_2:
+          ret i64 20
+        }
+        """
+    let res_sw2 = obfuscate_llvm_ir(cfg, "seed-v4", split_sw)
+    assert res_sw2.functions_flattened == 0
+    assert res_sw2.ir.contains("i8 0, label %bb_1")
+
+    let multi_phi = """
+        define internal fastcc i64 @blood$$demo_demo.mphi$$1(i1 %arg_0) {
+        entry_alloca:
+          %slot_0 = alloca i64, align 8
+          br label %bb_0
+        bb_0:
+          br i1 %arg_0, label %h_a, label %h_b
+        h_a:
+          br label %h_join
+        h_b:
+          br label %h_join
+        h_join:
+          %p1 = phi i64 [ 1, %h_a ], [ 2, %h_b ]
+
+          %p2 = phi i64 [ 3, %h_a ], [ 4, %h_b ]
+          br label %bb_1
+        bb_1:
+          br label %bb_2
+        bb_2:
+          %sum = add i64 %p1, %p2
+          ret i64 %sum
+        }
+        """
+    let res_phi = obfuscate_llvm_ir(cfg, "seed-v4", multi_phi)
+    assert res_phi.functions_flattened == 1
+    let p2_pos = res_phi.ir.find("%p2 = phi i64") catch { NotFound => 0 }
+    let st_pos = res_phi.ir.find("store i64 %p1, ptr %curdle_sp_") catch { NotFound => 0 }
+    assert p2_pos > 0
+    assert st_pos > p2_pos
+}
+
+test "hardened flattens eligible blood llvm ir functions and applies mba and constant hiding" {
+    let sample = """
+        define internal fastcc i64 @blood$$demo_demo.calc$$123(i64 %arg_0, i64 %arg_1) {
+        entry_alloca:
+          %slot_0 = alloca i64, align 8
+          %slot_1 = alloca i64, align 8
+          store i64 %arg_0, ptr %slot_0, align 8
+          store i64 %arg_1, ptr %slot_1, align 8
+          br label %bb_0
+        bb_0:
+          %r_0 = load i64, ptr %slot_0, align 8
+          %r_1 = load i64, ptr %slot_1, align 8
+          %r_2 = xor i64 %r_0, %r_1
+          %r_3 = icmp ugt i64 %r_2, 918273645
+          br i1 %r_3, label %bb_1, label %bb_2
+        bb_1:
+          store i64 1, ptr %slot_0, align 8
+          br label %bb_3
+        bb_2:
+          store i64 2, ptr %slot_0, align 8
+          br label %bb_3
+        bb_3:
+          %r_4 = load i64, ptr %slot_0, align 8
+          ret i64 %r_4
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_llvm_ir(cfg, "seed-v4", sample)
+    assert res.functions_flattened == 1
+    assert res.mba_ops_rewritten >= 1
+    assert res.constants_hidden == 1
+    assert res.ir.contains("curdle_disp:")
+    assert res.ir.contains("asm sideeffect")
+    assert res.ir.contains("%curdle_mnh_")
+    assert !res.ir.contains("918273645")
+}
+
+test "hardened applies i32 mba and i32 constant hiding" {
+    let sample = """
+        define internal fastcc i32 @blood$$demo_demo.calc32$$123(i32 %arg_0, i32 %arg_1) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %r_0 = xor i32 %arg_0, %arg_1
+          %r_1 = add i32 %r_0, 7
+          %r_2 = icmp eq i32 %r_1, 987654
+          br i1 %r_2, label %bb_1, label %bb_2
+        bb_1:
+          ret i32 1
+        bb_2:
+          ret i32 0
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_llvm_ir(cfg, "seed-i32", sample)
+    assert res.mba_ops_rewritten == 2
+    assert res.constants_hidden == 1
+    assert res.ir.contains("call i32 asm sideeffect")
+    assert res.ir.contains("%curdle_mnh_")
+    assert !res.ir.contains("987654")
+}
+
+test "hardened hides large i64 switch constants used for short match-arm strings including in main" {
+    let sample = """
+        @.qstr_main = private unnamed_addr constant [22 x i8] c"MAIN-MATCH-SECRET-999\\00", align 1
+        define internal fastcc i8 @blood$$demo_demo.main$$abc123(i64 %w, ptr %p) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %m = call i32 @memcmp(ptr %p, ptr @.qstr_main, i64 21)
+          %eq = icmp eq i32 %m, 0
+          switch i64 %w, label %bb_def [
+            i64 5639998033225009477, label %bb_1
+            i64 6001234567890123456, label %bb_2
+          ]
+        bb_1:
+          ret i8 1
+        bb_2:
+          ret i8 2
+        bb_def:
+          ret i8 0
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_llvm_ir(cfg, "seed-swstr", sample)
+    assert res.constants_hidden >= 2
+    assert res.ir.contains("%curdle_swm_")
+    assert !res.ir.contains("5639998033225009477")
+    assert !res.ir.contains("6001234567890123456")
+    assert !res.ir.contains("MAIN-MATCH-SECRET-999")
+    assert res.ir.contains("call fastcc i32 @__curdle_qcmp_")
+}

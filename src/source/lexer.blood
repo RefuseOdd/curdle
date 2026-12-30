@@ -246,6 +246,115 @@ pub fn lex_blood(src: str) -> Vec<Token> {
     out
 }
 
+pub fn decode_block_string_lit(lit: str) -> Option<Vec<u8>> {
+    if lit.len() < 6 {
+        return .None
+    }
+    if !starts_triple_quote(lit, 0) || !starts_triple_quote(lit, lit.len() - 3) {
+        return .None
+    }
+    let inner = lit[3..(lit.len() - 3)]
+    let start: u64 = 0
+    if inner.starts_with("\r\n") {
+        start = 2
+    } else if inner.starts_with("\n") {
+        start = 1
+    } else {
+        return .None
+    }
+    let body = inner[start..inner.len()]
+    let lines = body.lines()
+    if lines.is_empty() {
+        return .None
+    }
+
+    let indent: u64 = 0
+    let content_lines: u64 = 0
+    if body.ends_with("\n") {
+        indent = 0
+        content_lines = lines.len()
+    } else {
+        let last_line = lines[lines.len() - 1]
+        while indent < last_line.len() && (last_line.byte(indent) == ' ' || last_line.byte(indent) == '\t') {
+            indent += 1
+        }
+        if indent != last_line.len() {
+            return .None
+        }
+        content_lines = lines.len() - 1
+    }
+
+    let out: Vec<u8> = []
+    let li: u64 = 0
+    while li < content_lines {
+        if li > 0 {
+            out.push('\n')
+        }
+        let raw_line = lines[li]
+        let line = if raw_line.ends_with("\r") {
+            raw_line[0..(raw_line.len() - 1)]
+        } else {
+            raw_line[0..raw_line.len()]
+        }
+        let col: u64 = 0
+        if line.trim().is_empty() {
+            if line.len() >= indent {
+                col = indent
+            } else {
+                col = line.len()
+            }
+        } else {
+            if line.len() < indent {
+                return .None
+            }
+            col = indent
+        }
+        while col < line.len() {
+            let b = line.byte(col)
+            if b == '$' {
+                if col + 1 < line.len() && line.byte(col + 1) == '$' {
+                    out.push('$')
+                    col += 2
+                    continue
+                }
+                return .None
+            }
+            if b == '\\' {
+                if col + 1 >= line.len() {
+                    return .None
+                }
+                let esc = line.byte(col + 1)
+                if esc == 'n' {
+                    out.push('\n')
+                    col += 2
+                } else if esc == 'r' {
+                    out.push('\r')
+                    col += 2
+                } else if esc == 't' {
+                    out.push('\t')
+                    col += 2
+                } else if esc == '\\' {
+                    out.push('\\')
+                    col += 2
+                } else if esc == '"' {
+                    out.push('"')
+                    col += 2
+                } else if esc == '0' {
+                    out.push(0)
+                    col += 2
+                } else {
+                    return .None
+                }
+                continue
+            }
+            out.push(b)
+            col += 1
+        }
+        li += 1
+    }
+    .Some(out)
+}
+
 pub fn decode_raw_string_lit(lit: str) -> Option<Vec<u8>> {
     if lit.len() < 3 || lit.byte(0) != 'r' {
         return .None
@@ -351,6 +460,35 @@ test "lex_blood preserves url inside triple-quoted block string" {
     }
     assert saw_block
     assert saw_comment
+}
+
+test "decode_block_string_lit handles column-0 closing quotes and excess spaces on blank lines" {
+    let col0 = "\"\"\"\nhello\nworld\n\"\"\""
+    let d0 = decode_block_string_lit(col0)
+    assert d0 is .Some(_)
+    if d0 is .Some(bs) {
+        let s = std.text.from_utf8(bs) catch { std.Malformed { .. } => "" }
+        assert s == "hello\nworld"
+    }
+    let ws = "\"\"\"\n    a\n      \n    b\n    \"\"\""
+    let d1 = decode_block_string_lit(ws)
+    assert d1 is .Some(_)
+    if d1 is .Some(bs) {
+        let s = std.text.from_utf8(bs) catch { std.Malformed { .. } => "" }
+        assert s == "a\n  \nb"
+    }
+}
+
+test "decode_block_string_lit dedents and rejects interpolation" {
+    let raw = "\"\"\"\n    hello\n    world\n    \"\"\""
+    let d = decode_block_string_lit(raw)
+    assert d is .Some(_)
+    if d is .Some(bs) {
+        let s = std.text.from_utf8(bs) catch { std.Malformed { .. } => "" }
+        assert s == "hello\nworld"
+    }
+    let interp = "\"\"\"\n    hi $${x}\n    \"\"\""
+    assert decode_block_string_lit(interp).is_none()
 }
 
 test "decode_simple_string_lit handles escapes and rejects interpolation" {

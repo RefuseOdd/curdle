@@ -1,0 +1,543 @@
+namespace curdle
+
+priv fn is_ir_ident_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+        || b == '.'
+        || b == '$'
+        || b == '-'
+}
+
+priv fn extract_defined_fn_name(line: str) -> Option<str> {
+    let trimmed = line.trim()
+    if !trimmed.starts_with("define ") {
+        return .None
+    }
+    let at_pos = trimmed.find("@") catch { NotFound => return .None }
+    let start = at_pos + 1
+    if start >= trimmed.len() || trimmed.byte(start) == '"' {
+        return .None
+    }
+    let i = start
+    while i < trimmed.len() && is_ir_ident_char(trimmed.byte(i)) {
+        i += 1
+    }
+    if i <= start {
+        return .None
+    }
+    .Some(trimmed[start..i].clone())
+}
+
+priv fn extract_defined_local_fn(line: str) -> Option<str> {
+    let trimmed = line.trim()
+    let is_local = trimmed.starts_with("define internal ")
+        || trimmed.starts_with("define private ")
+    if !is_local {
+        return .None
+    }
+    extract_defined_fn_name(line)
+}
+
+priv fn is_user_app_fn(cfg: CurdleConfig, fn_name: str) -> bool {
+    if is_excluded(cfg, fn_name) {
+        return false
+    }
+    if fn_name.starts_with("llvm.")
+        || fn_name.starts_with("__")
+        || fn_name.starts_with("blood$$std.")
+        || fn_name.starts_with("blood$$pkg.")
+        || fn_name.starts_with("blood_rt_")
+    {
+        return false
+    }
+    true
+}
+
+priv fn is_metadata_leak_line(line: str) -> bool {
+    let trimmed = line.trim()
+    trimmed.starts_with("source_filename =")
+        || trimmed.starts_with("!llvm.ident =")
+        || trimmed.starts_with("!llvm.dbg.cu =")
+        || trimmed.starts_with("!DICompileUnit(")
+        || trimmed.starts_with("!DIFile(")
+        || trimmed.starts_with("!DISubprogram(")
+        || trimmed.starts_with("!DILocation(")
+        || trimmed.starts_with("!DILocalVariable(")
+        || trimmed.starts_with("!DIGlobalVariable(")
+        || trimmed.starts_with(";")
+}
+
+priv fn strip_inline_dbg(line: str) -> str {
+    let trimmed = line.trim()
+    if trimmed.starts_with("@") {
+        return line.clone()
+    }
+    let pos = line.find(", !dbg !") catch { NotFound => return line.clone() }
+    let end = pos + 8
+    while end < line.len() {
+        let b = line.byte(end)
+        if b >= '0' && b <= '9' {
+            end += 1
+        } else {
+            break
+        }
+    }
+    if end < line.len() && line.byte(end) != ' ' && line.byte(end) != '\r' {
+        return line.clone()
+    }
+    let head = line[0..pos]
+    let tail = line[end..line.len()]
+    "${head}${tail}"
+}
+
+priv fn strip_pure_mem_attrs(line: str) -> str {
+    let out = line.clone()
+    out = out.replace(" willreturn", "")
+    out = out.replace(" nosync", "")
+    out = out.replace(" readnone", "")
+    out = out.replace(" readonly", "")
+    out = out.replace(" memory(none)", "")
+    out = out.replace(" memory(read)", "")
+    out = out.replace(" memory(argmem: read)", "")
+    out = out.replace(" memory(argmem: readwrite)", "")
+    out
+}
+
+priv fn replace_ir_symbols_in_line(line: str, rename_list: Vec<SymbolEntry>) -> str {
+    if rename_list.is_empty() || !line.contains("@") {
+        return line.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = line.len()
+    let in_str = false
+
+    while i < n {
+        let b = line.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                out.push_byte(b)
+                out.push_byte(line.byte(i + 1))
+                i += 2
+                continue
+            }
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+
+        if b == '@' && i + 1 < n && is_ir_ident_char(line.byte(i + 1)) {
+            let start = i + 1
+            let end = start
+            while end < n && is_ir_ident_char(line.byte(end)) {
+                end += 1
+            }
+            let sym = line[start..end]
+            let replacement = sym
+            for entry in rename_list {
+                if sym == entry.original {
+                    replacement = entry.obfuscated
+                    break
+                }
+            }
+            out.push_byte('@')
+            out.push_str(replacement)
+            i = end
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+
+    out.to_str() catch { std.Malformed { .. } => line.clone() }
+}
+
+priv fn derive_u32_state(seed: str, fn_name: str, label: str, salt: u64) -> u64 {
+    let tag = std.crypto.hmac_sha256(
+        std.bytes.of_str(seed),
+        std.bytes.of_str("cff:${fn_name}:${label}:${salt}"),
+    )
+    let v: u64 = tag[0].to_u64()
+        | (tag[1].to_u64() << 8)
+        | (tag[2].to_u64() << 16)
+        | ((tag[3] & 0x7f).to_u64() << 24)
+    if v == 0 { 1 } else { v }
+}
+
+priv fn derive_u64_mask(seed: str, fn_name: str, idx: u64) -> u64 {
+    let tag = std.crypto.hmac_sha256(
+        std.bytes.of_str(seed),
+        std.bytes.of_str("const:${fn_name}:${idx}"),
+    )
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        v = v | (tag[i].to_u64() << (i * 8))
+        i += 1
+    }
+    v & 0x3fffffffffffffff
+}
+
+priv fn extract_block_label(line: str) -> Option<str> {
+    if line.is_empty() || line.starts_with(" ") || line.starts_with("\t") {
+        return .None
+    }
+    let t = line.trim()
+    if !t.ends_with(":") {
+        return .None
+    }
+    let lbl = t[0..(t.len() - 1)]
+    if lbl.is_empty() || lbl.contains(" ") {
+        return .None
+    }
+    .Some(lbl.clone())
+}
+
+priv fn extract_ssa_def(line: str) -> Option<str> {
+    let t = line.trim()
+    if !t.starts_with("%") {
+        return .None
+    }
+    let eq = t.find(" = ") catch { NotFound => return .None }
+    let name = t[0..eq].trim()
+    if name.contains(" ") {
+        return .None
+    }
+    .Some(name.clone())
+}
+
+priv fn is_simple_scalar_type(ty: str) -> bool {
+    ty == "i1"
+        || ty == "i8"
+        || ty == "i16"
+        || ty == "i32"
+        || ty == "i64"
+        || ty == "ptr"
+        || ty == "float"
+        || ty == "double"
+}
+
+priv fn infer_ssa_type(line: str) -> Option<str> {
+    let t = line.trim()
+    if !t.starts_with("%") {
+        return .None
+    }
+    let eq = t.find(" = ") catch { NotFound => return .None }
+    let rhs = t[(eq + 3)..t.len()].trim()
+
+    if rhs.starts_with("icmp ") || rhs.starts_with("fcmp ") {
+        return .Some("i1")
+    }
+    if rhs.starts_with("getelementptr ") {
+        return .Some("ptr")
+    }
+    if rhs.starts_with("load ") {
+        let rest = rhs[5..rhs.len()].trim()
+        let c = rest.find(",") catch { NotFound => return .None }
+        let ty = rest[0..c].trim()
+        if is_simple_scalar_type(ty) {
+            return .Some(ty.clone())
+        }
+        return .None
+    }
+    if rhs.starts_with("zext ")
+        || rhs.starts_with("sext ")
+        || rhs.starts_with("trunc ")
+        || rhs.starts_with("bitcast ")
+        || rhs.starts_with("ptrtoint ")
+        || rhs.starts_with("inttoptr ")
+        || rhs.starts_with("sitofp ")
+        || rhs.starts_with("uitofp ")
+        || rhs.starts_with("fptosi ")
+        || rhs.starts_with("fptoui ")
+        || rhs.starts_with("fpext ")
+        || rhs.starts_with("fptrunc ")
+    {
+        let to_pos = rhs.find(" to ") catch { NotFound => return .None }
+        let ty = rhs[(to_pos + 4)..rhs.len()].trim()
+        if is_simple_scalar_type(ty) {
+            return .Some(ty.clone())
+        }
+        return .None
+    }
+    if rhs.starts_with("select ") {
+        let rest = rhs[7..rhs.len()].trim()
+        let c = rest.find(", ") catch { NotFound => return .None }
+        let after = rest[(c + 2)..rest.len()].trim()
+        let sp = after.find(" ") catch { NotFound => return .None }
+        let ty = after[0..sp].trim()
+        if is_simple_scalar_type(ty) {
+            return .Some(ty.clone())
+        }
+        return .None
+    }
+    if rhs.starts_with("phi ") {
+        let rest = rhs[4..rhs.len()].trim()
+        let sp = rest.find(" ") catch { NotFound => return .None }
+        let ty = rest[0..sp].trim()
+        if is_simple_scalar_type(ty) {
+            return .Some(ty.clone())
+        }
+        return .None
+    }
+    if rhs.starts_with("call ") {
+        let rest = rhs[5..rhs.len()].trim()
+        if rest.starts_with("fastcc ") {
+            rest = rest[7..rest.len()].trim()
+        }
+        if rest.starts_with("ccc ") {
+            rest = rest[4..rest.len()].trim()
+        }
+        let sp = rest.find(" ") catch { NotFound => return .None }
+        let ty = rest[0..sp].trim()
+        if is_simple_scalar_type(ty) {
+            return .Some(ty.clone())
+        }
+        return .None
+    }
+    if rhs.starts_with("add ")
+        || rhs.starts_with("sub ")
+        || rhs.starts_with("mul ")
+        || rhs.starts_with("udiv ")
+        || rhs.starts_with("sdiv ")
+        || rhs.starts_with("urem ")
+        || rhs.starts_with("srem ")
+        || rhs.starts_with("and ")
+        || rhs.starts_with("or ")
+        || rhs.starts_with("xor ")
+        || rhs.starts_with("shl ")
+        || rhs.starts_with("lshr ")
+        || rhs.starts_with("ashr ")
+        || rhs.starts_with("fadd ")
+        || rhs.starts_with("fsub ")
+        || rhs.starts_with("fmul ")
+        || rhs.starts_with("fdiv ")
+    {
+        let parts = rhs.split(" ")
+        let pi: u64 = 1
+        while pi < parts.len() {
+            let tok = parts[pi].trim()
+            if tok == "nsw" || tok == "nuw" || tok == "exact" || tok == "disjoint" || tok.is_empty() {
+                pi += 1
+                continue
+            }
+            if is_simple_scalar_type(tok) {
+                return .Some(tok.clone())
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn collect_ssa_uses_in_rhs(line: str, mut uses: Vec<str>) {
+    let t = line.trim()
+    let start: u64 = if t.starts_with("%") {
+        let eq = t.find(" = ") catch { NotFound => 0 }
+        if eq > 0 { eq + 3 } else { 0 }
+    } else {
+        0
+    }
+    let i = start
+    let n = t.len()
+    let in_str = false
+    while i < n {
+        let b = t.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if b == '%' && i + 1 < n && is_ir_ident_char(t.byte(i + 1)) {
+            let j = i + 1
+            while j < n && is_ir_ident_char(t.byte(j)) {
+                j += 1
+            }
+            let reg = t[i..j].clone()
+            if !uses.contains(reg) {
+                uses.push(reg)
+            }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn replace_ssa_reg_in_rhs(line: str, old_reg: str, new_reg: str) -> str {
+    let eq_pos = if line.trim().starts_with("%") {
+        line.find(" = ") catch { NotFound => 0 }
+    } else {
+        0
+    }
+    let split_at = if eq_pos > 0 { eq_pos + 3 } else { 0 }
+    let head = line[0..split_at]
+    let rhs = line[split_at..line.len()]
+    let out = std.bytes.Bytes.new()
+    out.push_str(head)
+
+    let i: u64 = 0
+    let n = rhs.len()
+    let in_str = false
+    while i < n {
+        let b = rhs.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                out.push_byte(b)
+                out.push_byte(rhs.byte(i + 1))
+                i += 2
+                continue
+            }
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if b == '%' && i + 1 < n && is_ir_ident_char(rhs.byte(i + 1)) {
+            let j = i + 1
+            while j < n && is_ir_ident_char(rhs.byte(j)) {
+                j += 1
+            }
+            let reg = rhs[i..j]
+            if reg == old_reg {
+                out.push_str(new_reg)
+            } else {
+                out.push_str(reg)
+            }
+            i = j
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+
+    out.to_str() catch { std.Malformed { .. } => line.clone() }
+}
+
+priv fn extract_phi_incoming_labels(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = line.len()
+    while i < n {
+        if line.byte(i) == '[' {
+            let close = line.find_from("]", i + 1) catch { NotFound => break }
+            let inner = line[(i + 1)..close]
+            let comma = inner.find(",") catch { NotFound => 0 }
+            if comma > 0 {
+                let lbl_part = inner[(comma + 1)..inner.len()].trim()
+                if lbl_part.starts_with("%") && lbl_part.len() > 1 {
+                    out.push(lbl_part[1..lbl_part.len()].clone())
+                }
+            }
+            i = close + 1
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn collect_label_targets(line: str, mut targets: Vec<str>) {
+    let i: u64 = 0
+    let n = line.len()
+    while i < n {
+        let pos = line.find_from("label %", i) catch { NotFound => break }
+        let start = pos + 7
+        let end = start
+        while end < n && is_ir_ident_char(line.byte(end)) {
+            end += 1
+        }
+        if end > start {
+            let lbl = line[start..end].clone()
+            if !targets.contains(lbl) {
+                targets.push(lbl)
+            }
+        }
+        i = end
+    }
+}
+
+priv fn is_bb_label(lbl: str) -> bool {
+    lbl.starts_with("bb_")
+}
+
+priv fn lookup_state_id(labels: Vec<str>, ids: Vec<u64>, target: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < labels.len() {
+        if labels[i] == target {
+            return .Some(ids[i])
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn extract_param_regs(header: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lp = header.find("(") catch { NotFound => return out }
+    let rp = header.find_from(")", lp + 1) catch { NotFound => return out }
+    let params = header[(lp + 1)..rp]
+    let i: u64 = 0
+    let n = params.len()
+    while i < n {
+        if params.byte(i) == '%' && i + 1 < n && is_ir_ident_char(params.byte(i + 1)) {
+            let j = i + 1
+            while j < n && is_ir_ident_char(params.byte(j)) {
+                j += 1
+            }
+            let reg = params[i..j].clone()
+            if !out.contains(reg) {
+                out.push(reg)
+            }
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn lookup_spill_index(regs: Vec<str>, reg: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < regs.len() {
+        if regs[i] == reg {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn parse_i64_literal(s: str) -> Option<i64> {
+    let t = s.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let val = std.num.parse_i64(t) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(val)
+}
+

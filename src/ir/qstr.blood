@@ -1,0 +1,427 @@
+namespace curdle
+
+priv struct QstrGlobal {
+    name: str,
+    line_idx: u64,
+    bytes: Vec<u8>,
+}
+
+priv fn qstr_keystream_byte(key: u64, idx: u64) -> u8 {
+    let mul1 = idx.wrapping_mul(0x9e3779b97f4a7c15)
+    let st = key.wrapping_add(mul1)
+    let x1 = st ^ (st >> 13)
+    let mx = x1.wrapping_mul(0xbf58476d1ce4e5b9)
+    ((mx >> 24) & 0xff).to_u8()
+}
+
+priv fn decode_ir_cstr(raw: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '\\' {
+            if i + 2 >= raw.len() {
+                return .None
+            }
+            let .Some(hi) = hex_digit_val(raw.byte(i + 1)) else { return .None }
+            let .Some(lo) = hex_digit_val(raw.byte(i + 2)) else { return .None }
+            out.push(((hi << 4) | lo).to_u8())
+            i += 3
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    .Some(out)
+}
+
+priv fn encode_ir_hex_bytes(bytes: Vec<u8>) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for b in bytes {
+        out.push_byte('\\')
+        out.push_byte(hex.byte(((b >> 4) & 15).to_u64()))
+        out.push_byte(hex.byte((b & 15).to_u64()))
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn parse_qstr_global_line(line: str, line_idx: u64) -> Option<QstrGlobal> {
+    let t = line.trim()
+    if !t.starts_with("@.qstr_") {
+        return .None
+    }
+    let eq = t.find(" = ") catch { NotFound => return .None }
+    let name = t[0..eq].trim()
+    let rhs = t[(eq + 3)..t.len()].trim()
+    if !rhs.starts_with("private unnamed_addr constant [") {
+        return .None
+    }
+    let x_pos = rhs.find(" x i8] c\"") catch { NotFound => return .None }
+    let len_str = rhs[31..x_pos].trim()
+    let declared_len = std.num.parse_u64(len_str) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if declared_len <= 1 {
+        return .None
+    }
+    let c_start = x_pos + 9
+    let rest = rhs[c_start..rhs.len()]
+    let end_q = rest.find("\"") catch { NotFound => return .None }
+    let raw_c = rest[0..end_q]
+    let .Some(bytes) = decode_ir_cstr(raw_c) else { return .None }
+    if bytes.len() != declared_len {
+        return .None
+    }
+    .Some(QstrGlobal {
+        name: name.clone(),
+        line_idx: line_idx,
+        bytes: bytes,
+    })
+}
+
+priv fn parse_memcmp_qstr_call(line: str, qname: str) -> Option<(str, str, u64)> {
+    let t = line.trim()
+    let eq = t.find(" = ") catch { NotFound => return .None }
+    let dst = t[0..eq].trim()
+    let rhs = t[(eq + 3)..t.len()].trim()
+    let needle = "call i32 @memcmp(ptr "
+    let call_pos = rhs.find(needle) catch { NotFound => return .None }
+    let args_start = call_pos + needle.len()
+    let rest = rhs[args_start..rhs.len()]
+    let close = rest.find(")") catch { NotFound => return .None }
+    let inside = rest[0..close]
+    let comma1 = inside.find(", ptr ") catch { NotFound => return .None }
+    let lhs_ptr = inside[0..comma1].trim()
+    let after1 = inside[(comma1 + 6)..inside.len()]
+    let comma2 = after1.find(", i64 ") catch { NotFound => return .None }
+    let rhs_ptr = after1[0..comma2].trim()
+    if rhs_ptr != qname {
+        return .None
+    }
+    let len_str = after1[(comma2 + 6)..after1.len()].trim()
+    let cmp_len = std.num.parse_u64(len_str) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some((dst.clone(), lhs_ptr.clone(), cmp_len))
+}
+
+priv fn is_dead_qstr_insertvalue(fn_lines: Vec<str>, local_idx: u64, qname: str) -> bool {
+    let t = fn_lines[local_idx].trim()
+    let expected = " = insertvalue { ptr, i64, i64 } poison, ptr ${qname}, 0"
+    if !t.ends_with(expected) {
+        return false
+    }
+    if local_idx + 3 >= fn_lines.len() {
+        return false
+    }
+    let eq0 = t.find(" = ") catch { NotFound => return false }
+    let v0 = t[0..eq0].trim()
+    let l1 = fn_lines[local_idx + 1].trim()
+    let l2 = fn_lines[local_idx + 2].trim()
+    let l3 = fn_lines[local_idx + 3].trim()
+    if !l1.contains("insertvalue { ptr, i64, i64 } ${v0},") {
+        return false
+    }
+    let eq1 = l1.find(" = ") catch { NotFound => return false }
+    let v1 = l1[0..eq1].trim()
+    if !l2.contains("insertvalue { ptr, i64, i64 } ${v1},") {
+        return false
+    }
+    let eq2 = l2.find(" = ") catch { NotFound => return false }
+    let v2 = l2[0..eq2].trim()
+    let store_prefix = "store { ptr, i64, i64 } ${v2}, ptr "
+    if !l3.starts_with(store_prefix) {
+        return false
+    }
+    let after_ptr = l3[store_prefix.len()..l3.len()]
+    let comma = after_ptr.find(",") catch { NotFound => return false }
+    let areg = after_ptr[0..comma].trim()
+    if !areg.starts_with("%") {
+        return false
+    }
+    let j: u64 = 0
+    while j < fn_lines.len() {
+        if j != local_idx + 3 {
+            let jl = fn_lines[j].trim()
+            if contains_ir_global(jl, areg) {
+                let is_alloca = jl.starts_with("${areg} = alloca ")
+                if !is_alloca {
+                    return false
+                }
+            }
+        }
+        j += 1
+    }
+    true
+}
+
+priv fn is_memcmp_eq_check(next_line: str, dst: str) -> bool {
+    let t = next_line.trim()
+    t.contains("icmp eq i32 ${dst}, 0") || t.contains("icmp ne i32 ${dst}, 0")
+}
+
+priv fn emit_qstr_cmp_helper(helper_name: str) -> Vec<str> {
+    let k1: u64 = 0x9e3779b97f4a7c15
+    let k2: u64 = 0xbf58476d1ce4e5b9
+    let c1 = k1.to_i64()
+    let c2 = k2.to_i64()
+    let lines: Vec<str> = [
+        "define internal fastcc i32 @${helper_name}(ptr %a, ptr %b, i64 %n, i64 %k) noinline {",
+        "entry:",
+        "  %kh = call i64 asm sideeffect \"\", \"=r,0\"(i64 %k)",
+        "  br label %loop",
+        "loop:",
+        "  %i = phi i64 [ 0, %entry ], [ %ni, %next ]",
+        "  %done = icmp uge i64 %i, %n",
+        "  br i1 %done, label %eq, label %body",
+        "body:",
+        "  %pa = getelementptr inbounds i8, ptr %a, i64 %i",
+        "  %va = load i8, ptr %pa, align 1",
+        "  %pb = getelementptr inbounds i8, ptr %b, i64 %i",
+        "  %vb = load i8, ptr %pb, align 1",
+        "  %mul1 = mul i64 %i, ${c1}",
+        "  %st = add i64 %kh, %mul1",
+        "  %sh = lshr i64 %st, 13",
+        "  %x1 = xor i64 %st, %sh",
+        "  %mx = mul i64 %x1, ${c2}",
+        "  %sh2 = lshr i64 %mx, 24",
+        "  %kb = trunc i64 %sh2 to i8",
+        "  %dec = xor i8 %vb, %kb",
+        "  %same = icmp eq i8 %va, %dec",
+        "  br i1 %same, label %next, label %neq",
+        "next:",
+        "  %ni = add i64 %i, 1",
+        "  br label %loop",
+        "neq:",
+        "  ret i32 1",
+        "eq:",
+        "  ret i32 0",
+        "}",
+    ]
+    lines
+}
+
+priv fn is_ir_global_boundary(b: u8) -> bool {
+    let alnum = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+    !(alnum || b == '_' || b == '.' || b == '$')
+}
+
+priv fn contains_ir_global(line: str, gname: str) -> bool {
+    if gname.is_empty() || line.len() < gname.len() {
+        return false
+    }
+    let pos: u64 = 0
+    while pos + gname.len() <= line.len() {
+        let rest = line[pos..line.len()]
+        let rel = rest.find(gname) catch { NotFound => return false }
+        let start = pos + rel
+        let end = start + gname.len()
+        let ok_end = end == line.len() || is_ir_global_boundary(line.byte(end))
+        if ok_end {
+            return true
+        }
+        pos = start + 1
+    }
+    false
+}
+
+priv fn obfuscate_qstr_patterns(
+    cfg: CurdleConfig,
+    seed: str,
+    lines: Vec<str>,
+    rename_list: Vec<SymbolEntry>,
+) -> (Vec<str>, u64) {
+    let globals: Vec<QstrGlobal> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        if parse_qstr_global_line(lines[i], i) is .Some(g) {
+            globals.push(g)
+        }
+        i += 1
+    }
+    if globals.is_empty() {
+        return (lines.clone(), 0)
+    }
+
+    let fn_starts: Vec<u64> = []
+    let fn_ends: Vec<u64> = []
+    let fn_is_user: Vec<bool> = []
+    i = 0
+    while i < lines.len() {
+        let l = lines[i]
+        if l.starts_with("define ") && l.trim().ends_with("{") {
+            let start = i
+            let fn_name = extract_defined_fn_name(l) ?? ""
+            let orig_name = fn_name.clone()
+            for entry in rename_list {
+                if entry.obfuscated == fn_name {
+                    orig_name = entry.original.clone()
+                    break
+                }
+            }
+            let is_std_or_rt = orig_name.starts_with("blood$$std.")
+                || orig_name.starts_with("std.")
+                || orig_name.starts_with("__blood_")
+                || orig_name.starts_with("llvm.")
+            let is_main = extract_bare_ir_fn_name(orig_name) == "main"
+            let user_ok = !fn_name.is_empty() && !is_std_or_rt && (is_main || is_user_app_fn(cfg, orig_name))
+            i += 1
+            while i < lines.len() {
+                if lines[i].trim() == "}" {
+                    i += 1
+                    break
+                }
+                i += 1
+            }
+            fn_starts.push(start)
+            fn_ends.push(i)
+            fn_is_user.push(user_ok)
+        } else {
+            i += 1
+        }
+    }
+
+    let out: Vec<str> = []
+    for l in lines {
+        out.push(l.clone())
+    }
+
+    let tag_hex = std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(seed), std.bytes.of_str("qcmp")))
+    let helper_name = "__curdle_qcmp_${tag_hex[0..12]}"
+    let hidden_count: u64 = 0
+
+    for g in globals {
+        let eligible = true
+        let memcmp_sites: Vec<u64> = []
+        let dead_sites: Vec<u64> = []
+        let touched_fns: Vec<u64> = []
+
+        let li: u64 = 0
+        while li < out.len() {
+            if li == g.line_idx {
+                li += 1
+                continue
+            }
+            if !contains_ir_global(out[li], g.name) {
+                li += 1
+                continue
+            }
+
+            let found_fn = false
+            let fi: u64 = 0
+            while fi < fn_starts.len() {
+                if li >= fn_starts[fi] && li < fn_ends[fi] {
+                    found_fn = true
+                    if !fn_is_user[fi] {
+                        eligible = false
+                        break
+                    }
+                    if parse_memcmp_qstr_call(out[li], g.name) is .Some((dst, _, cmp_len)) {
+                        if cmp_len <= g.bytes.len() && li + 1 < fn_ends[fi] && is_memcmp_eq_check(out[li + 1], dst) {
+                            memcmp_sites.push(li)
+                            if !touched_fns.contains(fi) {
+                                touched_fns.push(fi)
+                            }
+                        } else {
+                            eligible = false
+                        }
+                    } else {
+                        let fblock: Vec<str> = []
+                        let k = fn_starts[fi]
+                        while k < fn_ends[fi] {
+                            fblock.push(out[k].clone())
+                            k += 1
+                        }
+                        if is_dead_qstr_insertvalue(fblock, li - fn_starts[fi], g.name) {
+                            dead_sites.push(li)
+                        } else {
+                            eligible = false
+                        }
+                    }
+                    break
+                }
+                fi += 1
+            }
+            if !found_fn {
+                eligible = false
+            }
+            if !eligible {
+                break
+            }
+            li += 1
+        }
+
+        if !eligible || memcmp_sites.is_empty() {
+            continue
+        }
+
+        let key = derive_u64_mask(seed, g.name, 0x51535452)
+        if key == 0 {
+            key = 0x9e3779b97f4a7c15
+        }
+        let enc_bytes: Vec<u8> = []
+        let bi: u64 = 0
+        while bi < g.bytes.len() {
+            enc_bytes.push(g.bytes[bi] ^ qstr_keystream_byte(key, bi))
+            bi += 1
+        }
+        let enc_hex = encode_ir_hex_bytes(enc_bytes)
+        out[g.line_idx] = "${g.name} = private unnamed_addr constant [${g.bytes.len()} x i8] c\"${enc_hex}\", align 1"
+
+        let key_i64 = key.to_i64()
+        for site in memcmp_sites {
+            if parse_memcmp_qstr_call(out[site], g.name) is .Some((dst, lhs_ptr, cmp_len)) {
+                out[site] = "  ${dst} = call fastcc i32 @${helper_name}(ptr ${lhs_ptr}, ptr ${g.name}, i64 ${cmp_len}, i64 ${key_i64})"
+            }
+        }
+        for dsite in dead_sites {
+            out[dsite] = out[dsite].replace("ptr ${g.name}", "ptr null")
+        }
+        for tfi in touched_fns {
+            out[fn_starts[tfi]] = strip_pure_mem_attrs(out[fn_starts[tfi]])
+        }
+        hidden_count += 1
+    }
+
+    if hidden_count > 0 {
+        for hl in emit_qstr_cmp_helper(helper_name) {
+            out.push(hl.clone())
+        }
+    }
+    (out, hidden_count)
+}
+
+test "encrypts match-arm qstr memcmp patterns and leaves live str uses untouched" {
+    let sample = """
+        @.qstr_match = private unnamed_addr constant [22 x i8] c"MATCH-ARM-SECRET-9981\\00", align 1
+        @.qstr_live = private unnamed_addr constant [11 x i8] c"LIVE-VALUE\\00", align 1
+        define internal fastcc i8 @blood$$demo_demo.check$$1(ptr %p) readonly {
+        entry_alloca:
+          %areg_1 = alloca { ptr, i64, i64 }, align 8
+          %areg_2 = alloca { ptr, i64, i64 }, align 8
+          br label %bb_0
+        bb_0:
+          %stsv0_0 = insertvalue { ptr, i64, i64 } poison, ptr @.qstr_match, 0
+          %stsv1_0 = insertvalue { ptr, i64, i64 } %stsv0_0, i64 21, 1
+          %stsv2_0 = insertvalue { ptr, i64, i64 } %stsv1_0, i64 0, 2
+          store { ptr, i64, i64 } %stsv2_0, ptr %areg_1, align 8
+          %veqm_2 = call i32 @memcmp(ptr %p, ptr @.qstr_match, i64 21)
+          %veqr_2 = icmp eq i32 %veqm_2, 0
+          %stsv0_1 = insertvalue { ptr, i64, i64 } poison, ptr @.qstr_live, 0
+          %stsv1_1 = insertvalue { ptr, i64, i64 } %stsv0_1, i64 10, 1
+          %stsv2_1 = insertvalue { ptr, i64, i64 } %stsv1_1, i64 0, 2
+          store { ptr, i64, i64 } %stsv2_1, ptr %areg_2, align 8
+          %used = load { ptr, i64, i64 }, ptr %areg_2, align 8
+          ret i8 1
+        }
+        """
+    let cfg = default_config()
+    let res = obfuscate_llvm_ir(cfg, "seed-qstr", sample)
+    assert !res.ir.contains("MATCH-ARM-SECRET-9981")
+    assert res.ir.contains("call fastcc i32 @__curdle_qcmp_")
+    assert res.ir.contains("define internal fastcc i32 @__curdle_qcmp_")
+    assert res.ir.contains("LIVE-VALUE")
+}

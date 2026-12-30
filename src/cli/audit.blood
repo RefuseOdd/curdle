@@ -1,0 +1,149 @@
+namespace curdle
+
+priv fn parse_u64_flag(flag: str, raw: str) -> Option<u64> needs { std.sys.Stdio } {
+    let parsed = std.num.parse_u64(raw) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("curdle inspect: invalid ${flag} '${raw}'")
+            return .None
+        },
+        std.Overflow { .. } => {
+            std.sys.Stdio.eprintln("curdle inspect: ${flag} overflow '${raw}'")
+            return .None
+        },
+    }
+    .Some(parsed)
+}
+
+priv fn cmd_inspect(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("curdle inspect: missing <BINARY> path")
+        return 1
+    }
+    let bin_path = args[1]
+    let min_len: u64 = 5
+    let deny_patterns: Vec<str> = []
+    let has_max_paths = false
+    let max_paths: u64 = 0
+    let has_max_markers = false
+    let max_markers: u64 = 0
+    let fail_on_leak = false
+    let json_out = false
+
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--min-len" && i + 1 < args.len() {
+            i += 1
+            let .Some(parsed) = parse_u64_flag("--min-len", args[i]) else { return 1 }
+            if parsed == 0 {
+                std.sys.Stdio.eprintln("curdle inspect: --min-len must be >= 1")
+                return 1
+            }
+            min_len = parsed
+        } else if args[i] == "--deny" && i + 1 < args.len() {
+            i += 1
+            if args[i].is_empty() {
+                std.sys.Stdio.eprintln("curdle inspect: --deny value cannot be empty")
+                return 1
+            }
+            deny_patterns.push(args[i].clone())
+        } else if args[i] == "--max-paths" && i + 1 < args.len() {
+            i += 1
+            let .Some(parsed) = parse_u64_flag("--max-paths", args[i]) else { return 1 }
+            has_max_paths = true
+            max_paths = parsed
+        } else if args[i] == "--max-markers" && i + 1 < args.len() {
+            i += 1
+            let .Some(parsed) = parse_u64_flag("--max-markers", args[i]) else { return 1 }
+            has_max_markers = true
+            max_markers = parsed
+        } else if args[i] == "--fail-on-leak" {
+            fail_on_leak = true
+        } else if args[i] == "--json" {
+            json_out = true
+        } else {
+            std.sys.Stdio.eprintln("curdle inspect: unknown argument '${args[i]}'")
+            return 1
+        }
+        i += 1
+    }
+
+    let report = inspect_binary_with_denies(bin_path, min_len, deny_patterns)?
+    let failed = false
+    if !report.deny_hits.is_empty() {
+        failed = true
+    }
+    if fail_on_leak && report.blood_source_paths_total > 0 {
+        failed = true
+    }
+    if has_max_paths && report.blood_source_paths_total > max_paths {
+        failed = true
+    }
+    if has_max_markers && report.blood_runtime_markers_total > max_markers {
+        failed = true
+    }
+    report.passed = !failed
+
+    if json_out {
+        let j = std.json.encode_pretty(report)
+        std.sys.Stdio.write_out("${j}\n")?
+    } else {
+        std.sys.Stdio.write_out(render_inspect_report(ui, bin_path, min_len, report))?
+    }
+    if failed {
+        return 1
+    }
+    0
+}
+
+priv fn cmd_reverse(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("curdle reverse: missing <CRASH_LOG> path")
+        return 1
+    }
+    let log_path = args[1]
+    let map_path = "curdle-map.json"
+    let expected_build_id = ""
+    let i: u64 = 2
+    while i < args.len() {
+        if args[i] == "--map" && i + 1 < args.len() {
+            i += 1
+            map_path = args[i].clone()
+        } else if args[i] == "--build-id" && i + 1 < args.len() {
+            i += 1
+            expected_build_id = args[i].clone()
+        } else {
+            std.sys.Stdio.eprintln("curdle reverse: unknown argument '${args[i]}'")
+            return 1
+        }
+        i += 1
+    }
+
+    if !std.sys.Fs.exists(map_path)? {
+        std.sys.Stdio.eprintln("curdle reverse: map file not found: '${map_path}'")
+        return 1
+    }
+    if !std.sys.Fs.exists(log_path)? {
+        std.sys.Stdio.eprintln("curdle reverse: crash log not found: '${log_path}'")
+        return 1
+    }
+
+    let sym_map = load_symbol_map(map_path) catch {
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln(
+                "curdle reverse: could not parse '${map_path}' (unsupported or older map format; rebuild with the current version of Curdle)"
+            )
+            return 1
+        },
+        _ => ?,
+    }
+    if !expected_build_id.is_empty() && sym_map.build_id != expected_build_id {
+        std.sys.Stdio.eprintln(
+            "curdle reverse: build_id mismatch (expected '${expected_build_id}', map has '${sym_map.build_id}')"
+        )
+        return 1
+    }
+    let raw_log = std.sys.Fs.read_text(log_path)?
+    let decoded = reverse_text_styled(sym_map, raw_log, ui.color)
+    std.sys.Stdio.write_out(decoded)?
+    0
+}

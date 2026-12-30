@@ -1,0 +1,132 @@
+namespace curdle
+
+@derive(std.Json)
+pub struct SymbolEntry {
+    pub obfuscated: str,
+    pub original: str,
+}
+
+@derive(std.Json)
+pub struct AddrEntry {
+    pub rva: u64,
+    pub symbol: str,
+}
+
+@derive(std.Json)
+pub struct SymbolMap {
+    pub version: str,
+    pub build_id: str,
+    pub binary_name: str,
+    pub seed: str,
+    pub symbols: Vec<SymbolEntry>,
+    pub ir_symbols: Vec<SymbolEntry>,
+    pub addresses: Vec<AddrEntry>,
+}
+
+pub fn make_symbol_map(
+    build_id: str,
+    binary_name: str,
+    seed: str,
+    move symbols: Vec<SymbolEntry>,
+    move ir_symbols: Vec<SymbolEntry>,
+    move addresses: Vec<AddrEntry>,
+) -> SymbolMap {
+    SymbolMap {
+        version: CURDLE_VERSION,
+        build_id: build_id.clone(),
+        binary_name: binary_name.clone(),
+        seed: seed.clone(),
+        symbols: symbols,
+        ir_symbols: ir_symbols,
+        addresses: addresses,
+    }
+}
+
+pub fn basename_of(path: str) -> str {
+    let last_sep: u64 = 0
+    let found = false
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == '/' || b == '\\' {
+            last_sep = i
+            found = true
+        }
+        i += 1
+    }
+    if found && last_sep + 1 < path.len() {
+        return path[(last_sep + 1)..path.len()].clone()
+    }
+    path.clone()
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn hex_digit_val(b: u8) -> Option<u64> {
+    if b >= '0' && b <= '9' {
+        return .Some((b - '0').to_u64())
+    }
+    if b >= 'a' && b <= 'f' {
+        return .Some((b - 'a' + 10).to_u64())
+    }
+    if b >= 'A' && b <= 'F' {
+        return .Some((b - 'A' + 10).to_u64())
+    }
+    .None
+}
+
+pub fn parse_hex_u64(s: str) -> Option<u64> {
+    let t = s.trim().clone()
+    if t.starts_with("0x") || t.starts_with("0X") {
+        t = t[2..t.len()].clone()
+    }
+    if t.is_empty() || t.len() > 16 {
+        return .None
+    }
+    let val: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let .Some(d) = hex_digit_val(t.byte(i)) else { return .None }
+        val = (val << 4) | d
+        i += 1
+    }
+    .Some(val)
+}
+
+pub fn format_hex_u64(v: u64) -> str {
+    if v == 0 {
+        return "0"
+    }
+    let digits = "0123456789abcdef"
+    let rev: Vec<u8> = []
+    let cur = v
+    while cur > 0 {
+        let idx = (cur & 15)
+        rev.push(digits.byte(idx))
+        cur = cur >> 4
+    }
+    let out = std.bytes.Bytes.new()
+    let i = rev.len()
+    while i > 0 {
+        i -= 1
+        out.push_byte(rev[i])
+    }
+    out.to_str() catch { std.Malformed { .. } => "0" }
+}
+

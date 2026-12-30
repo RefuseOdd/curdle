@@ -1,0 +1,121 @@
+namespace curdle
+
+pub const CURDLE_VERSION: str = "0.1.0"
+
+@derive(std.Eq, Copy)
+pub enum Preset {
+    Noop,
+    Standard,
+    Hardened,
+}
+
+pub fn preset_name(p: Preset) -> str {
+    match p {
+        .Noop => "noop",
+        .Standard => "standard",
+        .Hardened => "hardened",
+    }
+}
+
+pub fn parse_preset(s: str) -> Option<Preset> {
+    match s {
+        "noop" => .Some(.Noop),
+        "standard" => .Some(.Standard),
+        "hardened" => .Some(.Hardened),
+        _ => .None,
+    }
+}
+
+pub struct CurdleConfig {
+    pub preset: Preset,
+    pub seed: str,
+    pub strip_blame: bool,
+    pub rename_symbols: bool,
+    pub rename_pub: bool,
+    pub encrypt_strings: bool,
+    pub exclude: Vec<str>,
+    pub vm_functions: Vec<str>,
+}
+
+pub struct ConfigError {
+    pub message: str,
+}
+
+pub fn default_excludes() -> Vec<str> {
+    let xs: Vec<str> = []
+    xs.push("main")
+    xs.push("__blood_")
+    xs.push("std.crypto.")
+    xs.push("pkg.tls.")
+    xs
+}
+
+pub fn default_config() -> CurdleConfig {
+    CurdleConfig {
+        preset: .Standard,
+        seed: "",
+        strip_blame: true,
+        rename_symbols: true,
+        rename_pub: false,
+        encrypt_strings: true,
+        exclude: default_excludes(),
+        vm_functions: [],
+    }
+}
+
+pub fn mangle_symbol(seed: str, symbol: str) -> str {
+    let key = std.bytes.of_str(seed)
+    let data = std.bytes.of_str(symbol)
+    let tag = std.crypto.hmac_sha256(key, data)
+    let full_hex = std.enc.hex_32(tag)
+    let short_hex = full_hex[0..16]
+    "_c${short_hex}"
+}
+
+pub fn short_seed_preview(seed: str) -> str {
+    let end = if seed.len() > 8 { 8 } else { seed.len() }
+    seed[0..end].clone()
+}
+
+pub fn cache_key(cfg: CurdleConfig, seed: str) -> str {
+    let sb = if cfg.strip_blame { "1" } else { "0" }
+    let rs = if cfg.rename_symbols { "1" } else { "0" }
+    let rp = if cfg.rename_pub { "1" } else { "0" }
+    let es = if cfg.encrypt_strings { "1" } else { "0" }
+    let ex = std.text.join(cfg.exclude, ",")
+    let vm = std.text.join(cfg.vm_functions, ",")
+    let raw = "v${CURDLE_VERSION}:${preset_name(cfg.preset)}:${seed}:${sb}:${rs}:${rp}:${es}:${ex}:${vm}"
+    let digest = std.crypto.sha256(std.bytes.of_str(raw))
+    let full_hex = std.enc.hex_32(digest)
+    full_hex[0..16].clone()
+}
+
+pub fn default_config_toml() -> str {
+    """
+    preset = "standard"
+
+    [passes]
+    strip_blame = true
+    rename_symbols = true
+    rename_pub = false
+    encrypt_strings = true
+
+    [symbols]
+    exclude = [
+      "main",
+      "__blood_",
+      "std.crypto.",
+      "pkg.tls.",
+    ]
+    vm_functions = []
+    """
+}
+
+pub fn generate_random_seed() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let w1 = std.rand.below(std.u64.MAX)?
+    let w2 = std.rand.below(std.u64.MAX)?
+    let digest = std.crypto.sha256(std.bytes.of_str("${w1}:${w2}"))
+    let full = std.enc.hex_32(digest)
+    full[0..32].clone()
+}
+

@@ -1,16 +1,35 @@
-# Curdle
+<div align="center">
 
-Curdle is a release obfuscator for the [Blood](https://github.com/anomalyco/blood) programming language.
+<img src="assets/banner.png" alt="Curdle — Release obfuscator for the Blood programming language" width="100%">
 
-It hides private names, strings, and source paths in your release binaries without changing your original `.blood` files.
+[![CI](https://github.com/RefuseOdd/curdle/actions/workflows/ci.yml/badge.svg)](https://github.com/RefuseOdd/curdle/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/RefuseOdd/curdle?color=dc1f3a)](https://github.com/RefuseOdd/curdle/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
+[Quick start](#quick-start) · [Before and after](#before-and-after) · [Commands](#commands) · [Security limits](#security-limits)
+
+</div>
+
+**Curdle** is a Blood obfuscator that hides private names, strings, logic, and source paths in your [Blood](https://github.com/anomalyco/blood) release binaries without editing your original `.blood` files.
+
+<p align="center">
+  <img src="assets/demo.png" alt="Curdle terminal demo" width="800">
+</p>
 
 ## What Curdle does
 
-- **Renames private symbols:** Replaces `priv fn` and `priv const` names with random-looking `_c...` hashes. Public APIs, `main`, struct fields, methods, and crypto/TLS modules stay intact.
-- **Hides strings:** Converts string literals into byte arrays decoded at runtime by a build-specific stream cipher. In `hardened` mode, Curdle also hides raw strings (`r#"..."#`), static text around `${...}` and `$IDENT`, and strings inside `${...}` expressions.
-- **Strips metadata:** Removes code comments, passes `--strip-blame`, and strips `source_filename` and debug lines from LLVM IR shards during release builds.
-- **Works on packages and workspaces:** Stages a temporary copy of your project (including assets and non-Blood files), builds the release binary, copies it back to your folder, and deletes the temporary files.
-- **Verifies behavior:** `curdle verify` builds both stock and obfuscated binaries, checks that their output and exit codes match, and reports binary size and leak reduction.
+- **Opt-in bytecode virtualization (`--vm` / `vm_functions`):** Compiles selected sensitive integer helper functions into encrypted bytecode with per-build randomized opcodes and an embedded interpreter loop (`asm sideeffect` barriers keep the VM intact at `-O3`). Preserves Blood's checked overflow traps (exit code `101`) and fails loudly if a selected function uses unsupported instructions or matches nothing.
+- **Control-flow flattening & logic obfuscation (`hardened`):** Flattens eligible user functions in LLVM IR into seeded state-machine dispatchers with XOR-encoded state transitions (supporting `switch`, intra-unit `phi`, and cross-block scalar SSA spilling, using `asm sideeffect` so `-O3` preserves them). Also rewrites plain 64-bit `add`/`sub` via Mixed Boolean-Arithmetic (keeping Blood's checked overflow traps) and hides 64-bit comparison constants.
+- **Renames private symbols (and optional `pub` symbols):** Replaces `priv fn` and `priv const` names with per-build `_c...` hashes. Pass `--rename-pub` (or set `rename_pub = true` in `curdle.toml`) to also rename safe non-`main` `pub fn` and `pub const` declarations (and hide same-namespace `pub const` strings) in standalone apps. Public APIs, `main`, struct fields, methods, qualified calls, and `std`/`pkg` modules stay intact.
+- **Hides strings with multiple decoders:** Converts string literals into byte arrays decoded at runtime by a build-specific stream cipher. In `hardened` mode, Curdle rotates strings across **3 distinct randomized decoders** per namespace (SplitMix, rotated XOR-add, and nibble-rotated Feistel) and also hides:
+  - `priv const` string literals (promoted per namespace to mangled zero-argument functions)
+  - triple-quoted block strings (`"""..."""`)
+  - raw strings (`r#"..."#`)
+  - static text chunks around `${...}` and `$IDENT`, plus strings inside `${...}` expressions
+- **Strips metadata:** Removes comments, passes `--strip-blame`, and strips `source_filename` and debug metadata from LLVM IR shards during release builds.
+- **Works on packages and workspaces:** Stages a fresh temporary copy of your project (including assets and non-Blood files), builds the release binary, copies it back to your folder, and removes temporary files automatically.
+- **Decodes real crashes (`curdle reverse`):** Each build saves a private `curdle-map.json` with a `build_id`, source and IR renames, and a linker address table so `curdle reverse` translates both mangled names and raw `app.exe+0x...` crash offsets back to your original function names.
+- **Verifies behavior and reports coverage:** `curdle verify` builds both stock and obfuscated binaries, checks that exit codes and output match, and prints exact flattening coverage, skip reasons, binary size, and leak counts.
 
 ## Requirements
 
@@ -18,6 +37,8 @@ It hides private names, strings, and source paths in your release binaries witho
 - Clang 16+ and LLD (required by `blood build` to link native executables)
 
 ## Quick start
+
+Download a prebuilt binary from [GitHub Releases](https://github.com/RefuseOdd/curdle/releases/latest), or build from source:
 
 1. **Clone and build Curdle:**
 
@@ -41,16 +62,31 @@ It hides private names, strings, and source paths in your release binaries witho
    curdle build
    ```
 
-   For stronger string hiding and a smaller binary:
+   For maximum string hiding and a smaller binary:
 
    ```bash
    curdle build --preset hardened --tiny -o app
    ```
 
-4. **Check that behavior still matches a stock build:**
+4. **Verify output parity and measure leak reduction:**
 
    ```bash
    curdle verify --preset hardened -- --help
+   ```
+
+   Example output on Curdle itself:
+
+   ```text
+   curdle ir: flattened 126/228 user fns (skipped: small=57, phi=0, ssa=0, other=45), mba=1062, consts=1486, qstr_globals=349, addr_entries=1163, build_id=db5fa93b4fee73e3, map -> map.json
+   curdle verify report:
+     exit code:    plain=0  obf=0
+     stdout match: true
+     stderr match: true
+     binary size:  plain=987648B  obf=1385472B
+     ascii strs:   plain=4765  obf=2981
+     source paths: plain=1458  obf=1
+     rt markers:   plain=4  obf=0
+   curdle verify: PASS
    ```
 
 ## Before and after
@@ -61,6 +97,7 @@ It hides private names, strings, and source paths in your release binaries witho
 namespace app
 
 // Check if the user has a valid Pro license
+priv const SECRET_HOST: str = "https://internal-billing.example.com"
 priv const API_VER: u64 = 2
 
 priv fn expected_license() -> str {
@@ -68,7 +105,7 @@ priv fn expected_license() -> str {
 }
 
 priv fn api_endpoint(user_id: u64) -> str {
-    "https://internal-billing.example.com/v$API_VER/users/${user_id}"
+    "$SECRET_HOST/v$API_VER/users/${user_id}"
 }
 
 pub fn verify(key: str, user_id: u64) -> str {
@@ -80,44 +117,64 @@ pub fn verify(key: str, user_id: u64) -> str {
 }
 ```
 
-**Obfuscated with `curdle source --preset hardened --seed demo2026`:**
+**Obfuscated with `curdle source --preset hardened --rename-pub --seed demo2026`:**
 
 ```blood
 namespace app
 
+priv fn _cec59b5dc61a2ef22() -> str { _cc43bf512cafc57f8([11,67,153,5,199,8,53,165,239,42,194,242,156,244,185,131,107,179,41,154,158,10,61,79,160,133,222,198,217,218,183,83,246,155,238,81], 2915455603413821647) }
 priv const _ce9ecdc5a1b144ef6: u64 = 2
 
 priv fn _ce082cfba08179118() -> str {
-    _cb27817492cb0887e([118,22,92,60,209,88,104,141,103,141,83,79,232,24,84,16,12,153,59], 2915455603413821647)
+    _c065cca0457117d82([171,227,121,0,186,53,249,202,190,9,77,161,109,142,225,95,86,102,104], 7329254214109095709)
 }
 
 priv fn _c4455629909af713b(user_id: u64) -> str {
-    "${_cb27817492cb0887e([177,23,38,20,225,8,220,190,210,4,80,191,237,63,87,216,93,0,87,66,42,210,226,146,160,98,134,166,178,150,130,214,27,23,161,60,28,95], 7329254214109095709)}$_ce9ecdc5a1b144ef6${_cb27817492cb0887e([245,29,75,117,160,203,4], 744704709030110871)}${user_id}"
+    "${_cec59b5dc61a2ef22()}${_cbe465f5847365ac3([247,168], 744704709030110871)}$_ce9ecdc5a1b144ef6${_cc43bf512cafc57f8([219,16,107,55,203,169,80], 14007114159869834365)}${user_id}"
 }
 
-pub fn verify(key: str, user_id: u64) -> str {
+pub fn _c3055132bdee71d82(key: str, user_id: u64) -> str {
     if key == _ce082cfba08179118() {
         _c4455629909af713b(user_id)
     } else {
-        _cb27817492cb0887e([223,71,163,39,139,167,36,11,96,29,242,225,163], 14007114159869834365)
+        _c065cca0457117d82([118,55,57,40,243,157,34,16,126,137,216,36,195], 4753357089290415899)
     }
 }
 ```
 
-*(Curdle also adds one private decoder function per namespace with the build's key constants embedded inside.)*
+*(Curdle also generates the 3 private `.black_box()` stream-cipher decoders `_cc43bf...`, `_c065cc...`, and `_cbe465...` per namespace, and during `curdle build --preset hardened` applies LLVM IR control-flow flattening, `match`-arm string hiding, 32/64-bit MBA, and comparison/`switch` constant hiding before linking.)*
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `curdle init [--force]` | Creates a starter `curdle.toml` file |
-| `curdle build [ENTRY] [-o OUT] [--preset noop\|standard\|hardened] [--tiny] [--seed HEX]` | Obfuscates and builds a Blood package or workspace |
-| `curdle verify [ENTRY] [--preset standard\|hardened] [-- ARGS...]` | Compares stock and obfuscated builds and prints a leak report |
-| `curdle source <IN.blood> -o <OUT.blood>` | Obfuscates a single `.blood` source file |
-| `curdle package <SRC_DIR> -o <OUT_DIR>` | Stages an obfuscated copy of a whole package or workspace |
-| `curdle ir <IN.ll> -o <OUT.ll>` | Obfuscates a text LLVM IR (`.ll`) file directly |
+| `curdle init` | Creates a starter `curdle.toml` file |
+| `curdle build [ENTRY] [-o OUT]` | Obfuscates and builds a Blood package or workspace |
+| `curdle verify [ENTRY] [-- ARGS...]` | Compares stock and obfuscated builds and prints a leak report |
 | `curdle inspect <BINARY>` | Scans a binary for leaked `.blood` paths, runtime markers, and panic hints |
-| `curdle reverse <CRASH_LOG> --map curdle-map.json` | Decodes obfuscated symbol names in a crash log |
+| `curdle reverse <CRASH_LOG>` | Decodes obfuscated names and `+0x...` crash offsets using your map |
+| `curdle source <IN> -o <OUT>` | Obfuscates a single `.blood` file |
+| `curdle package <SRC> -o <OUT>` | Stages an obfuscated copy of a whole package or workspace |
+| `curdle ir <IN.ll> -o <OUT.ll>` | Obfuscates a text LLVM IR (`.ll`) file directly |
+
+### Common flags
+
+| Flag | Used with | What it does |
+| --- | --- | --- |
+| `--preset noop\|standard\|hardened` | `build`, `verify`, `source`, `package`, `ir` | Picks the protection level (default: `standard`) |
+| `--rename-pub` | `build`, `verify`, `source`, `package` | Also renames safe public functions and constants |
+| `--vm <FN>` | `build`, `verify`, `ir` | Runs a chosen integer function inside the bytecode VM (repeatable) |
+| `--tiny` | `build`, `verify` | Optimizes for a smaller binary (`--opt z`) |
+| `--seed <HEX>` | `build`, `verify`, `source`, `package`, `ir` | Uses a fixed seed for reproducible builds |
+| `--min-len <N>` | `inspect` | Sets the minimum string length to count (default: `5`) |
+| `--deny <STR>` / `--fail-on-leak` / `--max-paths <N>` / `--max-markers <N>` / `--json` | `inspect` | Fails CI (exit `1`) on leaked secrets, `.blood` paths, or runtime markers, or outputs JSON |
+| `--map <PATH>` / `--build-id <ID>` | `reverse` | Picks the map file and checks that it matches the binary |
+
+### Crash decoding example
+
+<p align="center">
+  <img src="assets/demo-reverse.png" alt="Curdle reverse decoding a hardened crash log" width="800">
+</p>
 
 ## Configuration (`curdle.toml`)
 
@@ -127,7 +184,9 @@ preset = "standard"
 [passes]
 strip_blame = true
 rename_symbols = true
+rename_pub = false
 encrypt_strings = true
+vm_functions = []
 
 [symbols]
 exclude = [
@@ -138,7 +197,7 @@ exclude = [
 ]
 ```
 
-- Omit `seed` to use a fresh random seed on every build.
+- Omit `seed` to generate a fresh random seed on every build.
 - Set `seed = "..."` (or pass `--seed`) for reproducible CI builds.
 - Curdle rejects unknown keys, sections, flags, and presets.
 
@@ -146,7 +205,13 @@ exclude = [
 
 Obfuscation raises the cost of reverse engineering, but it cannot protect secrets shipped inside a client binary.
 
-- String hiding removes readable text from `strings` and hex editors, but the decoder ships in the binary and strings exist in memory at runtime.
+- String hiding removes readable text from `strings` and hex editors, but the decoders ship in the binary and decoded strings exist in memory at runtime.
+- Interpolated block strings (`"""..."""` containing `$` or `${...}`) keep their fixed text readable; Curdle prints a warning count for any skipped strings.
+- `pub const` string hiding under `--rename-pub` applies to same-namespace constants without name clashes; cross-namespace `ns.CONST` references, field-name collisions, and constants used inside other constants stay readable.
+- Linker address maps for `curdle reverse` are generated on Windows and Linux (skipped on macOS; Linux non-PIE builds may need base-offset adjustment).
+- Part of the `ascii strs` drop in `curdle verify` comes from `--strip-blame` removing panic metadata in addition to string hiding.
+- Tight loops in flattened/MBA functions can run ~2–3× slower; add hot function names to `exclude` in `curdle.toml` to keep them unflattened.
+- Virtualized functions (`vm_functions` / `--vm`, using either a bare name like `check_key` or a qualified `namespace.fn` name) support scalar integer parameters, local variables, loops, branches, `match`/`switch`, and `i32`/`i64` checked overflow traps (no structs, pointers, function calls, or `i8`/`i16` checked overflow intrinsics). Because the bytecode decryption keys ship inside the binary, the VM raises reverse-engineering cost but cannot protect embedded secrets. Virtualized functions run significantly slower than native code, so use them only on small, sensitive helper functions—never on tight loops or crypto.
 - Never embed API keys, passwords, or private server secrets in a client executable.
 
 ## License

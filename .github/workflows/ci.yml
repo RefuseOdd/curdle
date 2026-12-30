@@ -32,3 +32,54 @@ jobs:
           blood build --release -o curdle
           ./curdle verify --preset standard -- --help
           ./curdle verify --preset hardened -- --help
+          ./curdle verify --preset hardened --rename-pub -- --help
+          ./curdle build --preset hardened --rename-pub -o curdle-hardened
+          ./curdle inspect curdle-hardened --max-paths 4 --max-markers 4 --json > /dev/null
+
+      - name: End-to-end VM and match-arm leak test
+        run: |
+          mkdir -p /tmp/e2e/src
+          printf 'Package {\n    name: "e2e"\n    version: "0.1.0"\n    entry: "e2e.main"\n    src: "src"\n}\n' > /tmp/e2e/package.blood
+          cat << 'EOF' > /tmp/e2e/src/main.blood
+          namespace e2e
+
+          priv fn mix_key(x: u64) -> u64 {
+              let a = x ^ 0x1337c0de
+              a.wrapping_add(42)
+          }
+
+          priv fn check(k: str) -> u8 {
+              match k {
+                  "ADMINKEY" => 1,
+                  "ROOTPASS" => 2,
+                  "OPERATOR" => 3,
+                  "MATCH-ARM-SECRET-9981" => 4,
+                  _ => 0,
+              }
+          }
+
+          pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+              let args = std.os.args()
+              let k = if args.len() > 0 { args[0] } else { "" }
+              let m = mix_key(7)
+              let ok = check(k)
+              let direct: u8 = match k {
+                  "MAINKEY8" => 9,
+                  "MAIN-ARM-SECRET-7777" => 8,
+                  _ => 0,
+              }
+              let branch = match ok {
+                  1 => if direct == 0 { "ARMTHENBODY" } else { "ARMELSEBODY" },
+                  _ => "ARMDEFBODY",
+              }
+              let opt: Option<str> = if k.is_empty() { .None } else { .Some(k.clone()) }
+              let miss = if opt is .None { "LICENSESECRETMISSING" } else { "PRESENT" }
+              std.sys.Stdio.eprintln("${m}:${ok}:${direct}:${branch}:${miss}")
+              0
+          }
+          EOF
+          cd /tmp/e2e
+          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key -- ADMINKEY
+          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key -- MAIN-ARM-SECRET-7777
+          "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm mix_key -o e2e-obf
+          "$GITHUB_WORKSPACE/curdle" inspect e2e-obf --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING

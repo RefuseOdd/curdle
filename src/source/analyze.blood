@@ -1,0 +1,381 @@
+namespace curdle
+
+priv fn next_code_tok(toks: Vec<Token>, start: u64) -> Option<u64> {
+    let i = start
+    while i < toks.len() {
+        let k = toks[i].kind
+        if k != .Whitespace && k != .Newline && k != .Comment {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn prev_code_tok(toks: Vec<Token>, before: u64) -> Option<u64> {
+    if before == 0 {
+        return .None
+    }
+    let i = before - 1
+    loop {
+        let k = toks[i].kind
+        if k != .Whitespace && k != .Newline && k != .Comment {
+            return .Some(i)
+        }
+        if i == 0 {
+            return .None
+        }
+        i -= 1
+    }
+}
+
+priv fn add_unique(mut xs: Vec<str>, s: str) {
+    if !xs.contains(s) {
+        xs.push(s.clone())
+    }
+}
+
+priv fn collect_unsafe_in_interpolations(lit: str, allow_pub: bool, mut blocked: Vec<str>) {
+    if !lit.contains("$${") {
+        return
+    }
+    let i: u64 = 0
+    let n = lit.len()
+    while i < n {
+        let b = lit.byte(i)
+        if b == '\\' && i + 1 < n {
+            i += 2
+            continue
+        }
+        if b == '$' && i + 1 < n && lit.byte(i + 1) == '$' {
+            i += 2
+            continue
+        }
+        if b == '$' && i + 1 < n && lit.byte(i + 1) == '{' {
+            i += 2
+            let start = i
+            let depth: u64 = 1
+            while i < n && depth > 0 {
+                let c = lit.byte(i)
+                if c == '"' {
+                    i += 1
+                    while i < n {
+                        let sc = lit.byte(i)
+                        if sc == '\\' && i + 1 < n {
+                            i += 2
+                            continue
+                        }
+                        i += 1
+                        if sc == '"' {
+                            break
+                        }
+                    }
+                    continue
+                }
+                if c == '{' {
+                    depth += 1
+                } else if c == '}' {
+                    depth -= 1
+                    if depth == 0 {
+                        break
+                    }
+                }
+                i += 1
+            }
+            let expr_src = lit[start..i].clone()
+            collect_unsafe_names(expr_src, allow_pub, mut blocked)
+            if i < n && lit.byte(i) == '}' {
+                i += 1
+            }
+            continue
+        }
+        i += 1
+    }
+}
+
+pub fn collect_unsafe_names(source: str, allow_pub: bool, mut blocked: Vec<str>) {
+    let toks = lex_blood(source)
+    let i: u64 = 0
+    while i < toks.len() {
+        let tok = toks[i]
+        if tok.kind == .StringLit || tok.kind == .BlockString {
+            collect_unsafe_in_interpolations(tok.text, allow_pub, mut blocked)
+            i += 1
+            continue
+        }
+        if tok.kind == .Punct && tok.text == "." {
+            if next_code_tok(toks, i + 1) is .Some(ni) {
+                if toks[ni].kind == .Ident {
+                    add_unique(mut blocked, toks[ni].text.clone())
+                    if next_code_tok(toks, ni + 1) is .Some(b_idx) {
+                        if toks[b_idx].kind == .Punct && toks[b_idx].text == "{" {
+                            let k = b_idx + 1
+                            while k < toks.len() {
+                                if toks[k].kind == .Punct && toks[k].text == "}" {
+                                    break
+                                }
+                                if toks[k].kind == .Ident {
+                                    add_unique(mut blocked, toks[k].text.clone())
+                                }
+                                k += 1
+                            }
+                        }
+                    }
+                }
+            }
+        } else if tok.kind == .Ident {
+            if tok.text == "struct"
+                || tok.text == "enum"
+                || tok.text == "trait"
+                || tok.text == "type"
+                || tok.text == "service"
+                || tok.text == "layer"
+                || tok.text == "namespace"
+            {
+                if next_code_tok(toks, i + 1) is .Some(ni) {
+                    if toks[ni].kind == .Ident {
+                        add_unique(mut blocked, toks[ni].text.clone())
+                    }
+                }
+            } else if tok.text == "pub" {
+                if next_code_tok(toks, i + 1) is .Some(kw) {
+                    let block_pub_kw = toks[kw].kind == .Ident
+                        && (toks[kw].text == "struct"
+                            || toks[kw].text == "enum"
+                            || (!allow_pub && (toks[kw].text == "fn" || toks[kw].text == "const")))
+                    if block_pub_kw {
+                        if next_code_tok(toks, kw + 1) is .Some(ni) {
+                            if toks[ni].kind == .Ident {
+                                add_unique(mut blocked, toks[ni].text.clone())
+                            }
+                        }
+                    }
+                }
+            } else if tok.text == "priv" {
+                if next_code_tok(toks, i + 1) is .Some(kw) {
+                    if toks[kw].kind == .Ident && toks[kw].text == "fn" {
+                        if next_code_tok(toks, kw + 1) is .Some(ni) {
+                            if toks[ni].kind == .Ident {
+                                if next_code_tok(toks, ni + 1) is .Some(after) {
+                                    if toks[after].kind == .Punct && toks[after].text == "." {
+                                        add_unique(mut blocked, toks[ni].text.clone())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                if next_code_tok(toks, i + 1) is .Some(after) {
+                    if toks[after].kind == .Punct && toks[after].text == ":" {
+                        let is_const_or_let = if prev_code_tok(toks, i) is .Some(pi) {
+                            toks[pi].kind == .Ident && (toks[pi].text == "const" || toks[pi].text == "let" || toks[pi].text == "mut" || toks[pi].text == "move")
+                        } else {
+                            false
+                        }
+                        if !is_const_or_let {
+                            add_unique(mut blocked, tok.text.clone())
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+pub fn collect_local_bindings(source: str, mut bound: Vec<str>) {
+    let toks = lex_blood(source)
+    let i: u64 = 0
+    while i < toks.len() {
+        let tok = toks[i]
+        if tok.kind == .Ident && (tok.text == "let" || tok.text == "for") {
+            if next_code_tok(toks, i + 1) is .Some(ni) {
+                if toks[ni].kind == .Punct && toks[ni].text == "(" {
+                    let k = ni + 1
+                    let depth: u64 = 1
+                    while k < toks.len() && depth > 0 {
+                        if toks[k].kind == .Punct && toks[k].text == "(" {
+                            depth += 1
+                        } else if toks[k].kind == .Punct && toks[k].text == ")" {
+                            depth -= 1
+                        } else if toks[k].kind == .Ident && toks[k].text != "mut" && toks[k].text != "move" {
+                            add_unique(mut bound, toks[k].text.clone())
+                        }
+                        k += 1
+                    }
+                } else if toks[ni].kind == .Ident {
+                    if toks[ni].text == "mut" || toks[ni].text == "move" {
+                        if next_code_tok(toks, ni + 1) is .Some(ni2) {
+                            if toks[ni2].kind == .Ident {
+                                add_unique(mut bound, toks[ni2].text.clone())
+                            }
+                        }
+                    } else {
+                        add_unique(mut bound, toks[ni].text.clone())
+                    }
+                }
+            }
+        } else if tok.kind == .Ident && (tok.text == "mut" || tok.text == "move" || tok.text == "fn") {
+            if next_code_tok(toks, i + 1) is .Some(ni) {
+                if toks[ni].kind == .Ident {
+                    add_unique(mut bound, toks[ni].text.clone())
+                }
+            }
+        } else if tok.kind == .Punct && tok.text == "." {
+            if next_code_tok(toks, i + 1) is .Some(ni) {
+                if toks[ni].kind == .Ident {
+                    add_unique(mut bound, toks[ni].text.clone())
+                    if next_code_tok(toks, ni + 1) is .Some(p_idx) {
+                        if toks[p_idx].kind == .Punct && toks[p_idx].text == "(" {
+                            let k = p_idx + 1
+                            let depth: u64 = 1
+                            while k < toks.len() && depth > 0 {
+                                if toks[k].kind == .Punct && toks[k].text == "(" {
+                                    depth += 1
+                                } else if toks[k].kind == .Punct && toks[k].text == ")" {
+                                    depth -= 1
+                                } else if toks[k].kind == .Ident && toks[k].text != "mut" && toks[k].text != "move" {
+                                    add_unique(mut bound, toks[k].text.clone())
+                                }
+                                k += 1
+                            }
+                        }
+                    }
+                }
+            }
+        } else if tok.kind == .Ident && tok.text == "const" {
+            if next_code_tok(toks, i + 1) is .Some(n_idx) {
+                if toks[n_idx].kind == .Ident {
+                    let is_promotable_str = if prev_code_tok(toks, i) is .Some(p_idx) {
+                        if toks[p_idx].kind == .Ident && (toks[p_idx].text == "priv" || toks[p_idx].text == "pub") {
+                            if next_code_tok(toks, n_idx + 1) is .Some(c1) {
+                                if toks[c1].kind == .Punct && toks[c1].text == ":" {
+                                    if next_code_tok(toks, c1 + 1) is .Some(t1) {
+                                        if toks[t1].kind == .Ident && toks[t1].text == "str" {
+                                            if next_code_tok(toks, t1 + 1) is .Some(e1) {
+                                                if toks[e1].kind == .Punct && toks[e1].text == "=" {
+                                                    if next_code_tok(toks, e1 + 1) is .Some(l1) {
+                                                        toks[l1].kind == .StringLit && (decode_simple_string_lit(toks[l1].text) is .Some(_))
+                                                    } else { false }
+                                                } else { false }
+                                            } else { false }
+                                        } else { false }
+                                    } else { false }
+                                } else { false }
+                            } else { false }
+                        } else { false }
+                    } else { false }
+                    if !is_promotable_str {
+                        add_unique(mut bound, toks[n_idx].text.clone())
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+pub fn collect_priv_const_strs(
+    cfg: CurdleConfig,
+    source: str,
+    blocked: Vec<str>,
+    mut out_names: Vec<str>,
+) {
+    if !cfg.encrypt_strings || cfg.preset != .Hardened {
+        return
+    }
+    let toks = lex_blood(source)
+    let i: u64 = 0
+    while i < toks.len() {
+        if toks[i].kind == .Ident && (toks[i].text == "priv" || (cfg.rename_pub && toks[i].text == "pub")) {
+            if next_code_tok(toks, i + 1) is .Some(c_idx) {
+                if toks[c_idx].kind == .Ident && toks[c_idx].text == "const" {
+                    if next_code_tok(toks, c_idx + 1) is .Some(n_idx) {
+                        if toks[n_idx].kind == .Ident {
+                            let name = toks[n_idx].text
+                            if next_code_tok(toks, n_idx + 1) is .Some(col_idx) {
+                                if toks[col_idx].kind == .Punct && toks[col_idx].text == ":" {
+                                    if next_code_tok(toks, col_idx + 1) is .Some(ty_idx) {
+                                        if toks[ty_idx].kind == .Ident && toks[ty_idx].text == "str" {
+                                            if next_code_tok(toks, ty_idx + 1) is .Some(eq_idx) {
+                                                if toks[eq_idx].kind == .Punct && toks[eq_idx].text == "=" {
+                                                    if next_code_tok(toks, eq_idx + 1) is .Some(lit_idx) {
+                                                        if toks[lit_idx].kind == .StringLit {
+                                                            if decode_simple_string_lit(toks[lit_idx].text) is .Some(bs) {
+                                                                if !bs.is_empty() && !blocked.contains(name) && !is_excluded(cfg, name) {
+                                                                    add_unique(mut out_names, name.clone())
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+pub fn collect_priv_fns(
+    cfg: CurdleConfig,
+    seed: str,
+    source: str,
+    blocked: Vec<str>,
+    mut seen: Vec<str>,
+    mut out: Vec<SymbolEntry>,
+) {
+    if !cfg.rename_symbols {
+        return
+    }
+    let toks = lex_blood(source)
+    let brace_depth: u64 = 0
+    let i: u64 = 0
+    while i < toks.len() {
+        if toks[i].kind == .Punct && toks[i].text == "{" {
+            brace_depth += 1
+        } else if toks[i].kind == .Punct && toks[i].text == "}" && brace_depth > 0 {
+            brace_depth -= 1
+        }
+        let is_vis_match = toks[i].kind == .Ident
+            && (toks[i].text == "priv" || (cfg.rename_pub && brace_depth == 0 && toks[i].text == "pub"))
+        if is_vis_match {
+            let is_pub = toks[i].text == "pub"
+            if next_code_tok(toks, i + 1) is .Some(kw_idx) {
+                let is_decl = toks[kw_idx].kind == .Ident
+                    && (toks[kw_idx].text == "fn" || toks[kw_idx].text == "const")
+                if is_decl {
+                    if next_code_tok(toks, kw_idx + 1) is .Some(name_idx) {
+                        if toks[name_idx].kind == .Ident {
+                            let is_method_on_type = if next_code_tok(toks, name_idx + 1) is .Some(after) {
+                                toks[after].kind == .Punct && toks[after].text == "."
+                            } else {
+                                false
+                            }
+                            let name = toks[name_idx].text
+                            let allow_name = !blocked.contains(name)
+                                && !is_excluded(cfg, name)
+                                && (!is_pub || name != "main")
+                            if !is_method_on_type && allow_name && !seen.contains(name) {
+                                seen.push(name.clone())
+                                out.push(SymbolEntry {
+                                    obfuscated: mangle_symbol(seed, name),
+                                    original: name.clone(),
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+}
+

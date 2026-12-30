@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang and LLD
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Test and build Linux binary
+        run: |
+          blood check
+          blood test
+          blood build --release -o curdle-linux-x86_64
+          sha256sum curdle-linux-x86_64 > curdle-linux-x86_64.sha256
+
+      - name: Upload Linux release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            curdle-linux-x86_64
+            curdle-linux-x86_64.sha256
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod "https://api.github.com/repos/anomalyco/blood/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -like "*windows-x86_64.zip" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "blood-win.zip"
+          Expand-Archive -Path "blood-win.zip" -DestinationPath "C:\blood" -Force
+          $exe = Get-ChildItem -Path "C:\blood" -Filter "blood.exe" -Recurse | Select-Object -First 1
+          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Test and build Windows binary
+        shell: pwsh
+        run: |
+          blood check
+          blood test
+          blood build --release -o curdle-windows-x86_64.exe
+          $h = (Get-FileHash curdle-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  curdle-windows-x86_64.exe" | Set-Content curdle-windows-x86_64.exe.sha256
+
+      - name: Upload Windows release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            curdle-windows-x86_64.exe
+            curdle-windows-x86_64.exe.sha256

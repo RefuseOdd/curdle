@@ -1,0 +1,547 @@
+namespace curdle
+
+priv fn lookup_rename(rename_list: Vec<SymbolEntry>, name: str) -> str {
+    for entry in rename_list {
+        if entry.original == name {
+            return entry.obfuscated.clone()
+        }
+    }
+    name.clone()
+}
+
+priv fn lookup_rename_or_call(rename_list: Vec<SymbolEntry>, const_str_fns: Vec<str>, name: str) -> str {
+    let renamed = lookup_rename(rename_list, name)
+    if const_str_fns.contains(name) {
+        return "${renamed}()"
+    }
+    renamed
+}
+
+priv fn pick_variant(multi_decoder: bool, idx: u64) -> u64 {
+    if multi_decoder { idx % 3 } else { 0 }
+}
+
+priv fn is_struct_pat_brace(toks: Vec<Token>, open_idx: u64) -> bool {
+    let .Some(i1) = next_code_tok(toks, open_idx + 1) else { return false }
+    let t1 = toks[i1]
+    if t1.kind == .Punct && t1.text == "." {
+        if i1 + 1 < toks.len() && toks[i1 + 1].kind == .Punct && toks[i1 + 1].text == "." {
+            return true
+        }
+        return false
+    }
+    if t1.kind == .Ident {
+        let .Some(i2) = next_code_tok(toks, i1 + 1) else { return false }
+        let t2 = toks[i2]
+        if t2.kind == .Punct && (t2.text == ":" || t2.text == "," || t2.text == "}") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_expr_continuation_after_brace(toks: Vec<Token>, close_idx: u64) -> bool {
+    let .Some(ni) = next_code_tok(toks, close_idx + 1) else { return false }
+    let tok = toks[ni]
+    if tok.kind == .Ident {
+        return tok.text == "else" || tok.text == "catch" || tok.text == "is" || tok.text == "as"
+    }
+    if tok.kind == .Punct {
+        let t = tok.text
+        if t == "." {
+            let .Some(n2) = next_code_tok(toks, ni + 1) else { return false }
+            let t2 = toks[n2]
+            if t2.kind == .Ident && !t2.text.is_empty() && t2.text.byte(0) >= 'A' && t2.text.byte(0) <= 'Z' {
+                return false
+            }
+            return true
+        }
+        return t == "," || t == "?" || t == "+" || t == "-" || t == "*" || t == "/"
+            || t == "%" || t == "=" || t == "!" || t == "<" || t == ">" || t == "&" || t == "|"
+            || t == "^" || t == ")" || t == "]" || t == ";"
+    }
+    false
+}
+
+priv fn rewrite_interpolated_expr(
+    expr_src: str,
+    rename_list: Vec<SymbolEntry>,
+    const_str_fns: Vec<str>,
+    encrypt_inner: bool,
+    multi_decoder: bool,
+    seed: str,
+    mut str_idx: u64,
+    mut encrypted_count: u64,
+) -> str {
+    let expr_toks = lex_blood(expr_src)
+    let out = std.bytes.Bytes.new()
+    let pending_match = false
+    let match_depths: Vec<u64> = []
+    let match_paren_depths: Vec<u64> = []
+    let match_bracket_depths: Vec<u64> = []
+    let match_in_pattern: Vec<bool> = []
+    let in_is_pat = false
+    let brace_depth: u64 = 0
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    let is_pat_paren_depth: u64 = 0
+    let is_pat_brace_depth: u64 = 0
+    let i: u64 = 0
+    while i < expr_toks.len() {
+        let et = expr_toks[i]
+        if et.kind == .Ident {
+            if et.text == "match" {
+                pending_match = true
+            } else if et.text == "is" {
+                in_is_pat = true
+                is_pat_paren_depth = paren_depth
+                is_pat_brace_depth = brace_depth
+            } else if in_is_pat && paren_depth <= is_pat_paren_depth && brace_depth <= is_pat_brace_depth && (et.text == "if" || et.text == "else") {
+                in_is_pat = false
+            }
+            let prev_is_dot = if prev_code_tok(expr_toks, i) is .Some(pi) {
+                expr_toks[pi].kind == .Punct && expr_toks[pi].text == "."
+            } else {
+                false
+            }
+            if prev_is_dot {
+                out.push_str(et.text)
+            } else {
+                out.push_str(lookup_rename_or_call(rename_list, const_str_fns, et.text))
+            }
+        } else if et.kind == .Punct {
+            if et.text == "(" {
+                paren_depth += 1
+            } else if et.text == ")" {
+                if paren_depth > 0 {
+                    paren_depth -= 1
+                }
+                if in_is_pat && paren_depth < is_pat_paren_depth {
+                    in_is_pat = false
+                }
+            } else if et.text == "[" {
+                bracket_depth += 1
+            } else if et.text == "]" {
+                if bracket_depth > 0 {
+                    bracket_depth -= 1
+                }
+            } else if et.text == "{" {
+                let is_struct_pat_open = if in_is_pat && paren_depth <= is_pat_paren_depth && brace_depth <= is_pat_brace_depth {
+                    if prev_code_tok(expr_toks, i) is .Some(pi) {
+                        let pt = expr_toks[pi]
+                        pt.kind == .Ident
+                            && !pt.text.is_empty()
+                            && pt.text.byte(0) >= 'A'
+                            && pt.text.byte(0) <= 'Z'
+                            && is_struct_pat_brace(expr_toks, i)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+                brace_depth += 1
+                if in_is_pat && paren_depth <= is_pat_paren_depth && brace_depth - 1 <= is_pat_brace_depth && !is_struct_pat_open {
+                    in_is_pat = false
+                }
+                if pending_match {
+                    pending_match = false
+                    match_depths.push(brace_depth)
+                    match_paren_depths.push(paren_depth)
+                    match_bracket_depths.push(bracket_depth)
+                    match_in_pattern.push(true)
+                }
+            } else if et.text == "}" {
+                if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
+                    let _ = match_depths.pop() catch { NotFound => 0 }
+                    let _ = match_paren_depths.pop() catch { NotFound => 0 }
+                    let _ = match_bracket_depths.pop() catch { NotFound => 0 }
+                    let _ = match_in_pattern.pop() catch { NotFound => false }
+                }
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+                if in_is_pat && brace_depth < is_pat_brace_depth {
+                    in_is_pat = false
+                }
+                if !in_is_pat && match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth && !match_in_pattern[match_in_pattern.len() - 1] {
+                    if !is_expr_continuation_after_brace(expr_toks, i) {
+                        match_in_pattern[match_in_pattern.len() - 1] = true
+                    }
+                }
+            } else if et.text == "=>" {
+                in_is_pat = false
+                if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
+                    match_in_pattern[match_in_pattern.len() - 1] = false
+                }
+            } else if et.text == "," {
+                if in_is_pat && paren_depth <= is_pat_paren_depth && brace_depth <= is_pat_brace_depth {
+                    in_is_pat = false
+                }
+                if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
+                    let top = match_depths.len() - 1
+                    if paren_depth == match_paren_depths[top]
+                        && bracket_depth == match_bracket_depths[top]
+                    {
+                        match_in_pattern[top] = true
+                    }
+                }
+            } else if in_is_pat && paren_depth <= is_pat_paren_depth && brace_depth <= is_pat_brace_depth && et.text == ";" {
+                in_is_pat = false
+            } else if in_is_pat && paren_depth <= is_pat_paren_depth && brace_depth <= is_pat_brace_depth && (et.text == "&" || et.text == "|") {
+                let is_double = i + 1 < expr_toks.len() && expr_toks[i + 1].kind == .Punct && expr_toks[i + 1].text == et.text
+                if is_double {
+                    in_is_pat = false
+                }
+            }
+            out.push_str(et.text)
+        } else if et.kind == .StringLit && et.text.len() > 2 {
+            let in_match_pat = match_depths.len() > 0
+                && match_in_pattern[match_in_pattern.len() - 1]
+            let in_pat = in_is_pat || in_match_pat
+            if encrypt_inner && !in_pat {
+                if decode_simple_string_lit(et.text) is .Some(bytes) {
+                    if !bytes.is_empty() {
+                        let nonce = derive_string_nonce(seed, str_idx)
+                        let variant = pick_variant(multi_decoder, str_idx)
+                        str_idx += 1
+                        out.push_str(encode_bytes_expr(seed, variant, bytes, nonce))
+                        encrypted_count += 1
+                        i += 1
+                        continue
+                    }
+                }
+            }
+            out.push_str(rewrite_string_interpolations(
+                et.text,
+                rename_list,
+                const_str_fns,
+                encrypt_inner && !in_pat,
+                multi_decoder,
+                seed,
+                mut str_idx,
+                mut encrypted_count,
+            ))
+        } else if encrypt_inner && et.kind == .RawString {
+            let in_match_pat = match_depths.len() > 0
+                && match_in_pattern[match_in_pattern.len() - 1]
+            if !in_is_pat && !in_match_pat {
+                if decode_raw_string_lit(et.text) is .Some(bytes) {
+                    if !bytes.is_empty() {
+                        let nonce = derive_string_nonce(seed, str_idx)
+                        let variant = pick_variant(multi_decoder, str_idx)
+                        str_idx += 1
+                        out.push_str(encode_bytes_expr(seed, variant, bytes, nonce))
+                        encrypted_count += 1
+                        i += 1
+                        continue
+                    }
+                }
+            }
+            out.push_str(et.text)
+        } else {
+            out.push_str(et.text)
+        }
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => expr_src.clone() }
+}
+
+priv fn rewrite_string_interpolations(
+    lit: str,
+    rename_list: Vec<SymbolEntry>,
+    const_str_fns: Vec<str>,
+    encrypt_chunks: bool,
+    multi_decoder: bool,
+    seed: str,
+    mut str_idx: u64,
+    mut encrypted_count: u64,
+) -> str {
+    if lit.len() < 2 || lit.byte(0) != '"' || lit.byte(lit.len() - 1) != '"' {
+        return lit.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+
+    let chunk = std.bytes.Bytes.new()
+    let i: u64 = 1
+    let end = lit.len() - 1
+
+    while i < end {
+        let b = lit.byte(i)
+        if b == '\\' && i + 1 < end {
+            let esc = lit.byte(i + 1)
+            if encrypt_chunks {
+                if esc == 'n' {
+                    chunk.push_byte('\n')
+                    i += 2
+                    continue
+                } else if esc == 'r' {
+                    chunk.push_byte('\r')
+                    i += 2
+                    continue
+                } else if esc == 't' {
+                    chunk.push_byte('\t')
+                    i += 2
+                    continue
+                } else if esc == '\\' {
+                    chunk.push_byte('\\')
+                    i += 2
+                    continue
+                } else if esc == '"' {
+                    chunk.push_byte('"')
+                    i += 2
+                    continue
+                } else if esc == '0' {
+                    chunk.push_byte(0)
+                    i += 2
+                    continue
+                }
+            }
+            if chunk.len() > 0 {
+                if encrypt_chunks {
+                    let nonce = derive_string_nonce(seed, str_idx)
+                    let variant = pick_variant(multi_decoder, str_idx)
+                    str_idx += 1
+                    let expr = encode_bytes_expr(seed, variant, chunk.view_of().to_vec(), nonce)
+                    out.push_str("$${")
+                    out.push_str(expr)
+                    out.push_byte('}')
+                    encrypted_count += 1
+                } else {
+                    out.push_bytes(chunk.view_of())
+                }
+                chunk.clear()
+            }
+            if esc == 'u' && i + 2 < end && lit.byte(i + 2) == '{' {
+                let u_end = i + 3
+                while u_end < end && lit.byte(u_end) != '}' {
+                    u_end += 1
+                }
+                if u_end < end {
+                    u_end += 1
+                }
+                out.push_str(lit[i..u_end])
+                i = u_end
+                continue
+            }
+            if esc == 'x' && i + 3 < end {
+                out.push_str(lit[i..(i + 4)])
+                i += 4
+                continue
+            }
+            out.push_byte(b)
+            out.push_byte(esc)
+            i += 2
+            continue
+        }
+
+        if b == '$' && i + 1 < end && lit.byte(i + 1) == '$' {
+            if encrypt_chunks {
+                chunk.push_byte('$')
+            } else {
+                out.push_str("$$$$")
+            }
+            i += 2
+            continue
+        }
+
+        if b == '$' && i + 1 < end && lit.byte(i + 1) == '{' {
+            if chunk.len() > 0 {
+                if encrypt_chunks {
+                    let nonce = derive_string_nonce(seed, str_idx)
+                    let variant = pick_variant(multi_decoder, str_idx)
+                    str_idx += 1
+                    let expr = encode_bytes_expr(seed, variant, chunk.view_of().to_vec(), nonce)
+                    out.push_str("$${")
+                    out.push_str(expr)
+                    out.push_byte('}')
+                    encrypted_count += 1
+                } else {
+                    out.push_bytes(chunk.view_of())
+                }
+                chunk.clear()
+            }
+            out.push_str("$${")
+            i += 2
+            let expr_start = i
+            let depth: u64 = 1
+            while i < end && depth > 0 {
+                let c = lit.byte(i)
+                if c == '"' {
+                    i += 1
+                    while i < end {
+                        let sc = lit.byte(i)
+                        if sc == '\\' && i + 1 < end {
+                            i += 2
+                            continue
+                        }
+                        i += 1
+                        if sc == '"' {
+                            break
+                        }
+                    }
+                    continue
+                }
+                if c == '{' {
+                    depth += 1
+                } else if c == '}' {
+                    depth -= 1
+                    if depth == 0 {
+                        break
+                    }
+                }
+                i += 1
+            }
+            let expr_src = lit[expr_start..i].clone()
+            out.push_str(rewrite_interpolated_expr(
+                expr_src,
+                rename_list,
+                const_str_fns,
+                encrypt_chunks,
+                multi_decoder,
+                seed,
+                mut str_idx,
+                mut encrypted_count,
+            ))
+            if i < end && lit.byte(i) == '}' {
+                out.push_byte('}')
+                i += 1
+            }
+            continue
+        }
+
+        if b == '$' && i + 1 < end && is_ident_start(lit.byte(i + 1)) {
+            if chunk.len() > 0 {
+                if encrypt_chunks {
+                    let nonce = derive_string_nonce(seed, str_idx)
+                    let variant = pick_variant(multi_decoder, str_idx)
+                    str_idx += 1
+                    let expr = encode_bytes_expr(seed, variant, chunk.view_of().to_vec(), nonce)
+                    out.push_str("$${")
+                    out.push_str(expr)
+                    out.push_byte('}')
+                    encrypted_count += 1
+                } else {
+                    out.push_bytes(chunk.view_of())
+                }
+                chunk.clear()
+            }
+            let id_start = i + 1
+            let id_end = id_start
+            while id_end < end && is_ident_cont(lit.byte(id_end)) {
+                id_end += 1
+            }
+            let ident = lit[id_start..id_end].clone()
+            if const_str_fns.contains(ident) {
+                out.push_str("$${")
+                out.push_str(lookup_rename(rename_list, ident))
+                out.push_str("()}")
+            } else {
+                out.push_byte('$')
+                out.push_str(lookup_rename(rename_list, ident))
+            }
+            i = id_end
+            continue
+        }
+
+        if encrypt_chunks {
+            chunk.push_byte(b)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+
+    if chunk.len() > 0 {
+        if encrypt_chunks {
+            let nonce = derive_string_nonce(seed, str_idx)
+            let variant = pick_variant(multi_decoder, str_idx)
+            str_idx += 1
+            let expr = encode_bytes_expr(seed, variant, chunk.view_of().to_vec(), nonce)
+            out.push_str("$${")
+            out.push_str(expr)
+            out.push_byte('}')
+            encrypted_count += 1
+        } else {
+            out.push_bytes(chunk.view_of())
+        }
+    }
+
+    out.push_byte('"')
+    out.to_str() catch { std.Malformed { .. } => lit.clone() }
+}
+
+priv fn rewrite_block_interpolations(lit: str, rename_list: Vec<SymbolEntry>, const_str_fns: Vec<str>) -> str {
+    if (rename_list.is_empty() && const_str_fns.is_empty()) || !lit.contains("$") {
+        return lit.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = lit.len()
+
+    while i < n {
+        let b = lit.byte(i)
+        if b == '\\' && i + 1 < n {
+            out.push_byte(b)
+            out.push_byte(lit.byte(i + 1))
+            i += 2
+            continue
+        }
+        if b == '$' && i + 1 < n && lit.byte(i + 1) == '$' {
+            out.push_str("$$$$")
+            i += 2
+            continue
+        }
+        if b == '$' && i + 1 < n && lit.byte(i + 1) == '{' {
+            out.push_str("$${")
+            i += 2
+            let expr_start = i
+            let depth: u64 = 1
+            while i < n && depth > 0 {
+                let c = lit.byte(i)
+                if c == '{' {
+                    depth += 1
+                } else if c == '}' {
+                    depth -= 1
+                    if depth == 0 {
+                        break
+                    }
+                }
+                i += 1
+            }
+            let block_expr = lit[expr_start..i].clone()
+            let dummy_idx: u64 = 0
+            let dummy_enc: u64 = 0
+            out.push_str(rewrite_interpolated_expr(block_expr, rename_list, const_str_fns, false, false, "", mut dummy_idx, mut dummy_enc))
+            if i < n && lit.byte(i) == '}' {
+                out.push_byte('}')
+                i += 1
+            }
+            continue
+        }
+        if b == '$' && i + 1 < n && is_ident_start(lit.byte(i + 1)) {
+            let id_start = i + 1
+            let id_end = id_start
+            while id_end < n && is_ident_cont(lit.byte(id_end)) {
+                id_end += 1
+            }
+            let block_id = lit[id_start..id_end].clone()
+            if const_str_fns.contains(block_id) {
+                out.push_str("$${")
+                out.push_str(lookup_rename(rename_list, block_id))
+                out.push_str("()}")
+            } else {
+                out.push_byte('$')
+                out.push_str(lookup_rename(rename_list, block_id))
+            }
+            i = id_end
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+
+    out.to_str() catch { std.Malformed { .. } => lit.clone() }
+}
+

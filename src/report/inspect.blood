@@ -1,0 +1,224 @@
+namespace curdle
+
+@derive(std.Json)
+pub struct DenyHit {
+    pub pattern: str,
+    pub matched: str,
+    pub split_chunk: bool,
+}
+
+@derive(std.Json)
+pub struct InspectReport {
+    pub file_size: u64,
+    pub ascii_strings_count: u64,
+    pub blood_source_paths_total: u64,
+    pub blood_runtime_markers_total: u64,
+    pub panic_or_blame_hints_total: u64,
+    pub blood_source_paths: Vec<str>,
+    pub blood_runtime_markers: Vec<str>,
+    pub panic_or_blame_hints: Vec<str>,
+    pub deny_hits: Vec<DenyHit>,
+    pub passed: bool,
+}
+
+priv fn push_unique(mut list: Vec<str>, item: str, limit: u64) {
+    if list.len() < limit && !list.contains(item) {
+        list.push(item.clone())
+    }
+}
+
+priv fn bytes_contains_slice(haystack: [u8], needle: [u8], n_off: u64, n_len: u64) -> bool {
+    if n_len == 0 || n_off + n_len > needle.len() || haystack.len() < n_len {
+        return false
+    }
+    let first = needle[n_off]
+    let limit = haystack.len() - n_len
+    let i: u64 = 0
+    while i <= limit {
+        if haystack[i] == first {
+            let ok = true
+            let j: u64 = 1
+            while j < n_len {
+                if haystack[i + j] != needle[n_off + j] {
+                    ok = false
+                    break
+                }
+                j += 1
+            }
+            if ok {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn format_chunk_display(needle: [u8], off: u64, len: u64) -> str {
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < len {
+        let b = needle[off + i]
+        if b >= 0x20 && b <= 0x7e {
+            out.push_byte(b)
+        } else {
+            out.push_str("\\x")
+            out.push_byte(hex.byte(((b >> 4) & 15).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn check_deny_patterns(bytes: [u8], patterns: Vec<str>) -> Vec<DenyHit> {
+    let hits: Vec<DenyHit> = []
+    for pat in patterns {
+        if pat.is_empty() {
+            continue
+        }
+        let pat_bytes = std.bytes.of_str(pat)
+        let plen = pat_bytes.len()
+        if bytes_contains_slice(bytes, pat_bytes, 0, plen) {
+            hits.push(DenyHit {
+                pattern: pat.clone(),
+                matched: pat.clone(),
+                split_chunk: false,
+            })
+            continue
+        }
+        if plen >= 9 {
+            let off: u64 = 0
+            while off + 8 <= plen {
+                if bytes_contains_slice(bytes, pat_bytes, off, 8) {
+                    hits.push(DenyHit {
+                        pattern: pat.clone(),
+                        matched: format_chunk_display(pat_bytes, off, 8),
+                        split_chunk: true,
+                    })
+                    break
+                }
+                off += 1
+            }
+        }
+    }
+    hits
+}
+
+pub fn extract_ascii_strings(bytes: [u8], min_len: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+
+    for b in bytes {
+        if b >= 0x20 && b <= 0x7e {
+            cur.push_byte(b)
+        } else {
+            if cur.len() >= min_len {
+                let s = cur.to_str() catch { std.Malformed { .. } => "" }
+                if !s.is_empty() {
+                    out.push(s)
+                }
+            }
+            cur.clear()
+        }
+    }
+
+    if cur.len() >= min_len {
+        let s = cur.to_str() catch { std.Malformed { .. } => "" }
+        if !s.is_empty() {
+            out.push(s)
+        }
+    }
+
+    out
+}
+
+pub fn inspect_binary_with_denies(
+    path: str,
+    min_len: u64,
+    deny_patterns: Vec<str>,
+) -> InspectReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let strings = extract_ascii_strings(bytes, min_len)
+    let scan_min = if min_len < 5 { min_len } else { 5 }
+    let scan_strings = if scan_min == min_len { strings.clone() } else { extract_ascii_strings(bytes, scan_min) }
+
+    let paths: Vec<str> = []
+    let markers: Vec<str> = []
+    let hints: Vec<str> = []
+    let paths_total: u64 = 0
+    let markers_total: u64 = 0
+    let hints_total: u64 = 0
+
+    for s in scan_strings {
+        if s.contains(".blood") {
+            paths_total += 1
+            push_unique(mut paths, s.clone(), 25)
+        }
+        if s.contains("__blood_") || s.contains("blood.") {
+            markers_total += 1
+            push_unique(mut markers, s.clone(), 25)
+        }
+        if s.contains("panic") || s.contains("trap") || s.contains("overflow") {
+            hints_total += 1
+            push_unique(mut hints, s.clone(), 25)
+        }
+    }
+
+    let deny_hits = check_deny_patterns(bytes, deny_patterns)
+
+    InspectReport {
+        file_size: bytes.len(),
+        ascii_strings_count: strings.len(),
+        blood_source_paths_total: paths_total,
+        blood_runtime_markers_total: markers_total,
+        panic_or_blame_hints_total: hints_total,
+        blood_source_paths: paths,
+        blood_runtime_markers: markers,
+        panic_or_blame_hints: hints,
+        deny_hits: deny_hits,
+        passed: true,
+    }
+}
+
+pub fn inspect_binary(path: str, min_len: u64) -> InspectReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    inspect_binary_with_denies(path, min_len, [])?
+}
+
+test "extracts leaked blood strings and detects full, split, and unicode deny patterns safely" {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    b.push_str("src/auth.blood")
+    b.push_byte(0)
+    b.push_str("__blood_trap")
+    b.push_byte(0)
+    b.push_str("integer overflow")
+    b.push_byte(0)
+    b.push_str("ok")
+    b.push_byte(0)
+    b.push_byte(0x48)
+    b.push_byte(0xb8)
+    b.push_str("efghijkl")
+    b.push_byte(0x00)
+    b.push_str("abcdefgh")
+    b.push_byte(0x00)
+
+    let found = extract_ascii_strings(b, 4)
+    assert found.contains("src/auth.blood")
+    assert found.contains("__blood_trap")
+    assert found.contains("integer overflow")
+    assert !found.contains("ok")
+
+    let pats: Vec<str> = ["abcdefghij", "abcdefghijklmnop", "1234567éabcdefgh", "aключ-秘密-пароль"]
+    let hits = check_deny_patterns(b, pats)
+    assert hits.len() == 3
+    assert hits[0].pattern == "abcdefghij"
+    assert hits[0].matched == "abcdefgh"
+    assert hits[0].split_chunk
+    assert hits[1].pattern == "abcdefghijklmnop"
+    assert hits[1].matched == "abcdefgh"
+    assert hits[1].split_chunk
+    assert hits[2].pattern == "1234567éabcdefgh"
+    assert hits[2].split_chunk
+}

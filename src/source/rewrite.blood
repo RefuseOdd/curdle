@@ -1,0 +1,512 @@
+namespace curdle
+
+pub fn obfuscate_blood_file_with_map(
+    cfg: CurdleConfig,
+    seed: str,
+    source: str,
+    rename_list: Vec<SymbolEntry>,
+    const_str_fns: Vec<str>,
+    emit_decoder: bool,
+    mut str_idx: u64,
+) -> SourceObfResult {
+    let toks = lex_blood(source)
+    let multi_decoder = cfg.preset == .Hardened
+    let encrypt_interp_chunks = cfg.encrypt_strings && cfg.preset == .Hardened
+    let out = std.bytes.Bytes.new()
+
+    let total_encrypted: u64 = 0
+    let total_skipped: u64 = 0
+
+    let in_const_stmt = false
+    let in_test_header = false
+    let in_attr = false
+    let attr_paren_depth: u64 = 0
+
+    let pending_match = false
+    let match_depths: Vec<u64> = []
+    let match_paren_depths: Vec<u64> = []
+    let match_bracket_depths: Vec<u64> = []
+    let match_in_pattern: Vec<bool> = []
+    let in_is_pattern = false
+    let is_pattern_paren_depth: u64 = 0
+    let is_pattern_brace_depth: u64 = 0
+    let brace_depth: u64 = 0
+    let paren_depth: u64 = 0
+    let bracket_depth: u64 = 0
+    let prev_code_text = ""
+
+    let i: u64 = 0
+    while i < toks.len() {
+        let tok = toks[i]
+
+        if tok.kind == .Comment {
+            i += 1
+            continue
+        }
+
+        if tok.kind == .Newline {
+            in_const_stmt = false
+            in_test_header = false
+            if in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth <= is_pattern_brace_depth {
+                let continues_or = prev_code_text == "|"
+                let next_is_single_pipe = if next_code_tok(toks, i + 1) is .Some(ni) {
+                    toks[ni].kind == .Punct
+                        && toks[ni].text == "|"
+                        && !(ni + 1 < toks.len() && toks[ni + 1].kind == .Punct && toks[ni + 1].text == "|")
+                } else {
+                    false
+                }
+                if !continues_or && !next_is_single_pipe {
+                    in_is_pattern = false
+                }
+            }
+            if attr_paren_depth == 0 {
+                in_attr = false
+            }
+            out.push_str(tok.text)
+            i += 1
+            continue
+        }
+
+        if tok.kind == .Whitespace {
+            out.push_str(tok.text)
+            i += 1
+            continue
+        }
+
+        if tok.kind == .Ident {
+            if (tok.text == "priv" || (cfg.rename_pub && tok.text == "pub")) && !const_str_fns.is_empty() {
+                if next_code_tok(toks, i + 1) is .Some(c_idx) {
+                    if toks[c_idx].kind == .Ident && toks[c_idx].text == "const" {
+                        if next_code_tok(toks, c_idx + 1) is .Some(n_idx) {
+                            if toks[n_idx].kind == .Ident && const_str_fns.contains(toks[n_idx].text) {
+                                if next_code_tok(toks, n_idx + 1) is .Some(col_idx) {
+                                    if next_code_tok(toks, col_idx + 1) is .Some(ty_idx) {
+                                        if next_code_tok(toks, ty_idx + 1) is .Some(eq_idx) {
+                                            if next_code_tok(toks, eq_idx + 1) is .Some(lit_idx) {
+                                                if toks[lit_idx].kind == .StringLit {
+                                                    if decode_simple_string_lit(toks[lit_idx].text) is .Some(bytes) {
+                                                        let fn_name = lookup_rename(rename_list, toks[n_idx].text)
+                                                        let nonce = derive_string_nonce(seed, str_idx)
+                                                        let variant = pick_variant(multi_decoder, str_idx)
+                                                        str_idx += 1
+                                                        let body_expr = encode_bytes_expr(seed, variant, bytes, nonce)
+                                                        out.push_str("${tok.text} fn ${fn_name}() -> str { ${body_expr} }")
+                                                        total_encrypted += 1
+                                                        prev_code_text = "}"
+                                                        i = lit_idx + 1
+                                                        continue
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if tok.text == "const" {
+                in_const_stmt = true
+            } else if tok.text == "test" {
+                in_test_header = true
+            } else if tok.text == "match" {
+                pending_match = true
+            } else if tok.text == "is" {
+                in_is_pattern = true
+                is_pattern_paren_depth = paren_depth
+                is_pattern_brace_depth = brace_depth
+            } else if in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth <= is_pattern_brace_depth && (tok.text == "else" || tok.text == "if") {
+                in_is_pattern = false
+            }
+
+            let prev_is_dot = prev_code_text == "."
+            if prev_is_dot {
+                out.push_str(tok.text)
+            } else {
+                out.push_str(lookup_rename_or_call(rename_list, const_str_fns, tok.text))
+            }
+            prev_code_text = tok.text.clone()
+            i += 1
+            continue
+        }
+
+        if tok.kind == .Punct {
+            if tok.text == "@" {
+                in_attr = true
+            } else if tok.text == "(" {
+                paren_depth += 1
+                if in_attr {
+                    attr_paren_depth += 1
+                }
+            } else if tok.text == ")" {
+                if paren_depth > 0 {
+                    paren_depth -= 1
+                }
+                if in_is_pattern && paren_depth < is_pattern_paren_depth {
+                    in_is_pattern = false
+                }
+                if in_attr && attr_paren_depth > 0 {
+                    attr_paren_depth -= 1
+                    if attr_paren_depth == 0 {
+                        in_attr = false
+                    }
+                }
+            } else if tok.text == "[" {
+                bracket_depth += 1
+            } else if tok.text == "]" {
+                if bracket_depth > 0 {
+                    bracket_depth -= 1
+                }
+            } else if tok.text == "{" {
+                let is_struct_pat_open = in_is_pattern
+                    && paren_depth <= is_pattern_paren_depth
+                    && brace_depth <= is_pattern_brace_depth
+                    && !prev_code_text.is_empty()
+                    && prev_code_text.byte(0) >= 'A'
+                    && prev_code_text.byte(0) <= 'Z'
+                    && is_struct_pat_brace(toks, i)
+                brace_depth += 1
+                in_test_header = false
+                if in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth - 1 <= is_pattern_brace_depth && !is_struct_pat_open {
+                    in_is_pattern = false
+                }
+                if pending_match {
+                    pending_match = false
+                    match_depths.push(brace_depth)
+                    match_paren_depths.push(paren_depth)
+                    match_bracket_depths.push(bracket_depth)
+                    match_in_pattern.push(true)
+                }
+            } else if tok.text == "}" {
+                if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
+                    let _ = match_depths.pop() catch { NotFound => 0 }
+                    let _ = match_paren_depths.pop() catch { NotFound => 0 }
+                    let _ = match_bracket_depths.pop() catch { NotFound => 0 }
+                    let _ = match_in_pattern.pop() catch { NotFound => false }
+                }
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+                if in_is_pattern && brace_depth < is_pattern_brace_depth {
+                    in_is_pattern = false
+                }
+                if !in_is_pattern && match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth && !match_in_pattern[match_in_pattern.len() - 1] {
+                    if !is_expr_continuation_after_brace(toks, i) {
+                        match_in_pattern[match_in_pattern.len() - 1] = true
+                    }
+                }
+            } else if tok.text == "=>" {
+                in_is_pattern = false
+                if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
+                    match_in_pattern[match_in_pattern.len() - 1] = false
+                }
+            } else if tok.text == "," {
+                if in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth <= is_pattern_brace_depth {
+                    in_is_pattern = false
+                }
+                if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
+                    let top = match_depths.len() - 1
+                    if paren_depth == match_paren_depths[top]
+                        && bracket_depth == match_bracket_depths[top]
+                    {
+                        match_in_pattern[top] = true
+                    }
+                }
+            } else if tok.text == "&" || tok.text == "|" {
+                let is_double = i + 1 < toks.len() && toks[i + 1].kind == .Punct && toks[i + 1].text == tok.text
+                if is_double && in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth <= is_pattern_brace_depth {
+                    in_is_pattern = false
+                }
+            } else if tok.text == ";" {
+                if in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth <= is_pattern_brace_depth {
+                    in_is_pattern = false
+                }
+            }
+
+            out.push_str(tok.text)
+            prev_code_text = tok.text.clone()
+            i += 1
+            continue
+        }
+
+        if tok.kind == .RawString {
+            let in_match_pat = match_depths.len() > 0
+                && match_in_pattern[match_in_pattern.len() - 1]
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern
+            if cfg.encrypt_strings && cfg.preset == .Hardened && !protected_pos {
+                if decode_raw_string_lit(tok.text) is .Some(bytes) {
+                    if !bytes.is_empty() {
+                        let nonce = derive_string_nonce(seed, str_idx)
+                        let variant = pick_variant(multi_decoder, str_idx)
+                        str_idx += 1
+                        out.push_str(encode_bytes_expr(seed, variant, bytes, nonce))
+                        total_encrypted += 1
+                        prev_code_text = "\"\""
+                        i += 1
+                        continue
+                    }
+                }
+            }
+            if cfg.encrypt_strings && (in_const_stmt || in_match_pat || in_is_pattern || !protected_pos) {
+                total_skipped += 1
+            }
+            out.push_str(tok.text)
+            prev_code_text = "\"\""
+            i += 1
+            continue
+        }
+
+        if tok.kind == .BlockString {
+            let in_match_pat = match_depths.len() > 0
+                && match_in_pattern[match_in_pattern.len() - 1]
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern
+            if cfg.encrypt_strings && cfg.preset == .Hardened && !protected_pos {
+                if decode_block_string_lit(tok.text) is .Some(bytes) {
+                    if !bytes.is_empty() {
+                        let nonce = derive_string_nonce(seed, str_idx)
+                        let variant = pick_variant(multi_decoder, str_idx)
+                        str_idx += 1
+                        out.push_str(encode_bytes_expr(seed, variant, bytes, nonce))
+                        total_encrypted += 1
+                        prev_code_text = "\"\"\""
+                        i += 1
+                        continue
+                    }
+                }
+            }
+            if cfg.encrypt_strings {
+                total_skipped += 1
+            }
+            out.push_str(rewrite_block_interpolations(tok.text, rename_list, const_str_fns))
+            prev_code_text = "\"\"\""
+            i += 1
+            continue
+        }
+
+        if tok.kind == .StringLit {
+            let in_match_pat = match_depths.len() > 0
+                && match_in_pattern[match_in_pattern.len() - 1]
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern
+            if cfg.encrypt_strings && (in_const_stmt || in_match_pat || in_is_pattern) && tok.text.len() > 2 {
+                total_skipped += 1
+            }
+
+            if cfg.encrypt_strings && !protected_pos && tok.text.len() > 2 {
+                if decode_simple_string_lit(tok.text) is .Some(bytes) {
+                    if !bytes.is_empty() {
+                        let nonce = derive_string_nonce(seed, str_idx)
+                        let variant = pick_variant(multi_decoder, str_idx)
+                        str_idx += 1
+                        out.push_str(encode_bytes_expr(seed, variant, bytes, nonce))
+                        total_encrypted += 1
+                        prev_code_text = "\"\""
+                        i += 1
+                        continue
+                    }
+                }
+                let enc_before = total_encrypted
+                let rewritten = rewrite_string_interpolations(
+                    tok.text,
+                    rename_list,
+                    const_str_fns,
+                    encrypt_interp_chunks,
+                    multi_decoder,
+                    seed,
+                    mut str_idx,
+                    mut total_encrypted,
+                )
+                if total_encrypted == enc_before {
+                    total_skipped += 1
+                }
+                out.push_str(rewritten)
+                prev_code_text = "\"\""
+                i += 1
+                continue
+            }
+            let dummy_enc: u64 = 0
+            out.push_str(rewrite_string_interpolations(
+                tok.text,
+                rename_list,
+                const_str_fns,
+                false,
+                multi_decoder,
+                seed,
+                mut str_idx,
+                mut dummy_enc,
+            ))
+            prev_code_text = "\"\""
+            i += 1
+            continue
+        }
+
+        out.push_str(tok.text)
+        prev_code_text = tok.text.clone()
+        i += 1
+    }
+
+    if emit_decoder && total_encrypted > 0 {
+        out.push_str("\n\n")
+        out.push_str(decoder_helpers_bundle(seed, multi_decoder))
+        out.push_str("\n")
+    }
+
+    let final_src = out.to_str() catch { std.Malformed { .. } => source.clone() }
+    SourceObfResult {
+        source: final_src,
+        renamed: rename_list.clone(),
+        strings_encrypted: total_encrypted,
+        strings_skipped: total_skipped,
+    }
+}
+
+pub fn obfuscate_blood_source(cfg: CurdleConfig, seed: str, source: str) -> SourceObfResult {
+    let blocked: Vec<str> = []
+    collect_unsafe_names(source, cfg.rename_pub, mut blocked)
+    let const_blocked: Vec<str> = []
+    for b in blocked {
+        const_blocked.push(b.clone())
+    }
+    collect_local_bindings(source, mut const_blocked)
+    let seen: Vec<str> = []
+    let rename_list: Vec<SymbolEntry> = []
+    let const_str_fns: Vec<str> = []
+    collect_priv_fns(cfg, seed, source, blocked, mut seen, mut rename_list)
+    collect_priv_const_strs(cfg, source, const_blocked, mut const_str_fns)
+    let str_idx: u64 = 0
+    obfuscate_blood_file_with_map(cfg, seed, source, rename_list, const_str_fns, true, mut str_idx)
+}
+
+test "rename_pub preserves qualified calls inside string interpolations" {
+    let sample = "namespace demo\npub fn twice(x: u64) -> u64 { x * 2 }\npub fn main() -> str { \"$${demo.twice(21)}\" }\n"
+    let cfg = default_config()
+    cfg.rename_pub = true
+    let res = obfuscate_blood_source(cfg, "seed-v3", sample)
+    assert res.source.contains("pub fn twice(")
+    assert res.source.contains("demo.twice(21)")
+}
+
+test "hardened skips priv const promotion when shadowed by mut param, tuple let, or fn" {
+    let sample = "namespace demo\npriv const HOST: str = \"v\"\npriv fn f(mut HOST: str) -> str { HOST }\npriv const TUP: str = \"t\"\npub fn g() -> str {\n    let (TUP, _) = (\"a\", \"b\")\n    TUP\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-v2", sample)
+    assert !res.source.contains("(): str")
+    assert !res.source.contains("(), _)")
+}
+
+test "hardened hides priv const strings by promoting them to zero-arg functions" {
+    let sample = "namespace demo\npriv const SECRET_HOST: str = \"https://vault.internal\"\npub fn endpoint() -> str {\n    \"$$SECRET_HOST/v1\"\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-v2", sample)
+    assert !res.source.contains("vault.internal")
+    assert !res.source.contains("priv const")
+    assert res.source.contains("priv fn ")
+}
+
+test "obfuscates blood source safely across match args, is-patterns, LIMIT, and field collisions" {
+    let sample = "namespace demo\npub struct Row { pub total: u64 }\npriv const LIMIT: u64 = 9\npriv fn total() -> u64 { 1 }\npriv fn secret_val() -> str { \"PLAIN-SECRET-TOKEN\\n\" }\npub fn run(cmd: str, r: Row) -> str {\n    if cmd is \"open-sesame\" { return \"yes\" }\n    match cmd {\n        \"ping\" => pick(\"AAA\", \"BBB\"),\n        _ => \"limit $$LIMIT $${secret_val()} $${r.total}\",\n    }\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-99", sample)
+    assert res.source.contains("if cmd is \"open-sesame\"")
+    assert res.source.contains("pub total: u64")
+    assert res.source.contains("r.total")
+    assert !res.source.contains("PLAIN-SECRET-TOKEN")
+    assert !res.source.contains("\"AAA\"")
+    assert !res.source.contains("\"BBB\"")
+    assert !res.source.contains("limit ")
+    assert !res.source.contains("$$LIMIT")
+    assert !res.source.contains("secret_val")
+}
+
+test "skips priv fn Type.method and method calls inside interpolations" {
+    let sample = "namespace demo\npub struct Line { pub n: u64 }\npriv fn Line.twice(l: Line) -> u64 { l.n * 2 }\npriv fn len() -> u64 { 1 }\npub fn show_it(v: Vec<u64>) -> str { \"$${v.len()}\" }\n"
+    let cfg = default_config()
+    let res = obfuscate_blood_source(cfg, "seed-77", sample)
+    assert res.source.contains("pub struct Line")
+    assert res.source.contains("priv fn Line.twice")
+    assert res.source.contains("v.len()")
+}
+
+test "preserves multiline or-patterns after is and shorthand field destructuring" {
+    let sample = "namespace demo\npriv fn code() -> u8 { 7 }\npub fn test_pat(x: str, e: std.sys.Exit) -> u8 {\n    if x is \"alpha\"\n        | \"beta\" { return 1 }\n    match e {\n        .Code { code } => code,\n        _ => code(),\n    }\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-88", sample)
+    assert res.source.contains("x is \"alpha\"\n        | \"beta\"")
+    assert res.source.contains(".Code { code } => code")
+    assert res.source.contains("priv fn code()")
+}
+
+test "hardened encrypts static hostnames, raw strings, nested interp strings, and preserves nested match and is patterns" {
+    let sample = "namespace demo\npub fn check(x: str, opt: Option<str>, id: u64) -> str {\n    if opt is .Some(\"zed\") { return r#\"raw-secret\"# }\n    let u = \"https://SECRETHOST.example.com/api/\\u{e9}/\\x41/$${wrap(\"INNER-SECRET\")}/$${id}\"\n    pick(match x {\n        \"a\" => \"ONE\",\n        \"b\" => \"TWO\",\n        _ => u,\n    })\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-55", sample)
+    assert res.source.contains("opt is .Some(\"zed\")")
+    assert res.source.contains("\"a\" =>")
+    assert res.source.contains("\"b\" =>")
+    assert res.source.contains("\\u{e9}")
+    assert res.source.contains("\\x41")
+    assert !res.source.contains("SECRETHOST.example.com")
+    assert !res.source.contains("raw-secret")
+    assert !res.source.contains("INNER-SECRET")
+    assert !res.source.contains("\"ONE\"")
+    assert !res.source.contains("\"TWO\"")
+}
+
+test "rewrites nested string interpolations containing promoted consts and counts match-arm skips" {
+    let sample = "namespace demo\npub const VER: str = \"1.2.3\"\npub fn wrap(s: str) -> str { s }\npub fn show(k: str, v: Key) -> str {\n    let a = \"$${wrap(\"v$${VER}\")}\"\n    let b = \"$${wrap(\"v$${\"abc\" is \"abc\"}\")}\"\n    let c = \"$${k is .Two(\"aa\", \"bb\")}\"\n    let d = \"v=$${match k { \"INTERP-ARM-SECRET\" => \"yes-body\", _ => \"no-body\" }}\"\n    let e = \"v=$${if pick(k) is .Some(n) { \"SOMESECRETBODY\" } else { \"NONESECRETBODY\" }}\"\n    let f = match v { Key { name: \"STRUCTPAT\", n: _ } => \"arm-a\", _ => \"arm-b\" }\n    match k {\n        \"SECRET-ARM\" => a,\n        _ => \"$${b}$${c}$${d}$${e}$${f}\",\n    }\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    cfg.rename_pub = true
+    let res = obfuscate_blood_source(cfg, "seed-nested", sample)
+    assert !res.source.contains("VER")
+    assert res.source.contains("is \"abc\"")
+    assert res.source.contains(".Two(\"aa\", \"bb\")")
+    assert res.source.contains("\"INTERP-ARM-SECRET\" =>")
+    assert !res.source.contains("\"yes-body\"")
+    assert !res.source.contains("\"no-body\"")
+    assert !res.source.contains("SOMESECRETBODY")
+    assert !res.source.contains("NONESECRETBODY")
+    assert res.source.contains("Key { name: \"STRUCTPAT\", n: _ } =>")
+    assert !res.source.contains("\"arm-a\"")
+    assert res.strings_skipped >= 2
+}
+
+test "encrypts if/else branches inside match arms and preserves top-level struct is-patterns" {
+    let sample = "namespace demo\npub fn check(k: u64, c: bool, v: E) -> str {\n    let a = match k { 1 => if c { \"ARMTHENBODY\" } else { \"ARMELSEBODY\" }, _ => \"ARMDEFBODY\" }\n    let b = \"x=$${match k { 1 => if c { \"INTHENBODY\" } else { \"INELSEBODY\" }, _ => \"INDEFBODY\" }}\"\n    let d = if v is .Tag { name: \"TOPISPAT\", n: _ } { \"TOPYES\" } else { \"TOPNO\" }\n    \"$${a}$${b}$${d}\"\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-armelse", sample)
+    assert !res.source.contains("ARMTHENBODY")
+    assert !res.source.contains("ARMELSEBODY")
+    assert !res.source.contains("ARMDEFBODY")
+    assert !res.source.contains("INTHENBODY")
+    assert !res.source.contains("INELSEBODY")
+    assert !res.source.contains("INDEFBODY")
+    assert res.source.contains(".Tag { name: \"TOPISPAT\", n: _ }")
+    assert !res.source.contains("TOPYES")
+    assert !res.source.contains("TOPNO")
+}
+
+test "encrypts is .None body, preserves comma-less match arms, and encrypts struct-is inside match arms" {
+    let sample = "namespace demo\npub fn check(opt: Option<str>, k: u64, v: E) -> str {\n    if opt is .None { return \"LICENSESECRETMISSING\" }\n    let a = \"$${if opt is .None { \"INNONEBODY\" } else { \"INSOMEBODY\" }}\"\n    let b = match opt {\n        .None => { \"ARM-A\" }\n        .Some(\"NOCOMPAT\") => { \"ARM-B\" }\n        _ => \"ARM-C\",\n    }\n    let c = \"$${match opt { .None => { \"IA\" } .Some(\"INNOCOMPAT\") => { \"IB\" } _ => \"IC\" }}\"\n    let d = match k {\n        1 => if v is .Tag { name: \"ARMISPAT\", n: _ } { \"ARMYESBODY\" } else { \"ARMNOBODY\" },\n        _ => \"DEF\",\n    }\n    let e = \"$${match k { 1 => if v is .Tag { name: \"INARMISPAT\", n: _ } { \"INARMYES\" } else { \"INARMNO\" }, _ => \"IDEF\" }}\"\n    \"$${a}$${b}$${c}$${d}$${e}\"\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-isnone", sample)
+    assert !res.source.contains("LICENSESECRETMISSING")
+    assert !res.source.contains("INNONEBODY")
+    assert !res.source.contains("INSOMEBODY")
+    assert res.source.contains(".Some(\"NOCOMPAT\")")
+    assert res.source.contains(".Some(\"INNOCOMPAT\")")
+    assert !res.source.contains("ARMYESBODY")
+    assert !res.source.contains("ARMNOBODY")
+    assert !res.source.contains("INARMYES")
+    assert !res.source.contains("INARMNO")
+    assert res.source.contains("name: \"ARMISPAT\"")
+    assert res.source.contains("name: \"INARMISPAT\"")
+}

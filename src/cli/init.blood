@@ -1,0 +1,24 @@
+namespace curdle
+
+priv fn cmd_init(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let force = false
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == "--force" {
+            force = true
+        } else {
+            std.sys.Stdio.eprintln("curdle init: unknown argument '${args[i]}'")
+            return 1
+        }
+        i += 1
+    }
+    let path = "curdle.toml"
+    if std.sys.Fs.exists(path)? && !force {
+        std.sys.Stdio.eprintln("curdle: ${path} already exists (pass --force to overwrite)")
+        return 1
+    }
+    std.sys.write_text(path, default_config_toml())?
+    std.sys.Stdio.write_out("Created ${path}\n")?
+    0
+}
+

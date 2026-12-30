@@ -1,0 +1,222 @@
+namespace curdle
+
+pub fn render_usage(ui: UiCtx) -> str {
+    let c = ui.color
+    if !ui.tty && !c {
+        return """
+            curdle — release obfuscator for the Blood programming language
+
+            Usage:
+              curdle init [--force]
+              curdle source <IN.blood> -o <OUT.blood> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out curdle-map.json]
+              curdle ir <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--vm FN] [--seed HEX] [--map-out curdle-map.json]
+              curdle package <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out curdle-map.json]
+              curdle build [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]
+              curdle verify [ENTRY] [--preset standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--cc PATH] [-- ARGS...]
+              curdle inspect <BINARY> [--min-len N] [--deny STR] [--max-paths N] [--max-markers N] [--fail-on-leak] [--json]
+              curdle reverse <CRASH_LOG> [--map curdle-map.json] [--build-id ID]
+            """
+    }
+    let title = "${c_red(c, "curdle")} ${c_dim(c, "v${CURDLE_VERSION}")}  release obfuscator for the Blood programming language"
+    let h_use = c_bold(c, "Usage:")
+    let lines: Vec<str> = [
+        title,
+        "",
+        h_use,
+        "  ${c_cyan(c, "curdle init")}     [--force]",
+        "  ${c_cyan(c, "curdle build")}    [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]",
+        "  ${c_cyan(c, "curdle verify")}   [ENTRY] [--preset standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--cc PATH] [-- ARGS...]",
+        "  ${c_cyan(c, "curdle source")}   <IN.blood> -o <OUT.blood> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
+        "  ${c_cyan(c, "curdle package")}  <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
+        "  ${c_cyan(c, "curdle ir")}       <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--vm FN] [--seed HEX] [--map-out PATH]",
+        "  ${c_cyan(c, "curdle inspect")}  <BINARY> [--min-len N] [--deny STR] [--max-paths N] [--max-markers N] [--fail-on-leak] [--json]",
+        "  ${c_cyan(c, "curdle reverse")}  <CRASH_LOG> [--map curdle-map.json] [--build-id ID]",
+    ]
+    let joined = std.text.join(lines, "\n")
+    "${joined}\n"
+}
+
+pub fn render_build_header(ui: UiCtx, preset: str, tiny: bool, seed_short: str) -> str {
+    let tiny_label = if tiny { " tiny=true" } else { "" }
+    if !ui.tty && !ui.color {
+        return "curdle: building preset=${preset}${tiny_label} seed=${seed_short}\n"
+    }
+    let c = ui.color
+    let p_col = if preset == "hardened" { c_yellow(c, preset) } else { c_cyan(c, preset) }
+    let t_tag = if tiny { "  ${c_dim(c, "tiny")}" } else { "" }
+    "${c_red(c, "curdle")} ${c_dim(c, "v${CURDLE_VERSION}")}  ${c_bold(c, "build")}  ${p_col}${t_tag}  ${c_dim(c, "seed")} ${seed_short}\n"
+}
+
+pub fn render_build_staged(
+    ui: UiCtx,
+    files: u64,
+    namespaces: u64,
+    renamed: u64,
+    hidden: u64,
+    skipped: u64,
+) -> str {
+    if !ui.tty && !ui.color {
+        return "curdle: staged ${files} files (${namespaces} namespaces, ${renamed} symbols renamed, ${hidden} strings hidden, ${skipped} skipped)\n"
+    }
+    let c = ui.color
+    let skip_part = if skipped > 0 { "  ${c_yellow(c, "${skipped} skipped")}" } else { "" }
+    "  ${c_dim(c, pad_right("source", 10))}${files} files  ${namespaces} namespaces  ${renamed} renamed  ${c_green(c, "${hidden} strings hidden")}${skip_part}\n"
+}
+
+pub fn render_build_summary(
+    ui: UiCtx,
+    preset: Preset,
+    totals: Vec<u64>,
+    ir_renamed: u64,
+    addr_entries: u64,
+    out_path: str,
+    out_size: u64,
+    build_id: str,
+    map_out: str,
+) -> str {
+    if !ui.tty && !ui.color {
+        let ir_line = if preset == .Hardened && totals[0] > 0 {
+            "curdle ir: flattened ${totals[1]}/${totals[0]} user fns (vm=${totals[9]}, skipped: small=${totals[2]}, phi=${totals[3]}, ssa=${totals[4]}, other=${totals[5]}), mba=${totals[6]}, consts=${totals[7]}, qstr_globals=${totals[8]}, addr_entries=${addr_entries}, build_id=${build_id}, map -> ${map_out}\n"
+        } else {
+            "curdle ir: ir_renamed=${ir_renamed}, vm=${totals[9]}, qstr_globals=${totals[8]}, addr_entries=${addr_entries}, build_id=${build_id}, map -> ${map_out}\n"
+        }
+        return "${ir_line}curdle: wrote ${out_path}\n"
+    }
+    let c = ui.color
+    let lines: Vec<str> = []
+    if preset == .Hardened && totals[0] > 0 {
+        let vm_str = if totals[9] > 0 { "  ${c_cyan(c, "${totals[9]} vm")}" } else { "" }
+        lines.push("  ${c_dim(c, pad_right("llvm ir", 10))}${c_bold(c, "${totals[1]}/${totals[0]}")} flattened${vm_str}  ${totals[6]} mba  ${totals[7]} consts  ${c_dim(c, "qstr=${totals[8]}")}")
+    } else {
+        let vm_str = if totals[9] > 0 { "  ${c_cyan(c, "${totals[9]} vm")}" } else { "" }
+        lines.push("  ${c_dim(c, pad_right("llvm ir", 10))}${ir_renamed} ir renamed${vm_str}  ${c_dim(c, "qstr=${totals[8]}")}")
+    }
+    lines.push("  ${c_dim(c, pad_right("map", 10))}${map_out}  ${c_dim(c, "(${addr_entries} addr entries · build ${build_id})")}")
+    lines.push("  ${c_green(c, pad_right("done", 10))}${c_bold(c, out_path)}  ${c_dim(c, format_bytes_human(out_size))}")
+    let joined = std.text.join(lines, "\n")
+    "${joined}\n"
+}
+
+pub fn render_verify_report(
+    ui: UiCtx,
+    preset: str,
+    p_code: u8,
+    o_code: u8,
+    out_ok: bool,
+    err_ok: bool,
+    p_rep: InspectReport,
+    o_rep: InspectReport,
+) -> str {
+    let passed = p_code == o_code && out_ok && err_ok
+    if !ui.tty && !ui.color {
+        let lines: Vec<str> = [
+            "curdle verify report:",
+            "  exit code:    plain=${p_code}  obf=${o_code}",
+            "  stdout match: ${out_ok}",
+            "  stderr match: ${err_ok}",
+            "  binary size:  plain=${p_rep.file_size}B  obf=${o_rep.file_size}B",
+            "  ascii strs:   plain=${p_rep.ascii_strings_count}  obf=${o_rep.ascii_strings_count}",
+            "  source paths: plain=${p_rep.blood_source_paths_total}  obf=${o_rep.blood_source_paths_total}",
+            "  rt markers:   plain=${p_rep.blood_runtime_markers_total}  obf=${o_rep.blood_runtime_markers_total}",
+        ]
+        if passed {
+            lines.push("curdle verify: PASS")
+        }
+        let joined = std.text.join(lines, "\n")
+        return "${joined}\n"
+    }
+    let c = ui.color
+    let badge = if passed { c_green(c, "PASS") } else { c_red(c, "FAIL") }
+    let ex_st = if p_code == o_code { c_green(c, "match") } else { c_red(c, "mismatch") }
+    let so_st = if out_ok { c_green(c, "match") } else { c_red(c, "mismatch") }
+    let se_st = if err_ok { c_green(c, "match") } else { c_red(c, "mismatch") }
+    let lines: Vec<str> = [
+        "${c_red(c, "curdle")} ${c_bold(c, "verify")}  ${c_cyan(c, preset)}  ${badge}",
+        "  ${c_dim(c, pad_right("check", 14))}${c_dim(c, pad_right("plain", 14))}${c_dim(c, pad_right("obfuscated", 14))}${c_dim(c, "status")}",
+        "  ${pad_right("exit code", 14)}${pad_right("${p_code}", 14)}${pad_right("${o_code}", 14)}${ex_st}",
+        "  ${pad_right("stdout", 14)}${pad_right("-", 14)}${pad_right("-", 14)}${so_st}",
+        "  ${pad_right("stderr", 14)}${pad_right("-", 14)}${pad_right("-", 14)}${se_st}",
+        "  ${pad_right("binary size", 14)}${pad_right(format_bytes_human(p_rep.file_size), 14)}${format_bytes_human(o_rep.file_size)}",
+        "  ${pad_right("ascii strs", 14)}${pad_right("${p_rep.ascii_strings_count}", 14)}${o_rep.ascii_strings_count}",
+        "  ${pad_right("source paths", 14)}${pad_right("${p_rep.blood_source_paths_total}", 14)}${o_rep.blood_source_paths_total}",
+        "  ${pad_right("rt markers", 14)}${pad_right("${p_rep.blood_runtime_markers_total}", 14)}${o_rep.blood_runtime_markers_total}",
+    ]
+    let joined = std.text.join(lines, "\n")
+    "${joined}\n"
+}
+
+pub fn render_inspect_report(
+    ui: UiCtx,
+    bin_path: str,
+    min_len: u64,
+    report: InspectReport,
+) -> str {
+    if !ui.tty && !ui.color {
+        let lines: Vec<str> = [
+            "Binary: ${bin_path}",
+            "Size: ${report.file_size} bytes",
+            "ASCII strings (>=${min_len} chars): ${report.ascii_strings_count}",
+            "Blood source paths found: ${report.blood_source_paths_total}",
+        ]
+        for p in report.blood_source_paths {
+            lines.push("  [path] ${p}")
+        }
+        lines.push("Blood runtime markers found: ${report.blood_runtime_markers_total}")
+        for m in report.blood_runtime_markers {
+            lines.push("  [rt]   ${m}")
+        }
+        lines.push("Panic/trap hints found: ${report.panic_or_blame_hints_total}")
+        for h in report.panic_or_blame_hints {
+            lines.push("  [hint] ${h}")
+        }
+        if !report.deny_hits.is_empty() {
+            lines.push("Denied strings found: ${report.deny_hits.len()}")
+            for d in report.deny_hits {
+                let kind = if d.split_chunk { "split chunk '${d.matched}'" } else { "exact" }
+                lines.push("  [deny] ${d.pattern} (${kind})")
+            }
+        }
+        if !report.passed {
+            lines.push("curdle inspect: FAIL")
+        }
+        let joined = std.text.join(lines, "\n")
+        return "${joined}\n"
+    }
+    let c = ui.color
+    let status_tag = if report.passed { "" } else { "  ${c_red(c, "FAIL")}" }
+    let lines: Vec<str> = [
+        "${c_red(c, "curdle")} ${c_bold(c, "inspect")}  ${c_cyan(c, bin_path)}  ${c_dim(c, format_bytes_human(report.file_size))}${status_tag}",
+        "  ${c_dim(c, pad_right("ascii strs (>=${min_len})", 18))}${report.ascii_strings_count}",
+        "  ${c_dim(c, pad_right("source paths", 18))}${report.blood_source_paths_total}",
+        "  ${c_dim(c, pad_right("rt markers", 18))}${report.blood_runtime_markers_total}",
+        "  ${c_dim(c, pad_right("panic hints", 18))}${report.panic_or_blame_hints_total}",
+    ]
+    if !report.deny_hits.is_empty() {
+        lines.push("  ${c_dim(c, pad_right("deny hits", 18))}${c_red(c, "${report.deny_hits.len()}")}")
+    }
+    for p in report.blood_source_paths {
+        lines.push("    ${c_yellow(c, "[path]")} ${p}")
+    }
+    for m in report.blood_runtime_markers {
+        lines.push("    ${c_yellow(c, "[rt]")}   ${m}")
+    }
+    for h in report.panic_or_blame_hints {
+        lines.push("    ${c_dim(c, "[hint]")} ${h}")
+    }
+    for d in report.deny_hits {
+        let kind = if d.split_chunk { "split chunk '${d.matched}'" } else { "exact" }
+        lines.push("    ${c_red(c, "[deny]")} ${d.pattern} ${c_dim(c, "(${kind})")}")
+    }
+    let joined = std.text.join(lines, "\n")
+    "${joined}\n"
+}
+
+test "render_usage omits ansi codes when piped and includes color when enabled" {
+    let plain = render_usage(plain_ui())
+    assert !plain.contains("\x1b[")
+    assert plain.contains("curdle build")
+
+    let styled = render_usage(UiCtx { tty: true, color: true })
+    assert styled.contains("\x1b[")
+    assert styled.contains("curdle build")
+}

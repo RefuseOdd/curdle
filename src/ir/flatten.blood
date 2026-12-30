@@ -1,0 +1,445 @@
+namespace curdle
+
+
+@derive(std.Eq, Copy)
+priv enum FlattenOutcome {
+    Flattened,
+    SkippedSmall,
+    SkippedPhi,
+    SkippedSsa,
+    SkippedOther,
+}
+
+priv fn flatten_ir_function(
+    fn_name: str,
+    move fn_lines: Vec<str>,
+    seed: str,
+) -> (Vec<str>, FlattenOutcome) {
+    if fn_lines.len() < 8 {
+        return (fn_lines, .SkippedSmall)
+    }
+    let header = fn_lines[0]
+    if header.contains("returns_twice") || header.contains("noinline") {
+        return (fn_lines, .SkippedOther)
+    }
+    if fn_lines[1].trim() != "entry_alloca:" {
+        return (fn_lines, .SkippedOther)
+    }
+
+    let entry_end: u64 = 0
+    let bb_labels: Vec<str> = []
+    let bb_starts: Vec<u64> = []
+    let i: u64 = 2
+    let last_idx = fn_lines.len() - 1
+
+    while i < last_idx {
+        let l = fn_lines[i]
+        let t = l.trim()
+        if t.contains("invoke ")
+            || t.contains("landingpad ")
+            || t.contains("indirectbr ")
+            || t.contains("setjmp")
+            || t.contains("longjmp")
+            || t.contains("curdle_disp")
+            || t.contains("va_start")
+        {
+            return (fn_lines, .SkippedOther)
+        }
+        if t.starts_with("switch ") && t.contains("[") {
+            let lb = t.find("[") catch { NotFound => 0 }
+            let after_lb = t[(lb + 1)..t.len()].trim()
+            if !after_lb.is_empty() && after_lb != "]" && !after_lb.starts_with("],") {
+                return (fn_lines, .SkippedOther)
+            }
+        }
+        if extract_block_label(l) is .Some(lbl) {
+            if is_bb_label(lbl) {
+                if entry_end == 0 {
+                    entry_end = i
+                }
+                bb_labels.push(lbl)
+                bb_starts.push(i)
+            }
+        }
+        i += 1
+    }
+
+    if entry_end == 0 || bb_labels.len() < 3 {
+        return (fn_lines, .SkippedSmall)
+    }
+    if fn_lines[entry_end - 1].trim() != "br label %bb_0" {
+        return (fn_lines, .SkippedOther)
+    }
+
+    let param_regs = extract_param_regs(header)
+    let entry_defs: Vec<str> = []
+    let ei: u64 = 2
+    while ei < entry_end {
+        if extract_ssa_def(fn_lines[ei]) is .Some(d) {
+            entry_defs.push(d)
+        }
+        ei += 1
+    }
+
+    let unit_defs: Vec<Vec<str>> = []
+    let unit_labels: Vec<Vec<str>> = []
+    let u: u64 = 0
+    while u < bb_starts.len() {
+        let start = bb_starts[u]
+        let end = if u + 1 < bb_starts.len() { bb_starts[u + 1] } else { last_idx }
+        let defs: Vec<str> = []
+        let lbls: Vec<str> = []
+        let k = start
+        while k < end {
+            let t = fn_lines[k].trim()
+            if t.contains(" = alloca ") {
+                return (fn_lines, .SkippedOther)
+            }
+            if extract_block_label(fn_lines[k]) is .Some(lbl) {
+                lbls.push(lbl)
+            }
+            if extract_ssa_def(fn_lines[k]) is .Some(d) {
+                defs.push(d)
+            }
+            k += 1
+        }
+        unit_defs.push(defs)
+        unit_labels.push(lbls)
+        u += 1
+    }
+
+    u = 0
+    while u < bb_starts.len() {
+        let start = bb_starts[u]
+        let end = if u + 1 < bb_starts.len() { bb_starts[u + 1] } else { last_idx }
+        let in_header_block = true
+        let k = start + 1
+        while k < end {
+            let line = fn_lines[k]
+            let t = line.trim()
+            if extract_block_label(line) is .Some(_) {
+                in_header_block = false
+                k += 1
+                continue
+            }
+            if t.contains(" = phi ") || t.starts_with("phi ") {
+                if in_header_block {
+                    return (fn_lines, .SkippedPhi)
+                }
+                let inc = extract_phi_incoming_labels(line)
+                if inc.is_empty() {
+                    return (fn_lines, .SkippedPhi)
+                }
+                for il in inc {
+                    if !unit_labels[u].contains(il) {
+                        return (fn_lines, .SkippedPhi)
+                    }
+                }
+            }
+            let targets: Vec<str> = []
+            collect_label_targets(line, mut targets)
+            for tgt in targets {
+                if !is_bb_label(tgt) && !unit_labels[u].contains(tgt) {
+                    return (fn_lines, .SkippedOther)
+                }
+            }
+            k += 1
+        }
+        u += 1
+    }
+
+    let spill_regs: Vec<str> = []
+    let spill_types: Vec<str> = []
+    let spill_def_units: Vec<u64> = []
+
+    u = 0
+    while u < bb_starts.len() {
+        let start = bb_starts[u]
+        let end = if u + 1 < bb_starts.len() { bb_starts[u + 1] } else { last_idx }
+        let k = start
+        while k < end {
+            let t = fn_lines[k].trim()
+            let uses: Vec<str> = []
+            collect_ssa_uses_in_rhs(fn_lines[k], mut uses)
+            for reg in uses {
+                if param_regs.contains(reg) || entry_defs.contains(reg) || unit_defs[u].contains(reg) {
+                    continue
+                }
+                let ou: u64 = 0
+                while ou < unit_defs.len() {
+                    if ou != u && unit_defs[ou].contains(reg) {
+                        if t.contains(" = phi ") {
+                            return (fn_lines, .SkippedPhi)
+                        }
+                        if !spill_regs.contains(reg) {
+                            let def_start = bb_starts[ou]
+                            let def_end = if ou + 1 < bb_starts.len() { bb_starts[ou + 1] } else { last_idx }
+                            let found_ty: Option<str> = .None
+                            let dk = def_start
+                            while dk < def_end {
+                                if extract_ssa_def(fn_lines[dk]) is .Some(dname) {
+                                    if dname == reg {
+                                        found_ty = infer_ssa_type(fn_lines[dk])
+                                        break
+                                    }
+                                }
+                                dk += 1
+                            }
+                            let .Some(ty) = found_ty else {
+                                return (fn_lines, .SkippedSsa)
+                            }
+                            spill_regs.push(reg.clone())
+                            spill_types.push(ty)
+                            spill_def_units.push(ou)
+                        }
+                        break
+                    }
+                    ou += 1
+                }
+            }
+            k += 1
+        }
+        u += 1
+    }
+
+    let state_ids: Vec<u64> = []
+    let li: u64 = 0
+    while li < bb_labels.len() {
+        let salt: u64 = 0
+        let sid = derive_u32_state(seed, fn_name, bb_labels[li], salt)
+        while state_ids.contains(sid) {
+            salt += 1
+            sid = derive_u32_state(seed, fn_name, bb_labels[li], salt)
+        }
+        state_ids.push(sid)
+        li += 1
+    }
+
+    let .Some(bb0_id) = lookup_state_id(bb_labels, state_ids, "bb_0") else {
+        return (fn_lines, .SkippedOther)
+    }
+
+    let out: Vec<str> = []
+    out.push(strip_pure_mem_attrs(header))
+    out.push("entry_alloca:")
+    out.push("  %curdle_st_slot = alloca i32, align 4")
+    let si: u64 = 0
+    while si < spill_regs.len() {
+        out.push("  %curdle_sp_${si} = alloca ${spill_types[si]}")
+        si += 1
+    }
+    ei = 2
+    while ei < entry_end - 1 {
+        out.push(strip_pure_mem_attrs(fn_lines[ei]))
+        ei += 1
+    }
+    out.push("  store i32 ${bb0_id}, ptr %curdle_st_slot, align 4")
+    out.push("  br label %curdle_disp")
+    out.push("curdle_disp:")
+    out.push("  %curdle_st_raw = load i32, ptr %curdle_st_slot, align 4")
+    out.push("  %curdle_st = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st_raw)")
+    out.push("  switch i32 %curdle_st, label %curdle_unreach [")
+    li = 0
+    while li < bb_labels.len() {
+        out.push("    i32 ${state_ids[li]}, label %${bb_labels[li]}")
+        li += 1
+    }
+    out.push("  ]")
+    out.push("curdle_unreach:")
+    out.push("  unreachable")
+
+    let sel_id: u64 = 0
+    let sw_id: u64 = 0
+    let ld_id: u64 = 0
+    let cur_u: u64 = 0
+    let bi = entry_end
+    let pending_phi_stores: Vec<str> = []
+
+    while bi < last_idx {
+        while cur_u + 1 < bb_starts.len() && bi >= bb_starts[cur_u + 1] {
+            cur_u += 1
+        }
+        let cur_id = state_ids[cur_u]
+        let line = strip_pure_mem_attrs(fn_lines[bi])
+        let is_lbl_line = extract_block_label(line) is .Some(_)
+        let is_blank_line = line.trim().is_empty()
+        let is_phi_line = !is_lbl_line && (line.trim().contains(" = phi ") || line.trim().starts_with("phi "))
+
+        if !pending_phi_stores.is_empty() && !is_lbl_line && !is_blank_line && !is_phi_line {
+            for ps in pending_phi_stores {
+                out.push(ps.clone())
+            }
+            pending_phi_stores.clear()
+        }
+
+        if !spill_regs.is_empty() && !is_lbl_line {
+            let uses: Vec<str> = []
+            collect_ssa_uses_in_rhs(line, mut uses)
+            for reg in uses {
+                if lookup_spill_index(spill_regs, reg) is .Some(sidx) {
+                    if spill_def_units[sidx] != cur_u {
+                        let tmp_ld = "%curdle_ld_${ld_id}"
+                        ld_id += 1
+                        out.push("  ${tmp_ld} = load ${spill_types[sidx]}, ptr %curdle_sp_${sidx}")
+                        line = replace_ssa_reg_in_rhs(line, reg, tmp_ld)
+                    }
+                }
+            }
+        }
+
+        let t = line.trim()
+
+        if t.starts_with("br label %bb_") {
+            let raw_target = t[10..t.len()].trim()
+            let tc = raw_target.find(",") catch { NotFound => raw_target.len() }
+            let target = raw_target[0..tc].trim()
+            if lookup_state_id(bb_labels, state_ids, target) is .Some(tid) {
+                let delta = cur_id ^ tid
+                out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${delta}")
+                out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
+                out.push("  br label %curdle_disp")
+                sel_id += 1
+                bi += 1
+                continue
+            }
+        } else if t.starts_with("br i1 ") && t.contains(", label %") {
+            let p1 = t.find(", label %") catch { NotFound => 0 }
+            if p1 > 6 {
+                let cond = t[6..p1].trim()
+                let rest1 = t[(p1 + 9)..t.len()]
+                let p2 = rest1.find(", label %") catch { NotFound => 0 }
+                if p2 > 0 {
+                    let t_lbl = rest1[0..p2].trim()
+                    let raw_f = rest1[(p2 + 9)..rest1.len()].trim()
+                    let fc = raw_f.find(",") catch { NotFound => raw_f.len() }
+                    let f_lbl = raw_f[0..fc].trim()
+                    let t_id = lookup_state_id(bb_labels, state_ids, t_lbl)
+                    let f_id = lookup_state_id(bb_labels, state_ids, f_lbl)
+                    if t_id is .Some(tid) && f_id is .Some(fid) {
+                        let td = cur_id ^ tid
+                        let fd = cur_id ^ fid
+                        out.push("  %curdle_dl_${sel_id} = select i1 ${cond}, i32 ${td}, i32 ${fd}")
+                        out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, %curdle_dl_${sel_id}")
+                        out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
+                        out.push("  br label %curdle_disp")
+                        sel_id += 1
+                        bi += 1
+                        continue
+                    } else if t_id is .Some(tid) {
+                        let tramp = "curdle_brt_${sel_id}"
+                        let td = cur_id ^ tid
+                        out.push("  br i1 ${cond}, label %${tramp}, label %${f_lbl}")
+                        out.push("${tramp}:")
+                        out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${td}")
+                        out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
+                        out.push("  br label %curdle_disp")
+                        sel_id += 1
+                        bi += 1
+                        continue
+                    } else if f_id is .Some(fid) {
+                        let tramp = "curdle_brf_${sel_id}"
+                        let fd = cur_id ^ fid
+                        out.push("  br i1 ${cond}, label %${t_lbl}, label %${tramp}")
+                        out.push("${tramp}:")
+                        out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${fd}")
+                        out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
+                        out.push("  br label %curdle_disp")
+                        sel_id += 1
+                        bi += 1
+                        continue
+                    }
+                }
+            }
+        } else if t.starts_with("switch ") && t.contains(", label %") && t.contains("[") {
+            let p_def = t.find(", label %") catch { NotFound => 0 }
+            let p_lb = t.find("[") catch { NotFound => 0 }
+            if p_def > 7 && p_lb > p_def + 9 {
+                let sw_head = t[0..p_def]
+                let def_lbl = t[(p_def + 9)..p_lb].trim()
+                let tramp_lbls: Vec<str> = []
+                let tramp_tids: Vec<u64> = []
+                let this_sw = sw_id
+                sw_id += 1
+
+                let new_def = def_lbl.clone()
+                if lookup_state_id(bb_labels, state_ids, def_lbl) is .Some(dtid) {
+                    new_def = "curdle_sw_${this_sw}_def"
+                    tramp_lbls.push(new_def.clone())
+                    tramp_tids.push(dtid)
+                }
+
+                if t.ends_with("]") || t.contains("],") {
+                    out.push("  ${sw_head}, label %${new_def} []")
+                    bi += 1
+                } else {
+                    out.push("  ${sw_head}, label %${new_def} [")
+                    bi += 1
+                    let case_idx: u64 = 0
+                    while bi < last_idx {
+                        let cl = strip_pure_mem_attrs(fn_lines[bi])
+                        let ct = cl.trim()
+                        if ct == "]" || ct.starts_with("],") {
+                            out.push("  ]")
+                            bi += 1
+                            break
+                        }
+                        let cp = ct.find(", label %") catch { NotFound => 0 }
+                        if cp > 0 {
+                            let val_part = ct[0..cp]
+                            let c_lbl = ct[(cp + 9)..ct.len()].trim()
+                            if lookup_state_id(bb_labels, state_ids, c_lbl) is .Some(ctid) {
+                                let tname = "curdle_sw_${this_sw}_${case_idx}"
+                                case_idx += 1
+                                tramp_lbls.push(tname.clone())
+                                tramp_tids.push(ctid)
+                                out.push("    ${val_part}, label %${tname}")
+                            } else {
+                                out.push(cl)
+                            }
+                        } else {
+                            out.push(cl)
+                        }
+                        bi += 1
+                    }
+                }
+
+                let ti: u64 = 0
+                while ti < tramp_lbls.len() {
+                    let td = cur_id ^ tramp_tids[ti]
+                    out.push("${tramp_lbls[ti]}:")
+                    out.push("  %curdle_swcs_${this_sw}_${ti} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                    out.push("  %curdle_swn_${this_sw}_${ti} = xor i32 %curdle_swcs_${this_sw}_${ti}, ${td}")
+                    out.push("  store i32 %curdle_swn_${this_sw}_${ti}, ptr %curdle_st_slot, align 4")
+                    out.push("  br label %curdle_disp")
+                    ti += 1
+                }
+                continue
+            }
+        }
+
+        out.push(line.clone())
+        if !spill_regs.is_empty() {
+            if extract_ssa_def(line) is .Some(dname) {
+                if lookup_spill_index(spill_regs, dname) is .Some(sidx) {
+                    if spill_def_units[sidx] == cur_u {
+                        let st_line = "  store ${spill_types[sidx]} ${dname}, ptr %curdle_sp_${sidx}"
+                        if is_phi_line {
+                            pending_phi_stores.push(st_line)
+                        } else {
+                            out.push(st_line)
+                        }
+                    }
+                }
+            }
+        }
+        bi += 1
+    }
+
+    out.push(fn_lines[last_idx].clone())
+    (out, .Flattened)
+}
+

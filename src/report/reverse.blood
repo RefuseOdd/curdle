@@ -1,0 +1,272 @@
+namespace curdle
+
+priv fn resolve_symbol_name(
+    raw_sym: str,
+    ir_syms: Vec<SymbolEntry>,
+    src_syms: Vec<SymbolEntry>,
+) -> str {
+    let cur = raw_sym.clone()
+    for e in ir_syms {
+        if cur == e.obfuscated {
+            cur = e.original.clone()
+            break
+        }
+    }
+    for e in src_syms {
+        if cur.contains(e.obfuscated) {
+            cur = cur.replace(e.obfuscated, e.original)
+        }
+    }
+    cur
+}
+
+priv fn split_ws_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = line.len()
+    while i < n {
+        while i < n && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '\r') {
+            i += 1
+        }
+        if i >= n {
+            break
+        }
+        let start = i
+        while i < n && line.byte(i) != ' ' && line.byte(i) != '\t' && line.byte(i) != '\r' {
+            i += 1
+        }
+        out.push(line[start..i].clone())
+    }
+    out
+}
+
+pub fn parse_linker_map(
+    raw: str,
+    ir_syms: Vec<SymbolEntry>,
+    src_syms: Vec<SymbolEntry>,
+) -> Vec<AddrEntry> {
+    let out: Vec<AddrEntry> = []
+    let base_addr: u64 = 0
+    let in_publics = false
+    let is_elf_lld = false
+
+    for line in raw.lines() {
+        let t = line.trim()
+        if t.starts_with("Preferred load address is ") {
+            let hex_part = t[26..t.len()].trim()
+            if parse_hex_u64(hex_part) is .Some(b) {
+                base_addr = b
+            }
+            continue
+        }
+        if t.contains("Publics by Value") {
+            in_publics = true
+            continue
+        }
+        if t.contains("VMA") && t.contains("LMA") && t.contains("Symbol") {
+            is_elf_lld = true
+            continue
+        }
+        if in_publics {
+            if t.starts_with("0001:") {
+                let toks = split_ws_tokens(t)
+                if toks.len() >= 3 {
+                    let sym = toks[1]
+                    if parse_hex_u64(toks[2]) is .Some(va) {
+                        if va >= base_addr {
+                            let rva = va - base_addr
+                            let resolved = resolve_symbol_name(sym, ir_syms, src_syms)
+                            out.push(AddrEntry { rva: rva, symbol: resolved })
+                        }
+                    }
+                }
+            }
+            continue
+        }
+        if is_elf_lld {
+            let toks = split_ws_tokens(t)
+            if toks.len() >= 5 {
+                let sym = toks[4]
+                if !sym.starts_with(".") && !sym.contains(":(") && !sym.contains("=") {
+                    if parse_hex_u64(toks[0]) is .Some(vma) {
+                        if vma > 0 {
+                            let resolved = resolve_symbol_name(sym, ir_syms, src_syms)
+                            out.push(AddrEntry { rva: vma, symbol: resolved })
+                        }
+                    }
+                }
+            }
+            continue
+        }
+        if t.starts_with("0x") {
+            let toks = split_ws_tokens(t)
+            if toks.len() == 2 {
+                let sym = toks[1]
+                if !sym.starts_with(".") && !sym.starts_with("0x") && !sym.contains("=") {
+                    if parse_hex_u64(toks[0]) is .Some(va) {
+                        if va > 0 {
+                            let resolved = resolve_symbol_name(sym, ir_syms, src_syms)
+                            out.push(AddrEntry { rva: va, symbol: resolved })
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn lookup_addr(addrs: Vec<AddrEntry>, target: u64) -> Option<(str, u64)> {
+    let best_sym = ""
+    let best_rva: u64 = 0
+    let found = false
+    for e in addrs {
+        if e.rva <= target {
+            if !found || e.rva >= best_rva {
+                best_rva = e.rva
+                best_sym = e.symbol.clone()
+                found = true
+            }
+        }
+    }
+    if found && target - best_rva < 65536 {
+        return .Some((best_sym, target - best_rva))
+    }
+    .None
+}
+
+priv fn extract_preceding_module(text: str, plus_pos: u64) -> str {
+    let end = plus_pos
+    while end > 0 && (text.byte(end - 1) == ' ' || text.byte(end - 1) == '\t') {
+        end -= 1
+    }
+    let start = end
+    while start > 0 {
+        let b = text.byte(start - 1)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '(' || b == '[' || b == ',' {
+            break
+        }
+        start -= 1
+    }
+    if start >= end {
+        return ""
+    }
+    basename_of(text[start..end].clone())
+}
+
+priv fn annotate_crash_offsets(binary_name: str, addrs: Vec<AddrEntry>, text: str, color: bool) -> str {
+    if addrs.is_empty() || !text.contains("+0x") {
+        return text.clone()
+    }
+    let expected_mod = basename_of(binary_name)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if i + 3 < n && text.byte(i) == '+' && text.byte(i + 1) == '0' && (text.byte(i + 2) == 'x' || text.byte(i + 2) == 'X') {
+            let j = i + 3
+            while j < n && (hex_digit_val(text.byte(j)) is .Some(_)) {
+                j += 1
+            }
+            let tok = text[i..j]
+            out.push_str(tok)
+            let mod_matches = if expected_mod.is_empty() {
+                true
+            } else {
+                let prev_mod = extract_preceding_module(text, i)
+                !prev_mod.is_empty() && ascii_eq_ignore_case(prev_mod, expected_mod)
+            }
+            if mod_matches && j > i + 3 {
+                if parse_hex_u64(text[(i + 3)..j]) is .Some(off) {
+                    if lookup_addr(addrs, off) is .Some(hit) {
+                        let (sym, delta) = hit
+                        let label = "[${sym}+0x${format_hex_u64(delta)}]"
+                        out.push_byte(' ')
+                        out.push_str(c_cyan(color, label))
+                    }
+                }
+            }
+            i = j
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+pub fn reverse_text_styled(map: SymbolMap, input: str, color: bool) -> str {
+    let out = input.clone()
+    for entry in map.ir_symbols {
+        out = out.replace(entry.obfuscated, entry.original)
+    }
+    for entry in map.symbols {
+        out = out.replace(entry.obfuscated, entry.original)
+    }
+    annotate_crash_offsets(map.binary_name, map.addresses, out, color)
+}
+
+pub fn reverse_text(map: SymbolMap, input: str) -> str {
+    reverse_text_styled(map, input, false)
+}
+
+pub fn load_symbol_map(path: str) -> SymbolMap needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw = std.sys.Fs.read_text(path)?
+    std.json.decode<SymbolMap>(raw)?
+}
+
+test "reverses obfuscated stack trace and filters unrelated dll offsets" {
+    let entries: Vec<SymbolEntry> = []
+    entries.push(SymbolEntry {
+        obfuscated: "_c1234567890abcdef",
+        original: "app.auth.verify_token",
+    })
+    let ir_entries: Vec<SymbolEntry> = []
+    ir_entries.push(SymbolEntry {
+        obfuscated: "_c9999999999999999",
+        original: "blood$$app_app.secret$$1",
+    })
+    let addrs: Vec<AddrEntry> = []
+    addrs.push(AddrEntry { rva: 4096, symbol: "app.auth.verify_token" })
+    addrs.push(AddrEntry { rva: 4352, symbol: "app.main" })
+
+    let map = make_symbol_map("deadbeef12345678", "app.exe", "abc", move entries, move ir_entries, move addrs)
+    let log = "trap 101 at _c1234567890abcdef / _c9999999999999999\n  #0 app.exe+0x1018\n  #1 ntdll.dll+0x1018\n"
+    let decoded = reverse_text(map, log)
+    assert decoded.contains("app.auth.verify_token")
+    assert decoded.contains("blood$$app_app.secret$$1")
+    assert decoded.contains("app.exe+0x1018 [app.auth.verify_token+0x18]")
+    assert !decoded.contains("ntdll.dll+0x1018 [")
+}
+
+test "parses windows and linux lld linker maps and resolves obfuscated symbols" {
+    let raw_win = """
+         Preferred load address is 0000000140000000
+          Address         Publics by Value              Rva+Base               Lib:Object
+         0001:00000000       _c1111111111111111         0000000140001000     shard.o
+         0001:00000040       main                       0000000140001040     shard.o
+        """
+    let ir_syms: Vec<SymbolEntry> = []
+    ir_syms.push(SymbolEntry { obfuscated: "_c1111111111111111", original: "blood$$app_app._c2222222222222222$$1" })
+    let src_syms: Vec<SymbolEntry> = []
+    src_syms.push(SymbolEntry { obfuscated: "_c2222222222222222", original: "check_key" })
+
+    let win_addrs = parse_linker_map(raw_win, ir_syms, src_syms)
+    assert win_addrs.len() == 2
+    assert win_addrs[0].rva == 4096
+    assert win_addrs[0].symbol == "blood$$app_app.check_key$$1"
+    assert win_addrs[1].rva == 4160
+
+    let raw_linux = """
+             VMA              LMA     Size Align Out     In      Symbol
+            1000             1000       80     1 .text
+            1000             1000       40     1         shard.o:(.text)
+            1000             1000       20     1                 _c1111111111111111
+            1020             1020       20     1                 main
+        """
+    let lin_addrs = parse_linker_map(raw_linux, ir_syms, src_syms)
+    assert lin_addrs.len() == 2
+    assert lin_addrs[0].rva == 4096
+    assert lin_addrs[0].symbol == "blood$$app_app.check_key$$1"
+    assert lin_addrs[1].rva == 4128
+}

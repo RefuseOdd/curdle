@@ -1,0 +1,307 @@
+namespace curdle
+
+pub struct VmResult {
+    pub lines: Vec<str>,
+    pub ok: bool,
+    pub error: str,
+}
+
+priv struct VmInstr {
+    pub op: u64,
+    pub w1: i64,
+    pub w2: i64,
+    pub w3: i64,
+    pub patch_lbl1: str,
+    pub patch_lbl3: str,
+}
+
+priv struct VmParam {
+    pub ty: str,
+    pub reg: str,
+}
+
+priv fn vm_int_bits(ty: str) -> Option<u64> {
+    match ty {
+        "i1" => .Some(1),
+        "i8" => .Some(8),
+        "i16" => .Some(16),
+        "i32" => .Some(32),
+        "i64" => .Some(64),
+        _ => .None,
+    }
+}
+
+priv fn vm_width_mask(bits: u64) -> i64 {
+    match bits {
+        1 => 1,
+        8 => 255,
+        16 => 65535,
+        32 => 4294967295,
+        _ => -1,
+    }
+}
+
+priv fn vm_derive_u64(seed: str, fn_name: str, tag_name: str) -> u64 {
+    let tag = std.crypto.hmac_sha256(
+        std.bytes.of_str(seed),
+        std.bytes.of_str("vm:${fn_name}:${tag_name}"),
+    )
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        v = v | (tag[i].to_u64() << (i * 8))
+        i += 1
+    }
+    v
+}
+
+priv fn vm_build_opcode_perm(seed: str, fn_name: str) -> Vec<u64> {
+    let n: u64 = 35
+    let perm: Vec<u64> = []
+    let i: u64 = 0
+    while i < n {
+        perm.push(i)
+        i += 1
+    }
+    let k = n
+    while k > 1 {
+        k -= 1
+        let r = vm_derive_u64(seed, fn_name, "perm:${k}") % (k + 1)
+        let tmp = perm[k]
+        perm[k] = perm[r]
+        perm[r] = tmp
+    }
+    perm
+}
+
+@overflow(wrap)
+priv fn vm_keystream(k_mul: u64, k_lane: u64, k_seed: u64, k_mix: u64, pc: u64, lane: u64) -> u64 {
+    let x = pc * k_mul + lane * k_lane + k_seed
+    let y = x ^ (x >> 17)
+    y * k_mix
+}
+
+priv fn vm_parse_header(header: str) -> Option<(str, Vec<VmParam>)> {
+    if header.contains("returns_twice") || header.contains("sret(") || header.contains("...") {
+        return .None
+    }
+    let at_pos = header.find("@") catch { NotFound => return .None }
+    let before_at = header[0..at_pos].trim()
+    let ret_parts = before_at.split(" ")
+    let ret_ty = ""
+    let ri = ret_parts.len()
+    while ri > 0 {
+        ri -= 1
+        let tok = ret_parts[ri].trim()
+        if tok.is_empty() {
+            continue
+        }
+        if tok == "void" || (vm_int_bits(tok) is .Some(_)) {
+            ret_ty = tok.clone()
+            break
+        }
+        if tok == "noundef" || tok == "signext" || tok == "zeroext" {
+            continue
+        }
+        return .None
+    }
+    if ret_ty.is_empty() {
+        return .None
+    }
+
+    let lp = header.find_from("(", at_pos) catch { NotFound => return .None }
+    let rp = header.find_from(")", lp + 1) catch { NotFound => return .None }
+    let p_str = header[(lp + 1)..rp].trim()
+    let params: Vec<VmParam> = []
+    if !p_str.is_empty() {
+        let p_items = p_str.split(",")
+        for item in p_items {
+            let t = item.trim()
+            let toks = t.split(" ")
+            let p_ty = ""
+            let p_reg = ""
+            for tk in toks {
+                let s = tk.trim()
+                if s.is_empty() {
+                    continue
+                }
+                if p_ty.is_empty() {
+                    if vm_int_bits(s) is .Some(_) {
+                        p_ty = s.clone()
+                    } else {
+                        return .None
+                    }
+                } else if s.starts_with("%") {
+                    p_reg = s.clone()
+                }
+            }
+            if p_ty.is_empty() || p_reg.is_empty() {
+                return .None
+            }
+            params.push(VmParam { ty: p_ty, reg: p_reg })
+        }
+    }
+    if params.len() > 16 {
+        return .None
+    }
+    .Some((ret_ty, params))
+}
+
+priv fn vm_lookup_str(xs: Vec<str>, name: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < xs.len() {
+        if xs[i] == name {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn vm_alloc_reg(mut reg_names: Vec<str>, name: str) -> u64 {
+    if vm_lookup_str(reg_names, name) is .Some(idx) {
+        return idx
+    }
+    let idx = reg_names.len()
+    reg_names.push(name.clone())
+    idx
+}
+
+priv fn vm_new_tmp_reg(mut reg_names: Vec<str>) -> u64 {
+    let idx = reg_names.len()
+    reg_names.push("")
+    idx
+}
+
+priv fn vm_resolve_operand(
+    op_str: str,
+    alias_names: Vec<str>,
+    alias_regs: Vec<u64>,
+    mut reg_names: Vec<str>,
+    mut code: Vec<VmInstr>,
+) -> Option<u64> {
+    let t = op_str.trim()
+    if t.starts_with("%") {
+        if vm_lookup_str(alias_names, t) is .Some(ai) {
+            return .Some(alias_regs[ai])
+        }
+        return vm_lookup_str(reg_names, t)
+    }
+    let imm: i64 = if t == "true" {
+        1
+    } else if t == "false" || t == "undef" || t == "poison" {
+        0
+    } else {
+        let .Some(v) = parse_i64_literal(t) else { return .None }
+        v
+    }
+    let dst = vm_new_tmp_reg(mut reg_names)
+    code.push(VmInstr {
+        op: 1,
+        w1: dst.to_i64(),
+        w2: 0,
+        w3: imm,
+        patch_lbl1: "",
+        patch_lbl3: "",
+    })
+    .Some(dst)
+}
+
+priv fn vm_emit_mask(bits: u64, reg: u64, mut reg_names: Vec<str>, mut code: Vec<VmInstr>) -> u64 {
+    if bits >= 64 {
+        return reg
+    }
+    let mreg = vm_new_tmp_reg(mut reg_names)
+    code.push(VmInstr {
+        op: 1,
+        w1: mreg.to_i64(),
+        w2: 0,
+        w3: vm_width_mask(bits),
+        patch_lbl1: "",
+        patch_lbl3: "",
+    })
+    let out = vm_new_tmp_reg(mut reg_names)
+    code.push(VmInstr {
+        op: 11,
+        w1: out.to_i64(),
+        w2: reg.to_i64(),
+        w3: mreg.to_i64(),
+        patch_lbl1: "",
+        patch_lbl3: "",
+    })
+    out
+}
+
+priv fn vm_emit_sext(bits: u64, reg: u64, mut reg_names: Vec<str>, mut code: Vec<VmInstr>) -> u64 {
+    if bits >= 64 {
+        return reg
+    }
+    let out = vm_new_tmp_reg(mut reg_names)
+    code.push(VmInstr {
+        op: 27,
+        w1: out.to_i64(),
+        w2: reg.to_i64(),
+        w3: bits.to_i64(),
+        patch_lbl1: "",
+        patch_lbl3: "",
+    })
+    out
+}
+
+priv fn vm_binop_code(mnem: str) -> Option<(u64, bool)> {
+    match mnem {
+        "add" => .Some((4, false)),
+        "sub" => .Some((5, false)),
+        "mul" => .Some((6, false)),
+        "udiv" => .Some((7, false)),
+        "sdiv" => .Some((8, true)),
+        "urem" => .Some((9, false)),
+        "srem" => .Some((10, true)),
+        "and" => .Some((11, false)),
+        "or" => .Some((12, false)),
+        "xor" => .Some((13, false)),
+        "shl" => .Some((14, false)),
+        "lshr" => .Some((15, false)),
+        "ashr" => .Some((16, true)),
+        _ => .None,
+    }
+}
+
+priv fn vm_icmp_code(pred: str) -> Option<(u64, bool)> {
+    match pred {
+        "eq" => .Some((17, false)),
+        "ne" => .Some((18, false)),
+        "ult" => .Some((19, false)),
+        "ule" => .Some((20, false)),
+        "ugt" => .Some((21, false)),
+        "uge" => .Some((22, false)),
+        "slt" => .Some((23, true)),
+        "sle" => .Some((24, true)),
+        "sgt" => .Some((25, true)),
+        "sge" => .Some((26, true)),
+        _ => .None,
+    }
+}
+
+priv fn vm_ov_kind(rhs: str) -> Option<(u64, u64)> {
+    if rhs.contains("@llvm.uadd.with.overflow.i64(") { return .Some((0, 64)) }
+    if rhs.contains("@llvm.usub.with.overflow.i64(") { return .Some((1, 64)) }
+    if rhs.contains("@llvm.umul.with.overflow.i64(") { return .Some((2, 64)) }
+    if rhs.contains("@llvm.sadd.with.overflow.i64(") { return .Some((3, 64)) }
+    if rhs.contains("@llvm.ssub.with.overflow.i64(") { return .Some((4, 64)) }
+    if rhs.contains("@llvm.smul.with.overflow.i64(") { return .Some((5, 64)) }
+    if rhs.contains("@llvm.uadd.with.overflow.i32(") { return .Some((6, 32)) }
+    if rhs.contains("@llvm.usub.with.overflow.i32(") { return .Some((7, 32)) }
+    if rhs.contains("@llvm.umul.with.overflow.i32(") { return .Some((8, 32)) }
+    if rhs.contains("@llvm.sadd.with.overflow.i32(") { return .Some((9, 32)) }
+    if rhs.contains("@llvm.ssub.with.overflow.i32(") { return .Some((10, 32)) }
+    if rhs.contains("@llvm.smul.with.overflow.i32(") { return .Some((11, 32)) }
+    .None
+}
+
+priv fn vm_strip_trailing_meta(s: str) -> str {
+    let t = s.trim()
+    let pos = t.find(", !") catch { NotFound => return t.clone() }
+    t[0..pos].trim().clone()
+}
+

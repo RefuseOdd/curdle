@@ -1,0 +1,197 @@
+namespace curdle
+
+priv fn apply_mba_and_const_hiding(
+    fn_name: str,
+    move fn_lines: Vec<str>,
+    seed: str,
+    mut mba_count: u64,
+    mut const_count: u64,
+) -> Vec<str> {
+    if fn_lines.len() < 4 {
+        return fn_lines
+    }
+    let header = fn_lines[0]
+    if header.contains("returns_twice") {
+        return fn_lines
+    }
+
+    let out: Vec<str> = []
+    out.push(strip_pure_mem_attrs(header))
+
+    let uid: u64 = 0
+    let i: u64 = 1
+    let last_idx = fn_lines.len() - 1
+    while i < last_idx {
+        let line = strip_pure_mem_attrs(fn_lines[i])
+        let t = line.trim()
+
+        if t.starts_with("%") && !t.contains("with.overflow") && !t.starts_with("%curdle_") {
+            let eq = t.find(" = ") catch { NotFound => 0 }
+            if eq > 1 {
+                let dst = t[0..eq].trim()
+                let rhs = t[(eq + 3)..t.len()].trim()
+
+                let is_i64 = rhs.contains(" i64 ")
+                let is_i32 = !is_i64 && rhs.contains(" i32 ")
+                let ty = if is_i64 { "i64" } else { "i32" }
+
+                let is_xor = rhs.starts_with("xor ${ty} ")
+                let is_add = rhs.starts_with("add ${ty} ") || rhs.starts_with("add nsw ${ty} ") || rhs.starts_with("add nuw ${ty} ")
+                let is_sub = rhs.starts_with("sub ${ty} ") || rhs.starts_with("sub nsw ${ty} ") || rhs.starts_with("sub nuw ${ty} ")
+
+                if (is_i64 || is_i32) && (is_xor || is_add || is_sub) {
+                    let ty_pos = rhs.find("${ty} ") catch { NotFound => 0 }
+                    let ops = rhs[(ty_pos + 4)..rhs.len()].trim()
+                    let comma = ops.find(", ") catch { NotFound => 0 }
+                    if comma > 0 {
+                        let a = ops[0..comma].trim()
+                        let b = ops[(comma + 2)..ops.len()].trim()
+                        if a.starts_with("%") && !b.contains(" ") {
+                            let h = "%curdle_mh_${uid}"
+                            out.push("  ${h} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} ${a})")
+                            if is_xor {
+                                out.push("  %curdle_mo_${uid} = or ${ty} ${h}, ${b}")
+                                out.push("  %curdle_mn_${uid} = and ${ty} ${h}, ${b}")
+                                out.push("  %curdle_mnh_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mn_${uid})")
+                                out.push("  ${dst} = sub ${ty} %curdle_mo_${uid}, %curdle_mnh_${uid}")
+                            } else if is_add {
+                                out.push("  %curdle_mx_${uid} = xor ${ty} ${h}, ${b}")
+                                out.push("  %curdle_mn_${uid} = and ${ty} ${h}, ${b}")
+                                out.push("  %curdle_ms_${uid} = shl ${ty} %curdle_mn_${uid}, 1")
+                                out.push("  ${dst} = add ${ty} %curdle_mx_${uid}, %curdle_ms_${uid}")
+                            } else {
+                                out.push("  %curdle_mx_${uid} = xor ${ty} ${h}, ${b}")
+                                out.push("  %curdle_mna_${uid} = xor ${ty} ${h}, -1")
+                                out.push("  %curdle_mn_${uid} = and ${ty} %curdle_mna_${uid}, ${b}")
+                                out.push("  %curdle_ms_${uid} = shl ${ty} %curdle_mn_${uid}, 1")
+                                out.push("  ${dst} = sub ${ty} %curdle_mx_${uid}, %curdle_ms_${uid}")
+                            }
+                            uid += 1
+                            mba_count += 1
+                            i += 1
+                            continue
+                        }
+                    }
+                } else if rhs.starts_with("icmp ") && (rhs.contains(" i64 ") || rhs.contains(" i32 ")) {
+                    let cmp_ty = if rhs.contains(" i64 ") { "i64" } else { "i32" }
+                    let ty_pos = rhs.find(" ${cmp_ty} ") catch { NotFound => 0 }
+                    let pred_part = rhs[0..ty_pos]
+                    let ops = rhs[(ty_pos + 5)..rhs.len()].trim()
+                    let comma = ops.find(", ") catch { NotFound => 0 }
+                    if comma > 0 {
+                        let lhs = ops[0..comma].trim()
+                        let rhs_op = ops[(comma + 2)..ops.len()].trim()
+                        if lhs.starts_with("%") {
+                            if parse_i64_literal(rhs_op) is .Some(cval) {
+                                if cval > 255 || cval < -255 {
+                                    let raw_mask = derive_u64_mask(seed, fn_name, uid)
+                                    let mask = if cmp_ty == "i64" {
+                                        raw_mask.to_i64()
+                                    } else {
+                                        (raw_mask & 0x3fffffff).to_i64()
+                                    }
+                                    let part1 = cval ^ mask
+                                    out.push("  %curdle_ch_${uid} = call ${cmp_ty} asm sideeffect \"\", \"=r,0\"(${cmp_ty} ${part1})")
+                                    out.push("  %curdle_cv_${uid} = xor ${cmp_ty} %curdle_ch_${uid}, ${mask}")
+                                    out.push("  ${dst} = ${pred_part} ${cmp_ty} ${lhs}, %curdle_cv_${uid}")
+                                    uid += 1
+                                    const_count += 1
+                                    i += 1
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (t.starts_with("switch i64 %") || t.starts_with("switch i32 %")) && t.ends_with("[") {
+            let sw_ty = if t.starts_with("switch i64 ") { "i64" } else { "i32" }
+            let val_rest = t[11..t.len()]
+            let comma = val_rest.find(",") catch { NotFound => 0 }
+            if comma > 1 {
+                let sw_val = val_rest[0..comma].trim()
+                let tail_after_val = val_rest[comma..val_rest.len()]
+                if sw_val.starts_with("%") && !sw_val.starts_with("%curdle_st") {
+                    let close_idx = i + 1
+                    let found_close = false
+                    let has_large_const = false
+                    let all_cases_ok = true
+                    while close_idx < last_idx {
+                        let cl = fn_lines[close_idx].trim()
+                        if cl == "]" || cl.starts_with("],") {
+                            found_close = true
+                            break
+                        }
+                        if cl.starts_with("${sw_ty} ") {
+                            let c_comma = cl.find(",") catch { NotFound => 0 }
+                            if c_comma > 4 {
+                                let c_str = cl[4..c_comma].trim()
+                                if parse_i64_literal(c_str) is .Some(cv) {
+                                    if cv > 255 || cv < -255 {
+                                        has_large_const = true
+                                    }
+                                } else {
+                                    all_cases_ok = false
+                                    break
+                                }
+                            } else {
+                                all_cases_ok = false
+                                break
+                            }
+                        } else if !cl.is_empty() {
+                            all_cases_ok = false
+                            break
+                        }
+                        close_idx += 1
+                    }
+                    if found_close && has_large_const && all_cases_ok {
+                        let raw_mask = derive_u64_mask(seed, fn_name, uid + 0x5357)
+                        let mask = if sw_ty == "i64" {
+                            raw_mask.to_i64()
+                        } else {
+                            (raw_mask & 0x3fffffff).to_i64()
+                        }
+                        if mask == 0 {
+                            mask = 0x13572468
+                        }
+                        out.push("  %curdle_swm_${uid} = call ${sw_ty} asm sideeffect \"\", \"=r,0\"(${sw_ty} ${mask})")
+                        out.push("  %curdle_swv_${uid} = xor ${sw_ty} ${sw_val}, %curdle_swm_${uid}")
+                        out.push("  switch ${sw_ty} %curdle_swv_${uid}${tail_after_val}")
+                        let ci = i + 1
+                        while ci < close_idx {
+                            let cl = fn_lines[ci].trim()
+                            if cl.starts_with("${sw_ty} ") {
+                                let c_comma = cl.find(",") catch { NotFound => 0 }
+                                let c_str = cl[4..c_comma].trim()
+                                let c_rest = cl[c_comma..cl.len()]
+                                if parse_i64_literal(c_str) is .Some(cv) {
+                                    let enc_c = cv ^ mask
+                                    out.push("    ${sw_ty} ${enc_c}${c_rest}")
+                                    const_count += 1
+                                } else {
+                                    out.push(fn_lines[ci].clone())
+                                }
+                            } else {
+                                out.push(fn_lines[ci].clone())
+                            }
+                            ci += 1
+                        }
+                        out.push(fn_lines[close_idx].clone())
+                        uid += 1
+                        i = close_idx + 1
+                        continue
+                    }
+                }
+            }
+        }
+
+        out.push(line)
+        i += 1
+    }
+
+    out.push(fn_lines[last_idx].clone())
+    out
+}
+

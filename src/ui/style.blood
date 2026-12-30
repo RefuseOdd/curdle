@@ -1,0 +1,81 @@
+namespace curdle
+
+@derive(Copy, std.Eq)
+pub struct UiCtx {
+    pub tty: bool,
+    pub color: bool,
+}
+
+pub fn plain_ui() -> UiCtx {
+    UiCtx { tty: false, color: false }
+}
+
+pub fn detect_ui_ctx() -> UiCtx needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if std.sys.Env.var("NO_COLOR") is .Some(v) {
+        if !v.is_empty() {
+            return plain_ui()
+        }
+    }
+    let tty = std.sys.Stdio.is_tty(1)
+    let color = std.sys.ColorMode.Auto.is_enabled(1)
+    UiCtx { tty: tty, color: color }
+}
+
+pub fn c_bold(color: bool, s: str) -> str {
+    if color { "\x1b[1m${s}\x1b[0m" } else { s.clone() }
+}
+
+pub fn c_dim(color: bool, s: str) -> str {
+    if color { "\x1b[90m${s}\x1b[0m" } else { s.clone() }
+}
+
+pub fn c_red(color: bool, s: str) -> str {
+    if color { "\x1b[1;31m${s}\x1b[0m" } else { s.clone() }
+}
+
+pub fn c_green(color: bool, s: str) -> str {
+    if color { "\x1b[1;32m${s}\x1b[0m" } else { s.clone() }
+}
+
+pub fn c_yellow(color: bool, s: str) -> str {
+    if color { "\x1b[33m${s}\x1b[0m" } else { s.clone() }
+}
+
+pub fn c_cyan(color: bool, s: str) -> str {
+    if color { "\x1b[36m${s}\x1b[0m" } else { s.clone() }
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    let rem = width - s.len()
+    let i: u64 = 0
+    while i < rem {
+        out.push_byte(' ')
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn format_bytes_human(n: u64) -> str {
+    if n >= 1048576 {
+        let mb = n / 1048576
+        let tenths = ((n % 1048576) * 10) / 1048576
+        return "${mb}.${tenths} MiB"
+    }
+    if n >= 1024 {
+        let kb = n / 1024
+        let tenths = ((n % 1024) * 10) / 1024
+        return "${kb}.${tenths} KiB"
+    }
+    "${n} B"
+}
+
+test "format_bytes_human formats bytes kib and mib" {
+    assert format_bytes_human(512) == "512 B"
+    assert format_bytes_human(1536) == "1.5 KiB"
+    assert format_bytes_human(1048576) == "1.0 MiB"
+}
