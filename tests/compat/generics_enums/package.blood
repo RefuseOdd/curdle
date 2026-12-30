@@ -1,0 +1,6 @@
+Package {
+    name: "generics_enums"
+    version: "0.1.0"
+    entry: "generics_enums.main"
+    src: "src"
+}

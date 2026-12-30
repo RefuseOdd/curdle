@@ -559,3 +559,26 @@ priv fn rewrite_block_interpolations(lit: str, rename_list: Vec<SymbolEntry>, co
     out.to_str() catch { std.Malformed { .. } => lit.clone() }
 }
 
+test "rewrite_string_interpolations encrypts static chunks and skips borrowed branch literals inside expr" {
+    let renames: Vec<SymbolEntry> = []
+    let consts: Vec<str> = []
+    let idx: u64 = 0
+    let enc: u64 = 0
+    let skip: u64 = 0
+    let out = rewrite_string_interpolations(
+        "\"prefix-$${if c { args[0] } else { \"FALLBACK\" }}\"",
+        renames,
+        consts,
+        true,
+        true,
+        "seed-interp",
+        mut idx,
+        mut enc,
+        mut skip,
+    )
+    assert out.contains("\"FALLBACK\"")
+    assert !out.contains("prefix-")
+    assert enc >= 1
+    assert skip == 1
+}
+

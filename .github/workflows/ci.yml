@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  verify:
+  verify-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,69 +36,132 @@ jobs:
           ./curdle build --preset hardened --rename-pub -o curdle-hardened
           ./curdle inspect curdle-hardened --max-paths 4 --max-markers 4 --json > /dev/null
 
-      - name: End-to-end VM and match-arm leak test
+      - name: Run compatibility corpus (Linux)
         run: |
-          mkdir -p /tmp/e2e/src
-          printf 'Package {\n    name: "e2e"\n    version: "0.1.0"\n    entry: "e2e.main"\n    src: "src"\n}\n' > /tmp/e2e/package.blood
-          cat << 'EOF' > /tmp/e2e/src/main.blood
-          namespace e2e
+          set -euo pipefail
+          CURDLE="$GITHUB_WORKSPACE/curdle"
+          TMP_BASE="/tmp/curdle-compat"
+          rm -rf "$TMP_BASE"
+          cp -r "$GITHUB_WORKSPACE/tests/compat" "$TMP_BASE"
 
-          priv fn mix_key(x: u64) -> u64 {
-              let a = x ^ 0x1337c0de
-              a.wrapping_add(42)
-          }
+          cd "$TMP_BASE/license_vm"
+          "$CURDLE" explain --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --json > /dev/null
+          "$CURDLE" verify --preset standard --protect check --case "ADMINKEY" --case "OOB"
+          "$CURDLE" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "OOB" --case "" --seeds 2
+          "$CURDLE" build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o license_vm-obf
+          "$CURDLE" inspect license_vm-obf --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING
 
-          priv fn byte_at(k: str, idx: u64) -> u8 {
-              k.byte(idx)
-          }
+          cd "$TMP_BASE/checked_math"
+          "$CURDLE" verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8" --seeds 2
 
-          priv fn check_str_vm(k: str) -> bool {
-              if k.len() < 4 || k.len() > 64 {
-                  return false
-              }
-              let acc = mix_key(byte_at(k, 0).to_u64())
-              let b0: u8 = byte_at(k, 0) + 1
-              acc != 0 && b0 == 66
-          }
+          cd "$TMP_BASE/multi_ns"
+          "$CURDLE" explain --json > /dev/null
+          "$CURDLE" verify --case "hit" --case "miss"
+          "$CURDLE" build --preset hardened -o my_app-obf
+          "$CURDLE" inspect my_app-obf --fail-on-leak --max-paths 0 --deny AUTH-BANNER-SECRET-42
 
-          priv fn check(k: str) -> u8 {
-              match k {
-                  "ADMINKEY" => 1,
-                  "ROOTPASS" => 2,
-                  "OPERATOR" => 3,
-                  "MATCH-ARM-SECRET-9981" => 4,
-                  _ => 0,
-              }
-          }
+          cd "$TMP_BASE/generics_enums"
+          "$CURDLE" verify --preset hardened --rename-pub --case "TAG" --case "NUM" --case "BAD" --case "OTHER"
+          "$CURDLE" build --preset hardened --rename-pub -o generics-obf
+          "$CURDLE" inspect generics-obf --fail-on-leak --max-paths 0 --deny ENUM-PAYLOAD-SECRET-77
 
-          pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-              let args = std.os.args()
-              let k = if args.len() > 0 { args[0] } else { "fallback" }
-              if k == "OOB" {
-                  let _ = byte_at("hi", 99)
-              }
-              let k2 = match args.len() { 0 => "match-fallback", _ => args[0] }
-              let m = mix_key(7)
-              let ok = check(k)
-              let vstr = check_str_vm(k)
-              let direct: u8 = match k {
-                  "MAINKEY8" => 9,
-                  "MAIN-ARM-SECRET-7777" => 8,
-                  _ => 0,
-              }
-              let branch = match ok {
-                  1 => if direct == 0 { "ARMTHENBODY" } else { "ARMELSEBODY" },
-                  _ => "ARMDEFBODY",
-              }
-              let opt: Option<str> = if k == "fallback" { .None } else { .Some(k.clone()) }
-              let miss = if opt is .None { "LICENSESECRETMISSING" } else { "PRESENT" }
-              std.sys.Stdio.eprintln("${m}:${ok}:${vstr}:${direct}:${branch}:${miss}:${k2}")
-              0
-          }
-          EOF
-          cd /tmp/e2e
-          "$GITHUB_WORKSPACE/curdle" explain --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --json
-          "$GITHUB_WORKSPACE/curdle" verify --preset standard --protect check --case "ADMINKEY" --case "OOB"
-          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "OOB" --case "" --seeds 2
-          "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o e2e-obf
-          "$GITHUB_WORKSPACE/curdle" inspect e2e-obf --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod "https://api.github.com/repos/anomalyco/blood/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -like "*windows-x86_64.zip" } | Select-Object -First 1
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "blood-win.zip"
+          Expand-Archive -Path "blood-win.zip" -DestinationPath "C:\blood" -Force
+          $exe = Get-ChildItem -Path "C:\blood" -Filter "blood.exe" -Recurse | Select-Object -First 1
+          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check, test, and build Curdle (Windows)
+        shell: pwsh
+        run: |
+          blood --version
+          blood check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood build --release -o curdle.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\curdle.exe verify --preset hardened -- --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run compatibility corpus (Windows)
+        shell: pwsh
+        run: |
+          $curdle = Join-Path $env:GITHUB_WORKSPACE "curdle.exe"
+          $tmpBase = Join-Path $env:TEMP "curdle-compat-win"
+          if (Test-Path $tmpBase) { Remove-Item -Recurse -Force $tmpBase }
+          Copy-Item -Recurse (Join-Path $env:GITHUB_WORKSPACE "tests\compat") $tmpBase
+
+          Push-Location (Join-Path $tmpBase "license_vm")
+          & $curdle explain --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle verify --preset standard --protect check --case "ADMINKEY" --case "OOB"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "OOB" --seeds 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o license_vm-obf.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle inspect license_vm-obf.exe --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+          Push-Location (Join-Path $tmpBase "checked_math")
+          & $curdle verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8" --seeds 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+          Push-Location (Join-Path $tmpBase "multi_ns")
+          & $curdle explain --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle verify --case "hit" --case "miss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle build --preset hardened -o my_app-obf.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle inspect my_app-obf.exe --fail-on-leak --max-paths 0 --deny AUTH-BANNER-SECRET-42
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+          Push-Location (Join-Path $tmpBase "generics_enums")
+          & $curdle verify --preset hardened --rename-pub --case "TAG" --case "NUM" --case "BAD" --case "OTHER"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle build --preset hardened --rename-pub -o generics-obf.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle inspect generics-obf.exe --fail-on-leak --max-paths 0 --deny ENUM-PAYLOAD-SECRET-77
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+  verify-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check, test, and verify Curdle (macOS)
+        run: |
+          set -euo pipefail
+          blood --version
+          blood check
+          blood test
+          blood build --release -o curdle
+          ./curdle verify --preset hardened -- --help
+
+          TMP_BASE="/tmp/curdle-compat-mac"
+          rm -rf "$TMP_BASE"
+          cp -r "$GITHUB_WORKSPACE/tests/compat" "$TMP_BASE"
+          cd "$TMP_BASE/license_vm"
+          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "OOB"
+          cd "$TMP_BASE/checked_math"
+          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8"

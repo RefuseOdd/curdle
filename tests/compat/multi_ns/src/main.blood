@@ -1,0 +1,10 @@
+namespace app
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let v: u64 = if args.len() > 0 && args[0] == "hit" { 99887766 } else { 55443322 }
+    let r1 = auth.run_auth(v)
+    let r2 = my_auth.run_other(v)
+    std.sys.Stdio.write_out("${r1}|${r2}\n")?
+    0
+}

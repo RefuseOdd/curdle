@@ -979,3 +979,27 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
         num_locs: n_locs,
     }
 }
+
+test "lower_ir_to_vm lowers phi cycle and rejects unsupported float signature" {
+    let ok_ir = """
+        define internal fastcc i64 @app.phi_fn(i1 %cond, i64 %a, i64 %b) {
+        entry_alloca:
+          br i1 %cond, label %bb_0, label %bb_1
+        bb_0:
+          br label %bb_2
+        bb_1:
+          br label %bb_2
+        bb_2:
+          %res = phi i64 [ %a, %bb_0 ], [ %b, %bb_1 ]
+          ret i64 %res
+        }
+        """
+    let lo = lower_ir_to_vm("phi_fn", ok_ir.lines())
+    assert lo.ok
+    assert lo.code.len() >= 4
+
+    let bad_ir = "define internal fastcc double @app.f(double %x) {\nentry:\n  ret double %x\n}\n"
+    let lb = lower_ir_to_vm("f", bad_ir.lines())
+    assert !lb.ok
+    assert lb.error.contains("unsupported signature")
+}
