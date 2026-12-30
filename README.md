@@ -163,9 +163,10 @@ pub fn _c3055132bdee71d82(key: str, user_id: u64) -> str {
 | --- | --- | --- |
 | `--preset noop\|standard\|hardened` | `build`, `verify`, `source`, `package`, `ir` | Picks the protection level (default: `standard`) |
 | `--rename-pub` | `build`, `verify`, `source`, `package` | Also renames safe public functions and constants |
-| `--vm <FN>` | `build`, `verify`, `ir` | Runs a chosen integer function inside the bytecode VM (repeatable) |
+| `--vm <FN>` | `build`, `verify`, `ir` | Runs chosen functions (integers, `str` inputs, `phi`, direct helper calls) inside the bytecode VM (repeatable) |
 | `--tiny` | `build`, `verify` | Optimizes for a smaller binary (`--opt z`) |
-| `--seed <HEX>` | `build`, `verify`, `source`, `package`, `ir` | Uses a fixed seed for reproducible builds |
+| `--seed <HEX>` / `--seeds <N>` | `build`, `verify`, `source`, `package`, `ir` | Uses a fixed seed or tests `N` random seeds (`verify`) |
+| `--case <ARGS>` / `--timeout <SECS>` / `--json` | `verify` | Runs multiple argument cases, sets per-case timeout, or outputs JSON |
 | `--min-len <N>` | `inspect` | Sets the minimum string length to count (default: `5`) |
 | `--deny <STR>` / `--fail-on-leak` / `--max-paths <N>` / `--max-markers <N>` / `--json` | `inspect` | Fails CI (exit `1`) on leaked secrets, `.blood` paths, or runtime markers, or outputs JSON |
 | `--map <PATH>` / `--build-id <ID>` | `reverse` | Picks the map file and checks that it matches the binary |
@@ -213,7 +214,7 @@ Obfuscation raises the cost of reverse engineering, but it cannot protect secret
 - Linker address maps for `curdle reverse` are generated on Windows and Linux (skipped on macOS; Linux non-PIE builds may need base-offset adjustment).
 - Part of the `ascii strs` drop in `curdle verify` comes from `--strip-blame` removing panic metadata in addition to string hiding.
 - Tight loops in flattened/MBA functions can run ~2–3× slower; add hot function names to `exclude` in `curdle.toml` to keep them unflattened.
-- Virtualized functions (`vm_functions` / `--vm`, using either a bare name like `check_key` or a qualified `namespace.fn` name) support scalar integer parameters, local variables, loops, branches, `match`/`switch`, and `i32`/`i64` checked overflow traps (no structs, pointers, function calls, or `i8`/`i16` checked overflow intrinsics). Because the bytecode decryption keys ship inside the binary, the VM raises reverse-engineering cost but cannot protect embedded secrets. Virtualized functions run significantly slower than native code, so use them only on small, sensitive helper functions—never on tight loops or crypto.
+- Virtualized functions (`vm_functions` / `--vm`, using either a bare name like `check_key` or a qualified `namespace.fn` name) support scalar integer parameters (`i1`–`i64`), read-only `str`/`ptr` inputs (with runtime bounds checks), local variables, `phi` nodes, loops, branches, `match`/`switch`, direct scalar/`ptr` helper calls, and `i8`/`i16`/`i32`/`i64` checked overflow traps (floats, struct/`sret` returns, and varargs are rejected loudly). Because the bytecode decryption keys ship inside the binary, the VM raises reverse-engineering cost but cannot protect embedded secrets. Virtualized functions run significantly slower than native code, so use them only on small, sensitive helper functions—never on tight loops or crypto.
 - Never embed API keys, passwords, or private server secrets in a client executable.
 
 ## License

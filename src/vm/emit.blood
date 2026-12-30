@@ -7,6 +7,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     let code = lowered.code
     let used_ov_kinds = lowered.used_ov_kinds
     let trap_calls = lowered.trap_calls
+    let direct_calls = lowered.direct_calls
+    let has_mem_load = lowered.has_mem_load
     let n_regs = lowered.num_regs
     let n_locs = lowered.num_locs
     let perm = vm_build_opcode_perm(seed, fn_name)
@@ -34,8 +36,9 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     }
 
     let clean_hdr = strip_pure_mem_attrs(header)
-    let hdr_lp = clean_hdr.find("(") catch { NotFound => 0 }
-    let hdr_rp = clean_hdr.find_from(")", hdr_lp + 1) catch { NotFound => 0 }
+    let hdr_at = clean_hdr.find("@") catch { NotFound => 0 }
+    let hdr_lp = clean_hdr.find_from("(", hdr_at) catch { NotFound => 0 }
+    let hdr_rp = vm_find_matching_paren(clean_hdr, hdr_lp) ?? 0
     if hdr_lp > 0 && hdr_rp > hdr_lp && !params.is_empty() {
         let p_slice = clean_hdr[(hdr_lp + 1)..hdr_rp].clone()
         let p_items = p_slice.split(",")
@@ -70,6 +73,9 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         let preg = "%_cvm_arg_${pi}"
         let p64 = if p.ty == "i64" {
             preg.clone()
+        } else if p.ty == "ptr" {
+            out.push("  %vm_p_${pi} = ptrtoint ptr ${preg} to i64")
+            "%vm_p_${pi}"
         } else {
             out.push("  %vm_p_${pi} = zext ${p.ty} ${preg} to i64")
             "%vm_p_${pi}"
@@ -163,6 +169,9 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     out.push("    i64 ${perm[32]}, label %vm_retv_op")
     out.push("    i64 ${perm[33]}, label %vm_ov")
     out.push("    i64 ${perm[34]}, label %vm_trap")
+    out.push("    i64 ${perm[35]}, label %vm_memld")
+    out.push("    i64 ${perm[36]}, label %vm_call")
+    out.push("    i64 ${perm[37]}, label %vm_mov")
     out.push("  ]")
 
     out.push("vm_imm:")
@@ -275,6 +284,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         let ov_lbls: Vec<str> = [
             "vm_ov_uadd64", "vm_ov_usub64", "vm_ov_umul64", "vm_ov_sadd64", "vm_ov_ssub64", "vm_ov_smul64",
             "vm_ov_uadd32", "vm_ov_usub32", "vm_ov_umul32", "vm_ov_sadd32", "vm_ov_ssub32", "vm_ov_smul32",
+            "vm_ov_uadd16", "vm_ov_usub16", "vm_ov_umul16", "vm_ov_sadd16", "vm_ov_ssub16", "vm_ov_smul16",
+            "vm_ov_uadd8", "vm_ov_usub8", "vm_ov_umul8", "vm_ov_sadd8", "vm_ov_ssub8", "vm_ov_smul8",
         ]
         let ov_fns: Vec<str> = ["uadd", "usub", "umul", "sadd", "ssub", "smul"]
         out.push("  switch i64 %ov_k, label %vm_unreach [")
@@ -284,8 +295,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         out.push("  ]")
         for ok_k in used_ov_kinds {
             let lbl = ov_lbls[ok_k]
+            let intr = ov_fns[ok_k % 6]
             if ok_k < 6 {
-                let intr = ov_fns[ok_k]
                 out.push("${lbl}:")
                 out.push("  %${lbl}_p = call { i64, i1 } @llvm.${intr}.with.overflow.i64(i64 %ov_va, i64 %ov_vb)")
                 out.push("  %${lbl}_v = extractvalue { i64, i1 } %${lbl}_p, 0")
@@ -295,14 +306,14 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
                 out.push("  store i64 %${lbl}_f64, ptr %ov_pdf, align 8")
                 out.push("  br label %vm_loop")
             } else {
-                let intr = ov_fns[ok_k - 6]
+                let ity = if ok_k < 12 { "i32" } else if ok_k < 18 { "i16" } else { "i8" }
                 out.push("${lbl}:")
-                out.push("  %${lbl}_a = trunc i64 %ov_va to i32")
-                out.push("  %${lbl}_b = trunc i64 %ov_vb to i32")
-                out.push("  %${lbl}_p = call { i32, i1 } @llvm.${intr}.with.overflow.i32(i32 %${lbl}_a, i32 %${lbl}_b)")
-                out.push("  %${lbl}_v = extractvalue { i32, i1 } %${lbl}_p, 0")
-                out.push("  %${lbl}_f = extractvalue { i32, i1 } %${lbl}_p, 1")
-                out.push("  %${lbl}_v64 = zext i32 %${lbl}_v to i64")
+                out.push("  %${lbl}_a = trunc i64 %ov_va to ${ity}")
+                out.push("  %${lbl}_b = trunc i64 %ov_vb to ${ity}")
+                out.push("  %${lbl}_p = call { ${ity}, i1 } @llvm.${intr}.with.overflow.${ity}(${ity} %${lbl}_a, ${ity} %${lbl}_b)")
+                out.push("  %${lbl}_v = extractvalue { ${ity}, i1 } %${lbl}_p, 0")
+                out.push("  %${lbl}_f = extractvalue { ${ity}, i1 } %${lbl}_p, 1")
+                out.push("  %${lbl}_v64 = zext ${ity} %${lbl}_v to i64")
                 out.push("  %${lbl}_f64 = zext i1 %${lbl}_f to i64")
                 out.push("  store i64 %${lbl}_v64, ptr %ov_pdv, align 8")
                 out.push("  store i64 %${lbl}_f64, ptr %ov_pdf, align 8")
@@ -310,6 +321,105 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
             }
         }
     }
+
+    out.push("vm_memld:")
+    if !has_mem_load {
+        out.push("  unreachable")
+    } else {
+        out.push("  %ml_pp = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w2")
+        out.push("  %ml_addr = load i64, ptr %ml_pp, align 8")
+        out.push("  %ml_ptr = inttoptr i64 %ml_addr to ptr")
+        out.push("  %ml_pd = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1")
+        out.push("  switch i64 %w3, label %vm_unreach [")
+        out.push("    i64 8, label %vm_ml8")
+        out.push("    i64 16, label %vm_ml16")
+        out.push("    i64 32, label %vm_ml32")
+        out.push("    i64 64, label %vm_ml64")
+        out.push("  ]")
+        out.push("vm_ml8:")
+        out.push("  %ml8_v = load i8, ptr %ml_ptr, align 1")
+        out.push("  %ml8_64 = zext i8 %ml8_v to i64")
+        out.push("  store i64 %ml8_64, ptr %ml_pd, align 8")
+        out.push("  br label %vm_loop")
+        out.push("vm_ml16:")
+        out.push("  %ml16_v = load i16, ptr %ml_ptr, align 1")
+        out.push("  %ml16_64 = zext i16 %ml16_v to i64")
+        out.push("  store i64 %ml16_64, ptr %ml_pd, align 8")
+        out.push("  br label %vm_loop")
+        out.push("vm_ml32:")
+        out.push("  %ml32_v = load i32, ptr %ml_ptr, align 1")
+        out.push("  %ml32_64 = zext i32 %ml32_v to i64")
+        out.push("  store i64 %ml32_64, ptr %ml_pd, align 8")
+        out.push("  br label %vm_loop")
+        out.push("vm_ml64:")
+        out.push("  %ml64_v = load i64, ptr %ml_ptr, align 1")
+        out.push("  store i64 %ml64_v, ptr %ml_pd, align 8")
+        out.push("  br label %vm_loop")
+    }
+
+    out.push("vm_call:")
+    if direct_calls.is_empty() {
+        out.push("  unreachable")
+    } else {
+        out.push("  switch i64 %w1, label %vm_unreach [")
+        let dci: u64 = 0
+        while dci < direct_calls.len() {
+            out.push("    i64 ${dci}, label %vm_call_${dci}")
+            dci += 1
+        }
+        out.push("  ]")
+        dci = 0
+        while dci < direct_calls.len() {
+            let dc = direct_calls[dci]
+            out.push("vm_call_${dci}:")
+            let call_args: Vec<str> = []
+            let ai: u64 = 0
+            while ai < dc.arg_tys.len() {
+                let aty = dc.arg_tys[ai]
+                let areg = dc.arg_regs[ai]
+                out.push("  %vc_${dci}_p_${ai} = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 ${areg}")
+                out.push("  %vc_${dci}_v_${ai} = load i64, ptr %vc_${dci}_p_${ai}, align 8")
+                let aval = if aty == "i64" {
+                    "%vc_${dci}_v_${ai}"
+                } else if aty == "ptr" {
+                    out.push("  %vc_${dci}_a_${ai} = inttoptr i64 %vc_${dci}_v_${ai} to ptr")
+                    "%vc_${dci}_a_${ai}"
+                } else {
+                    out.push("  %vc_${dci}_a_${ai} = trunc i64 %vc_${dci}_v_${ai} to ${aty}")
+                    "%vc_${dci}_a_${ai}"
+                }
+                call_args.push("${aty} ${aval}")
+                ai += 1
+            }
+            let cc_part = if dc.cc.is_empty() { "" } else { "${dc.cc} " }
+            let arg_list = std.text.join(call_args, ", ")
+            if dc.has_ret {
+                out.push("  %vc_${dci}_ret = call ${cc_part}${dc.ret_ty} ${dc.callee}(${arg_list})")
+                let r64 = if dc.ret_ty == "i64" {
+                    "%vc_${dci}_ret"
+                } else if dc.ret_ty == "ptr" {
+                    out.push("  %vc_${dci}_r64 = ptrtoint ptr %vc_${dci}_ret to i64")
+                    "%vc_${dci}_r64"
+                } else {
+                    out.push("  %vc_${dci}_r64 = zext ${dc.ret_ty} %vc_${dci}_ret to i64")
+                    "%vc_${dci}_r64"
+                }
+                out.push("  %vc_${dci}_dp = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 ${dc.dst_reg}")
+                out.push("  store i64 ${r64}, ptr %vc_${dci}_dp, align 8")
+            } else {
+                out.push("  call ${cc_part}void ${dc.callee}(${arg_list})")
+            }
+            out.push("  br label %vm_loop")
+            dci += 1
+        }
+    }
+
+    out.push("vm_mov:")
+    out.push("  %mv_ps = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w2")
+    out.push("  %mv_v = load i64, ptr %mv_ps, align 8")
+    out.push("  %mv_pd = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 %w1")
+    out.push("  store i64 %mv_v, ptr %mv_pd, align 8")
+    out.push("  br label %vm_loop")
 
     out.push("vm_trap:")
     if trap_calls.is_empty() {
@@ -324,9 +434,30 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         out.push("  ]")
         ti = 0
         while ti < trap_calls.len() {
+            let tc = trap_calls[ti]
             out.push("vm_trap_${ti}:")
-            if !trap_calls[ti].is_empty() {
-                out.push("  ${trap_calls[ti]}")
+            if !tc.raw.is_empty() {
+                let call_line = tc.raw.clone()
+                let tai: u64 = 0
+                while tai < tc.arg_regs.len() {
+                    let aty = tc.arg_tys[tai]
+                    let areg = tc.arg_regs[tai]
+                    let aorig = tc.arg_origs[tai]
+                    out.push("  %vt_${ti}_p_${tai} = getelementptr inbounds [${n_regs} x i64], ptr %vm_regs, i64 0, i64 ${areg}")
+                    out.push("  %vt_${ti}_v_${tai} = load i64, ptr %vt_${ti}_p_${tai}, align 8")
+                    let aval = if aty == "i64" {
+                        "%vt_${ti}_v_${tai}"
+                    } else if aty == "ptr" {
+                        out.push("  %vt_${ti}_a_${tai} = inttoptr i64 %vt_${ti}_v_${tai} to ptr")
+                        "%vt_${ti}_a_${tai}"
+                    } else {
+                        out.push("  %vt_${ti}_a_${tai} = trunc i64 %vt_${ti}_v_${tai} to ${aty}")
+                        "%vt_${ti}_a_${tai}"
+                    }
+                    call_line = replace_ssa_reg_in_rhs(call_line, aorig, aval)
+                    tai += 1
+                }
+                out.push("  ${call_line}")
             }
             out.push("  unreachable")
             ti += 1
@@ -351,6 +482,10 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     } else if ret_ty == "i64" {
         out.push("  %rv = load i64, ptr %vm_ret, align 8")
         out.push("  ret i64 %rv")
+    } else if ret_ty == "ptr" {
+        out.push("  %rv64 = load i64, ptr %vm_ret, align 8")
+        out.push("  %rv = inttoptr i64 %rv64 to ptr")
+        out.push("  ret ptr %rv")
     } else {
         out.push("  %rv64 = load i64, ptr %vm_ret, align 8")
         out.push("  %rv = trunc i64 %rv64 to ${ret_ty}")
@@ -407,7 +542,7 @@ test "virtualizes integer function with checked overflow and rejects unsupported
     assert joined.contains("@__blood_trap_integer_overflow")
 
     let bad = """
-        define internal fastcc void @blood$$vmp_vmp.bad$$1(ptr %arg_0) {
+        define internal fastcc void @blood$$vmp_vmp.bad$$1(double %arg_0) {
         entry_alloca:
           ret void
         }
@@ -442,4 +577,74 @@ test "virtualizes integer function with checked overflow and rejects unsupported
     assert col_res.ok
     let col_txt = std.text.join(col_res.lines, "\n")
     assert col_txt.contains("(i64 %_cvm_arg_0, i64 %_cvm_arg_1)")
+}
+
+test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helper calls" {
+    let ir = """
+        define internal fastcc noundef i1 @blood$$vmp_vmp.lic$$1(ptr noalias nonnull readonly nocapture align 8 dereferenceable(24) %arg_0, i8 %b) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %strv = load { ptr, i64, i64 }, ptr %arg_0, align 8
+          %strw0 = extractvalue { ptr, i64, i64 } %strv, 0
+          %strw1 = extractvalue { ptr, i64, i64 } %strv, 1
+          %stro = extractvalue { ptr, i64, i64 } %strv, 2
+          %sso = icmp slt i64 %stro, -6917529027641081856
+          %strp = select i1 %sso, ptr %arg_0, ptr %strw0
+          %sba = getelementptr inbounds i8, ptr %strp, i64 0
+          %ch = load i8, ptr %sba, align 1
+          %ov8 = call { i8, i1 } @llvm.uadd.with.overflow.i8(i8 %ch, i8 %b)
+          %v8 = extractvalue { i8, i1 } %ov8, 0
+          %f8 = extractvalue { i8, i1 } %ov8, 1
+          br i1 %f8, label %bb_bad, label %bb_ok
+        bb_bad:
+          br label %bb_join
+        bb_ok:
+          %h = call fastcc i64 @blood$$vmp_vmp.helper$$1(i8 %v8)
+          %ok = icmp eq i64 %h, 42
+          br label %bb_join
+        bb_join:
+          %res = phi i1 [ false, %bb_bad ], [ %ok, %bb_ok ]
+          ret i1 %res
+        }
+        """
+    let res = virtualize_ir_function("blood$$vmp_vmp.lic$$1", "lic", ir.lines(), "vm-v2-seed")
+    assert res.ok
+    let txt = std.text.join(res.lines, "\n")
+    assert txt.contains("dereferenceable(24) %_cvm_arg_0")
+    assert txt.contains("vm_ov_uadd8:")
+    assert txt.contains("vm_ml8:")
+    assert txt.contains("vm_call_0:")
+    assert txt.contains("@blood$$vmp_vmp.helper$$1")
+    assert txt.contains("vm_mov:")
+
+    let bounds_ir = """
+        define internal fastcc noundef i8 @blood$$vmp_vmp.vat$$1(ptr noalias nonnull readonly nocapture align 8 dereferenceable(24) %arg_0, i64 %idx) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %strv = load { ptr, i64, i64 }, ptr %arg_0, align 8
+          %strw0 = extractvalue { ptr, i64, i64 } %strv, 0
+          %strw1 = extractvalue { ptr, i64, i64 } %strv, 1
+          %stro = extractvalue { ptr, i64, i64 } %strv, 2
+          %sso = icmp slt i64 %stro, -6917529027641081856
+          %sh = lshr i64 %stro, 56
+          %sl = and i64 %sh, 31
+          %strp = select i1 %sso, ptr %arg_0, ptr %strw0
+          %strl = select i1 %sso, i64 %sl, i64 %strw1
+          %oob = icmp uge i64 %idx, %strl
+          br i1 %oob, label %bb_trap, label %bb_ok
+        bb_trap:
+          call void @__blood_trap_bounds(ptr @.site_anon, i64 %idx, i64 %strl) #1
+          unreachable
+        bb_ok:
+          %sba = getelementptr inbounds i8, ptr %strp, i64 %idx
+          %ch = load i8, ptr %sba, align 1
+          ret i8 %ch
+        }
+        """
+    let bres = virtualize_ir_function("blood$$vmp_vmp.vat$$1", "vat", bounds_ir.lines(), "vm-v2-bounds")
+    assert bres.ok
+    let btxt = std.text.join(bres.lines, "\n")
+    assert btxt.contains("call void @__blood_trap_bounds(ptr @.site_anon, i64 %vt_0_v_0, i64 %vt_0_v_1)")
 }

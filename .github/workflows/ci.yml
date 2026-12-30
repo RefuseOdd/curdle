@@ -48,6 +48,19 @@ jobs:
               a.wrapping_add(42)
           }
 
+          priv fn byte_at(k: str, idx: u64) -> u8 {
+              k.byte(idx)
+          }
+
+          priv fn check_str_vm(k: str) -> bool {
+              if k.len() < 4 || k.len() > 64 {
+                  return false
+              }
+              let acc = mix_key(byte_at(k, 0).to_u64())
+              let b0: u8 = byte_at(k, 0) + 1
+              acc != 0 && b0 == 66
+          }
+
           priv fn check(k: str) -> u8 {
               match k {
                   "ADMINKEY" => 1,
@@ -63,6 +76,7 @@ jobs:
               let k = if args.len() > 0 { args[0] } else { "" }
               let m = mix_key(7)
               let ok = check(k)
+              let vstr = check_str_vm(k)
               let direct: u8 = match k {
                   "MAINKEY8" => 9,
                   "MAIN-ARM-SECRET-7777" => 8,
@@ -74,12 +88,11 @@ jobs:
               }
               let opt: Option<str> = if k.is_empty() { .None } else { .Some(k.clone()) }
               let miss = if opt is .None { "LICENSESECRETMISSING" } else { "PRESENT" }
-              std.sys.Stdio.eprintln("${m}:${ok}:${direct}:${branch}:${miss}")
+              std.sys.Stdio.eprintln("${m}:${ok}:${vstr}:${direct}:${branch}:${miss}")
               0
           }
           EOF
           cd /tmp/e2e
-          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key -- ADMINKEY
-          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key -- MAIN-ARM-SECRET-7777
-          "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm mix_key -o e2e-obf
+          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "" --seeds 2
+          "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o e2e-obf
           "$GITHUB_WORKSPACE/curdle" inspect e2e-obf --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING

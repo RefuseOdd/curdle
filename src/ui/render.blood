@@ -12,7 +12,7 @@ pub fn render_usage(ui: UiCtx) -> str {
               curdle ir <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--vm FN] [--seed HEX] [--map-out curdle-map.json]
               curdle package <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out curdle-map.json]
               curdle build [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]
-              curdle verify [ENTRY] [--preset standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--cc PATH] [-- ARGS...]
+              curdle verify [ENTRY] [--preset standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--cc PATH] [--json] [-- ARGS...]
               curdle inspect <BINARY> [--min-len N] [--deny STR] [--max-paths N] [--max-markers N] [--fail-on-leak] [--json]
               curdle reverse <CRASH_LOG> [--map curdle-map.json] [--build-id ID]
             """
@@ -25,7 +25,7 @@ pub fn render_usage(ui: UiCtx) -> str {
         h_use,
         "  ${c_cyan(c, "curdle init")}     [--force]",
         "  ${c_cyan(c, "curdle build")}    [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]",
-        "  ${c_cyan(c, "curdle verify")}   [ENTRY] [--preset standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--cc PATH] [-- ARGS...]",
+        "  ${c_cyan(c, "curdle verify")}   [ENTRY] [--preset standard|hardened] [--rename-pub] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--cc PATH] [--json] [-- ARGS...]",
         "  ${c_cyan(c, "curdle source")}   <IN.blood> -o <OUT.blood> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
         "  ${c_cyan(c, "curdle package")}  <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
         "  ${c_cyan(c, "curdle ir")}       <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--vm FN] [--seed HEX] [--map-out PATH]",
@@ -100,20 +100,26 @@ pub fn render_build_summary(
 pub fn render_verify_report(
     ui: UiCtx,
     preset: str,
-    p_code: u8,
-    o_code: u8,
+    p_exit: str,
+    o_exit: str,
     out_ok: bool,
     err_ok: bool,
+    cases_passed: u64,
+    cases_total: u64,
+    plain_ms: u64,
+    obf_ms: u64,
     p_rep: InspectReport,
     o_rep: InspectReport,
 ) -> str {
-    let passed = p_code == o_code && out_ok && err_ok
+    let passed = p_exit == o_exit && out_ok && err_ok && cases_passed == cases_total
     if !ui.tty && !ui.color {
         let lines: Vec<str> = [
             "curdle verify report:",
-            "  exit code:    plain=${p_code}  obf=${o_code}",
+            "  cases:        ${cases_passed}/${cases_total}",
+            "  exit code:    plain=${p_exit}  obf=${o_exit}",
             "  stdout match: ${out_ok}",
             "  stderr match: ${err_ok}",
+            "  runtime:      plain=${plain_ms}ms  obf=${obf_ms}ms",
             "  binary size:  plain=${p_rep.file_size}B  obf=${o_rep.file_size}B",
             "  ascii strs:   plain=${p_rep.ascii_strings_count}  obf=${o_rep.ascii_strings_count}",
             "  source paths: plain=${p_rep.blood_source_paths_total}  obf=${o_rep.blood_source_paths_total}",
@@ -127,15 +133,18 @@ pub fn render_verify_report(
     }
     let c = ui.color
     let badge = if passed { c_green(c, "PASS") } else { c_red(c, "FAIL") }
-    let ex_st = if p_code == o_code { c_green(c, "match") } else { c_red(c, "mismatch") }
+    let ex_st = if p_exit == o_exit { c_green(c, "match") } else { c_red(c, "mismatch") }
     let so_st = if out_ok { c_green(c, "match") } else { c_red(c, "mismatch") }
     let se_st = if err_ok { c_green(c, "match") } else { c_red(c, "mismatch") }
+    let cs_st = if cases_passed == cases_total { c_green(c, "${cases_passed}/${cases_total}") } else { c_red(c, "${cases_passed}/${cases_total}") }
     let lines: Vec<str> = [
         "${c_red(c, "curdle")} ${c_bold(c, "verify")}  ${c_cyan(c, preset)}  ${badge}",
         "  ${c_dim(c, pad_right("check", 14))}${c_dim(c, pad_right("plain", 14))}${c_dim(c, pad_right("obfuscated", 14))}${c_dim(c, "status")}",
-        "  ${pad_right("exit code", 14)}${pad_right("${p_code}", 14)}${pad_right("${o_code}", 14)}${ex_st}",
+        "  ${pad_right("cases", 14)}${pad_right("-", 14)}${pad_right("-", 14)}${cs_st}",
+        "  ${pad_right("exit code", 14)}${pad_right(p_exit, 14)}${pad_right(o_exit, 14)}${ex_st}",
         "  ${pad_right("stdout", 14)}${pad_right("-", 14)}${pad_right("-", 14)}${so_st}",
         "  ${pad_right("stderr", 14)}${pad_right("-", 14)}${pad_right("-", 14)}${se_st}",
+        "  ${pad_right("runtime", 14)}${pad_right("${plain_ms} ms", 14)}${obf_ms} ms",
         "  ${pad_right("binary size", 14)}${pad_right(format_bytes_human(p_rep.file_size), 14)}${format_bytes_human(o_rep.file_size)}",
         "  ${pad_right("ascii strs", 14)}${pad_right("${p_rep.ascii_strings_count}", 14)}${o_rep.ascii_strings_count}",
         "  ${pad_right("source paths", 14)}${pad_right("${p_rep.blood_source_paths_total}", 14)}${o_rep.blood_source_paths_total}",
