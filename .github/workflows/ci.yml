@@ -53,6 +53,8 @@ jobs:
 
           cd "$TMP_BASE/checked_math"
           "$CURDLE" verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8" --seeds 2
+          "$CURDLE" build --preset hardened --vm add_u8_vm -o checked_math-obf
+          "$CURDLE" inspect checked_math-obf --fail-on-leak --max-paths 0
 
           cd "$TMP_BASE/multi_ns"
           "$CURDLE" explain --json > /dev/null
@@ -72,11 +74,15 @@ jobs:
 
       - name: Install Blood
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $rel = Invoke-RestMethod "https://api.github.com/repos/anomalyco/blood/releases/latest"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $rel = Invoke-RestMethod "https://api.github.com/repos/anomalyco/blood/releases/latest" -Headers $headers
           $asset = $rel.assets | Where-Object { $_.name -like "*windows-x86_64.zip" } | Select-Object -First 1
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "blood-win.zip"
-          Expand-Archive -Path "blood-win.zip" -DestinationPath "C:\blood" -Force
+          $zipPath = Join-Path $env:TEMP "blood-win.zip"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "C:\blood" -Force
           $exe = Get-ChildItem -Path "C:\blood" -Filter "blood.exe" -Recurse | Select-Object -First 1
           $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
@@ -116,6 +122,10 @@ jobs:
 
           Push-Location (Join-Path $tmpBase "checked_math")
           & $curdle verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8" --seeds 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle build --preset hardened --vm add_u8_vm -o checked_math-obf.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $curdle inspect checked_math-obf.exe --fail-on-leak --max-paths 0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
 
@@ -161,7 +171,25 @@ jobs:
           TMP_BASE="/tmp/curdle-compat-mac"
           rm -rf "$TMP_BASE"
           cp -r "$GITHUB_WORKSPACE/tests/compat" "$TMP_BASE"
+
           cd "$TMP_BASE/license_vm"
-          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "OOB"
+          "$GITHUB_WORKSPACE/curdle" explain --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --json > /dev/null
+          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "OOB" --case ""
+          "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o license_vm-obf
+          "$GITHUB_WORKSPACE/curdle" inspect license_vm-obf --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING
+
           cd "$TMP_BASE/checked_math"
           "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8"
+          "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm add_u8_vm -o checked_math-obf
+          "$GITHUB_WORKSPACE/curdle" inspect checked_math-obf --fail-on-leak --max-paths 0
+
+          cd "$TMP_BASE/multi_ns"
+          "$GITHUB_WORKSPACE/curdle" explain --json > /dev/null
+          "$GITHUB_WORKSPACE/curdle" verify --case "hit" --case "miss"
+          "$GITHUB_WORKSPACE/curdle" build --preset hardened -o my_app-obf
+          "$GITHUB_WORKSPACE/curdle" inspect my_app-obf --fail-on-leak --max-paths 0 --deny AUTH-BANNER-SECRET-42
+
+          cd "$TMP_BASE/generics_enums"
+          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --rename-pub --case "TAG" --case "NUM" --case "BAD" --case "OTHER"
+          "$GITHUB_WORKSPACE/curdle" build --preset hardened --rename-pub -o generics-obf
+          "$GITHUB_WORKSPACE/curdle" inspect generics-obf --fail-on-leak --max-paths 0 --deny ENUM-PAYLOAD-SECRET-77

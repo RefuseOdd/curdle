@@ -980,7 +980,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
     }
 }
 
-test "lower_ir_to_vm lowers phi cycle and rejects unsupported float signature" {
+test "lower_ir_to_vm lowers two-way phi merge and rejects unsupported float signature" {
     let ok_ir = """
         define internal fastcc i64 @app.phi_fn(i1 %cond, i64 %a, i64 %b) {
         entry_alloca:
