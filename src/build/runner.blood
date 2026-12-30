@@ -241,7 +241,7 @@ priv fn run_curdle_build(
             )?
             if report.strings_skipped > 0 && cfg.preset == .Hardened {
                 std.sys.Stdio.eprintln(
-                    "curdle warning: ${report.strings_skipped} string(s) remained unencrypted (const, block strings, or unsupported escapes)"
+                    "curdle warning: ${report.strings_skipped} string(s) remained unencrypted (const, block strings, borrowed branches, or unsupported escapes)"
                 )
             }
         }

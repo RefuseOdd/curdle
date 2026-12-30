@@ -73,7 +73,8 @@ jobs:
 
           pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
               let args = std.os.args()
-              let k = if args.len() > 0 { args[0] } else { "" }
+              let k = if args.len() > 0 { args[0] } else { "fallback" }
+              let k2 = match args.len() { 0 => "match-fallback", _ => args[0] }
               let m = mix_key(7)
               let ok = check(k)
               let vstr = check_str_vm(k)
@@ -86,9 +87,9 @@ jobs:
                   1 => if direct == 0 { "ARMTHENBODY" } else { "ARMELSEBODY" },
                   _ => "ARMDEFBODY",
               }
-              let opt: Option<str> = if k.is_empty() { .None } else { .Some(k.clone()) }
+              let opt: Option<str> = if k == "fallback" { .None } else { .Some(k.clone()) }
               let miss = if opt is .None { "LICENSESECRETMISSING" } else { "PRESENT" }
-              std.sys.Stdio.eprintln("${m}:${ok}:${vstr}:${direct}:${branch}:${miss}")
+              std.sys.Stdio.eprintln("${m}:${ok}:${vstr}:${direct}:${branch}:${miss}:${k2}")
               0
           }
           EOF
