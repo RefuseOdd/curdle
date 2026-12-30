@@ -425,7 +425,7 @@ test "hardened flattens eligible blood llvm ir functions and applies mba and con
     assert res.constants_hidden == 1
     assert res.ir.contains("curdle_disp:")
     assert res.ir.contains("asm sideeffect")
-    assert res.ir.contains("%curdle_mnh_")
+    assert res.ir.contains("%curdle_mh_")
     assert !res.ir.contains("918273645")
 }
 
@@ -584,4 +584,58 @@ test "standard preset with protect hardens only targeted functions while respect
     assert res_shared.functions_flattened == 1
     assert res_shared.ir.contains("88776655")
     assert !res_shared.ir.contains("33221100")
+}
+
+test "hardened rewrites checked overflow arithmetic, small constants, and emits CFF decoy states with opaque predicates" {
+    let sample = """
+        define internal fastcc i64 @blood$$app_app.checked_math$$1(i64 %a, i64 %b) {
+        entry_alloca:
+          %slot_0 = alloca i64, align 8
+          br label %bb_0
+        bb_0:
+          %ov1 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)
+          %f1 = extractvalue { i64, i1 } %ov1, 1
+          br i1 %f1, label %ov_trap_0, label %ov_ok_0
+        ov_trap_0:
+          unreachable
+        ov_ok_0:
+          %v1 = extractvalue { i64, i1 } %ov1, 0
+          store i64 %v1, ptr %slot_0, align 8
+          br label %bb_1
+        bb_1:
+          %l1 = load i64, ptr %slot_0, align 8
+          %ov2 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %l1, i64 3)
+          %f2 = extractvalue { i64, i1 } %ov2, 1
+          br i1 %f2, label %ov_trap_1, label %ov_ok_1
+        ov_trap_1:
+          unreachable
+        ov_ok_1:
+          %v2 = extractvalue { i64, i1 } %ov2, 0
+          store i64 %v2, ptr %slot_0, align 8
+          br label %bb_2
+        bb_2:
+          %l2 = load i64, ptr %slot_0, align 8
+          %cmp = icmp eq i64 %l2, 42
+          br i1 %cmp, label %bb_3, label %bb_4
+        bb_3:
+          br label %bb_4
+        bb_4:
+          %res = load i64, ptr %slot_0, align 8
+          ret i64 %res
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_llvm_ir(cfg, "seed-v017", sample)
+    assert res.functions_flattened == 1
+    assert res.mba_ops_rewritten >= 2
+    assert res.constants_hidden >= 1
+    assert res.ir.contains("curdle_decoy_0:")
+    assert res.ir.contains("curdle_decoy_1:")
+    assert res.ir.contains("%curdle_opc_")
+    assert res.ir.contains("extractvalue { i64, i1 } %ov1, 1")
+    assert !res.ir.contains("extractvalue { i64, i1 } %ov1, 0")
+    assert res.ir.contains("extractvalue { i64, i1 } %ov2, 1")
+    assert !res.ir.contains("extractvalue { i64, i1 } %ov2, 0")
+    assert !res.ir.contains("icmp eq i64 %l2, 42")
 }
