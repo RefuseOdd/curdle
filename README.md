@@ -33,7 +33,7 @@
 
 ## Requirements
 
-- [Blood](https://github.com/anomalyco/blood) `0.0.26` or newer on your `PATH`
+- [Blood](https://github.com/anomalyco/blood) `0.0.27` or newer on your `PATH`
 - Clang 16+ and LLD (required by `blood build` to link native executables)
 
 ## Quick start
@@ -77,15 +77,15 @@ Download a prebuilt binary from [GitHub Releases](https://github.com/RefuseOdd/c
    Example output on Curdle itself:
 
    ```text
-   curdle ir: flattened 126/228 user fns (skipped: small=57, phi=0, ssa=0, other=45), mba=1062, consts=1486, qstr_globals=349, addr_entries=1163, build_id=db5fa93b4fee73e3, map -> map.json
+   curdle ir: flattened 220/360 user fns (vm=0, skipped: small=84, phi=0, ssa=0, other=56), mba=1804, consts=2575, qstr_globals=520, addr_entries=1204, build_id=b362aaf0e3f9708f, map -> map.json
    curdle verify report:
      exit code:    plain=0  obf=0
      stdout match: true
      stderr match: true
-     binary size:  plain=987648B  obf=1385472B
-     ascii strs:   plain=4765  obf=2981
-     source paths: plain=1458  obf=1
-     rt markers:   plain=4  obf=0
+     binary size:  plain=1354752B  obf=2088960B
+     ascii strs:   plain=6351  obf=3639
+     source paths: plain=2072  obf=1
+     rt markers:   plain=6  obf=0
    curdle verify: PASS
    ```
 
@@ -193,6 +193,8 @@ exclude = [
   "main",
   "__blood_",
   "std.crypto.",
+  "crypto.",
+  "tls.",
   "pkg.tls.",
 ]
 ```

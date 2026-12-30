@@ -1,6 +1,6 @@
 namespace curdle
 
-pub const CURDLE_VERSION: str = "0.1.0"
+pub const CURDLE_VERSION: str = "0.1.1"
 
 @derive(std.Eq, Copy)
 pub enum Preset {
@@ -46,6 +46,8 @@ pub fn default_excludes() -> Vec<str> {
     xs.push("main")
     xs.push("__blood_")
     xs.push("std.crypto.")
+    xs.push("crypto.")
+    xs.push("tls.")
     xs.push("pkg.tls.")
     xs
 }
@@ -105,6 +107,8 @@ pub fn default_config_toml() -> str {
       "main",
       "__blood_",
       "std.crypto.",
+      "crypto.",
+      "tls.",
       "pkg.tls.",
     ]
     vm_functions = []

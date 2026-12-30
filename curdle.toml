@@ -3,6 +3,7 @@ preset = "standard"
 [passes]
 strip_blame = true
 rename_symbols = true
+rename_pub = false
 encrypt_strings = true
 
 [symbols]
@@ -10,5 +11,8 @@ exclude = [
   "main",
   "__blood_",
   "std.crypto.",
+  "crypto.",
+  "tls.",
   "pkg.tls.",
 ]
+vm_functions = []

@@ -24,6 +24,27 @@ priv fn extract_bare_ir_fn_name(symbol: str) -> str {
     base.clone()
 }
 
+priv fn ns_prefix_excluded(stripped: str, pat: str) -> bool {
+    if !pat.ends_with(".") || pat.len() < 2 {
+        return false
+    }
+    let needle = "_${pat}"
+    let pos = stripped.find(needle) catch { NotFound => return false }
+    if pos == 0 {
+        return false
+    }
+    let prefix = stripped[0..pos]
+    if prefix.contains(".") {
+        return false
+    }
+    if !prefix.contains("_") {
+        return true
+    }
+    let first_dot = pat.find(".") catch { NotFound => pat.len() }
+    let first_seg = pat[0..first_dot]
+    prefix == first_seg || prefix.starts_with("${first_seg}_")
+}
+
 pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
     let stripped = if symbol.starts_with("blood$") {
         symbol[6..symbol.len()]
@@ -33,7 +54,7 @@ pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
     let bare = extract_bare_ir_fn_name(symbol)
     for pat in cfg.exclude {
         if pat.ends_with(".") || pat.ends_with("_") {
-            if symbol.starts_with(pat) || stripped.starts_with(pat) {
+            if symbol.starts_with(pat) || stripped.starts_with(pat) || ns_prefix_excluded(stripped, pat) {
                 return true
             }
         } else {
