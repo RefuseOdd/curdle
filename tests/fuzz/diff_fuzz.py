@@ -245,7 +245,9 @@ def main() -> int:
                         except json.JSONDecodeError as je:
                             fail_reason = f"invalid verify JSON: {je}"
                         else:
-                            if data.get("passed") is not True or data.get("cases_passed") != len(cases):
+                            if not isinstance(data, dict):
+                                fail_reason = f"verify JSON is not an object: {type(data).__name__}"
+                            elif data.get("passed") is not True or data.get("cases_passed") != len(cases):
                                 fail_reason = (
                                     f"unexpected verify result: passed={data.get('passed')} "
                                     f"cases_passed={data.get('cases_passed')} expected={len(cases)}"

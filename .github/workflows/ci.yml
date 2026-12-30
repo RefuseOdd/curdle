@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  BLOOD_VERSION: "0.0.28"
+
 jobs:
   verify-linux:
     runs-on: ubuntu-latest
@@ -16,10 +19,19 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install Blood
+      - name: Install pinned Blood (Linux x86_64)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          TMPD="$(mktemp -d)"
+          curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPD}/${ARCHIVE}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMPD}/SHA256SUMS.txt"
+          (cd "${TMPD}" && grep " ${ARCHIVE}\$" SHA256SUMS.txt | sha256sum -c -)
+          mkdir -p "$HOME/.blood"
+          tar -xzf "${TMPD}/${ARCHIVE}" -C "$HOME/.blood"
+          BIN_DIR="$(dirname "$(find "$HOME/.blood" -name blood -type f | head -n 1)")"
+          echo "${BIN_DIR}" >> "$GITHUB_PATH"
 
       - name: Check and test Curdle
         run: |
@@ -36,57 +48,41 @@ jobs:
           ./curdle build --preset hardened --rename-pub -o curdle-hardened
           ./curdle inspect curdle-hardened --max-paths 4 --max-markers 4 --json > /dev/null
 
-      - name: Run compatibility corpus (Linux)
+      - name: Run compatibility corpus, differential fuzzer, and benchmark budgets (Linux)
         run: |
-          set -euo pipefail
-          CURDLE="$GITHUB_WORKSPACE/curdle"
-          TMP_BASE="/tmp/curdle-compat"
-          rm -rf "$TMP_BASE"
-          cp -r "$GITHUB_WORKSPACE/tests/compat" "$TMP_BASE"
-
-          cd "$TMP_BASE/license_vm"
-          "$CURDLE" explain --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --json > /dev/null
-          "$CURDLE" verify --preset standard --protect check --case "ADMINKEY" --case "OOB"
-          "$CURDLE" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "OOB" --case "" --seeds 2
-          "$CURDLE" build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o license_vm-obf
-          "$CURDLE" inspect license_vm-obf --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING
-
-          cd "$TMP_BASE/checked_math"
-          "$CURDLE" verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8" --seeds 2
-          "$CURDLE" build --preset hardened --vm add_u8_vm -o checked_math-obf
-          "$CURDLE" inspect checked_math-obf --fail-on-leak --max-paths 0
-
-          cd "$TMP_BASE/multi_ns"
-          "$CURDLE" explain --json > /dev/null
-          "$CURDLE" verify --case "hit" --case "miss"
-          "$CURDLE" build --preset hardened -o my_app-obf
-          "$CURDLE" inspect my_app-obf --fail-on-leak --max-paths 0 --deny AUTH-BANNER-SECRET-42
-
-          cd "$TMP_BASE/generics_enums"
-          "$CURDLE" verify --preset hardened --rename-pub --case "TAG" --case "NUM" --case "BAD" --case "OTHER"
-          "$CURDLE" build --preset hardened --rename-pub -o generics-obf
-          "$CURDLE" inspect generics-obf --fail-on-leak --max-paths 0 --deny ENUM-PAYLOAD-SECRET-77
-
-      - name: Run differential fuzzer and benchmark budgets (Linux)
-        run: |
-          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle" --count 4 --curdle-seeds 2
+          python3 tests/compat/run_compat.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
+          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle" --count 4 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-linux"
           python3 tests/bench/bench.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+
+      - name: Upload fuzz failure fixtures (Linux)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures-linux
+          path: fuzz-failures-linux
+          if-no-files-found: ignore
 
   verify-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Blood
+      - name: Install pinned Blood (Windows x86_64)
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
-          $rel = Invoke-RestMethod "https://api.github.com/repos/anomalyco/blood/releases/latest" -Headers $headers
-          $asset = $rel.assets | Where-Object { $_.name -like "*windows-x86_64.zip" } | Select-Object -First 1
-          $zipPath = Join-Path $env:TEMP "blood-win.zip"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
+          $ErrorActionPreference = "Stop"
+          $ver = $env:BLOOD_VERSION
+          $archive = "blood-$ver-windows-x86_64.zip"
+          $baseUrl = "https://github.com/anomalyco/blood/releases/download/v$ver"
+          $zipPath = Join-Path $env:TEMP $archive
+          $sumsPath = Join-Path $env:TEMP "SHA256SUMS.txt"
+          Invoke-WebRequest -Uri "$baseUrl/$archive" -OutFile $zipPath
+          Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
+          $line = Get-Content $sumsPath | Where-Object { $_ -match "\s+$([regex]::Escape($archive))$" } | Select-Object -First 1
+          if (-not $line) { throw "Missing checksum for $archive" }
+          $expected = ($line -split "\s+")[0].ToLower()
+          $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "Checksum mismatch for ${archive}: expected $expected got $actual" }
           Expand-Archive -Path $zipPath -DestinationPath "C:\blood" -Force
           $exe = Get-ChildItem -Path "C:\blood" -Filter "blood.exe" -Recurse | Select-Object -First 1
           $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -104,73 +100,42 @@ jobs:
           .\curdle.exe verify --preset hardened -- --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run compatibility corpus (Windows)
+      - name: Run compatibility corpus, differential fuzzer, and benchmark budgets (Windows)
         shell: pwsh
         run: |
-          $curdle = Join-Path $env:GITHUB_WORKSPACE "curdle.exe"
-          $tmpBase = Join-Path $env:TEMP "curdle-compat-win"
-          if (Test-Path $tmpBase) { Remove-Item -Recurse -Force $tmpBase }
-          Copy-Item -Recurse (Join-Path $env:GITHUB_WORKSPACE "tests\compat") $tmpBase
-
-          Push-Location (Join-Path $tmpBase "license_vm")
-          & $curdle explain --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --json | Out-Null
+          python tests/compat/run_compat.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --seeds 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle verify --preset standard --protect check --case "ADMINKEY" --case "OOB"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "OOB" --seeds 2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o license_vm-obf.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle inspect license_vm-obf.exe --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
-
-          Push-Location (Join-Path $tmpBase "checked_math")
-          & $curdle verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8" --seeds 2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle build --preset hardened --vm add_u8_vm -o checked_math-obf.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle inspect checked_math-obf.exe --fail-on-leak --max-paths 0
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
-
-          Push-Location (Join-Path $tmpBase "multi_ns")
-          & $curdle explain --json | Out-Null
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle verify --case "hit" --case "miss"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle build --preset hardened -o my_app-obf.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle inspect my_app-obf.exe --fail-on-leak --max-paths 0 --deny AUTH-BANNER-SECRET-42
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
-
-          Push-Location (Join-Path $tmpBase "generics_enums")
-          & $curdle verify --preset hardened --rename-pub --case "TAG" --case "NUM" --case "BAD" --case "OTHER"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle build --preset hardened --rename-pub -o generics-obf.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $curdle inspect generics-obf.exe --fail-on-leak --max-paths 0 --deny ENUM-PAYLOAD-SECRET-77
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Pop-Location
-
-      - name: Run differential fuzzer and benchmark budgets (Windows)
-        shell: pwsh
-        run: |
-          python tests/fuzz/diff_fuzz.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --count 3 --curdle-seeds 2
+          python tests/fuzz/diff_fuzz.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --count 3 --curdle-seeds 2 --keep-failures "$env:GITHUB_WORKSPACE\fuzz-failures-windows"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/bench/bench.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload fuzz failure fixtures (Windows)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures-windows
+          path: fuzz-failures-windows
+          if-no-files-found: ignore
 
   verify-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Blood
+      - name: Install pinned Blood (macOS arm64)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          ARCHIVE="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          TMPD="$(mktemp -d)"
+          curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPD}/${ARCHIVE}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMPD}/SHA256SUMS.txt"
+          (cd "${TMPD}" && grep " ${ARCHIVE}\$" SHA256SUMS.txt | shasum -a 256 -c -)
+          mkdir -p "$HOME/.blood"
+          tar -xzf "${TMPD}/${ARCHIVE}" -C "$HOME/.blood"
+          BIN_DIR="$(dirname "$(find "$HOME/.blood" -name blood -type f | head -n 1)")"
+          echo "${BIN_DIR}" >> "$GITHUB_PATH"
 
       - name: Check, test, and verify Curdle (macOS)
         run: |
@@ -180,33 +145,14 @@ jobs:
           blood test
           blood build --release -o curdle
           ./curdle verify --preset hardened -- --help
-
-          TMP_BASE="/tmp/curdle-compat-mac"
-          rm -rf "$TMP_BASE"
-          cp -r "$GITHUB_WORKSPACE/tests/compat" "$TMP_BASE"
-
-          cd "$TMP_BASE/license_vm"
-          "$GITHUB_WORKSPACE/curdle" explain --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --json > /dev/null
-          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm mix_key --vm byte_at --vm check_str_vm --case "ADMINKEY" --case "MAIN-ARM-SECRET-7777" --case "OOB" --case ""
-          "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm mix_key --vm byte_at --vm check_str_vm -o license_vm-obf
-          "$GITHUB_WORKSPACE/curdle" inspect license_vm-obf --fail-on-leak --max-paths 0 --deny ADMINKEY --deny ROOTPASS --deny OPERATOR --deny MATCH-ARM-SECRET-9981 --deny MAINKEY8 --deny MAIN-ARM-SECRET-7777 --deny ARMELSEBODY --deny LICENSESECRETMISSING
-
-          cd "$TMP_BASE/checked_math"
-          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --vm add_u8_vm --case "norm" --case "neg" --case "ovf64" --case "ovf32" --case "ovf8"
-          "$GITHUB_WORKSPACE/curdle" build --preset hardened --vm add_u8_vm -o checked_math-obf
-          "$GITHUB_WORKSPACE/curdle" inspect checked_math-obf --fail-on-leak --max-paths 0
-
-          cd "$TMP_BASE/multi_ns"
-          "$GITHUB_WORKSPACE/curdle" explain --json > /dev/null
-          "$GITHUB_WORKSPACE/curdle" verify --case "hit" --case "miss"
-          "$GITHUB_WORKSPACE/curdle" build --preset hardened -o my_app-obf
-          "$GITHUB_WORKSPACE/curdle" inspect my_app-obf --fail-on-leak --max-paths 0 --deny AUTH-BANNER-SECRET-42
-
-          cd "$TMP_BASE/generics_enums"
-          "$GITHUB_WORKSPACE/curdle" verify --preset hardened --rename-pub --case "TAG" --case "NUM" --case "BAD" --case "OTHER"
-          "$GITHUB_WORKSPACE/curdle" build --preset hardened --rename-pub -o generics-obf
-          "$GITHUB_WORKSPACE/curdle" inspect generics-obf --fail-on-leak --max-paths 0 --deny ENUM-PAYLOAD-SECRET-77
-
-          cd "$GITHUB_WORKSPACE"
-          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2
+          python3 tests/compat/run_compat.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
+          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-macos"
           python3 tests/bench/bench.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+
+      - name: Upload fuzz failure fixtures (macOS)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures-macos
+          path: fuzz-failures-macos
+          if-no-files-found: ignore

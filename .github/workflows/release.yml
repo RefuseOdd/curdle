@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  BLOOD_VERSION: "0.0.28"
+
 jobs:
   build-linux:
     runs-on: ubuntu-latest
@@ -20,23 +23,35 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install Blood
+      - name: Install pinned Blood (Linux x86_64)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          TMPD="$(mktemp -d)"
+          curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPD}/${ARCHIVE}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMPD}/SHA256SUMS.txt"
+          (cd "${TMPD}" && grep " ${ARCHIVE}\$" SHA256SUMS.txt | sha256sum -c -)
+          mkdir -p "$HOME/.blood"
+          tar -xzf "${TMPD}/${ARCHIVE}" -C "$HOME/.blood"
+          BIN_DIR="$(dirname "$(find "$HOME/.blood" -name blood -type f | head -n 1)")"
+          echo "${BIN_DIR}" >> "$GITHUB_PATH"
 
-      - name: Test and build Linux binary
+      - name: Test, verify, and build Linux binary
         run: |
+          set -euo pipefail
+          blood --version
           blood check
           blood test
           blood build --release -o curdle-linux-x86_64
+          ./curdle-linux-x86_64 verify --preset hardened -- --help
           sha256sum curdle-linux-x86_64 > curdle-linux-x86_64.sha256
 
-      - name: Upload Linux release assets
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Stage Linux release artifact
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: release-linux
+          path: |
             curdle-linux-x86_64
             curdle-linux-x86_64.sha256
 
@@ -45,37 +60,46 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Blood
+      - name: Install pinned Blood (Windows x86_64)
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
-          $rel = Invoke-RestMethod "https://api.github.com/repos/anomalyco/blood/releases/latest" -Headers $headers
-          $asset = $rel.assets | Where-Object { $_.name -like "*windows-x86_64.zip" } | Select-Object -First 1
-          $zipPath = Join-Path $env:TEMP "blood-win.zip"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
+          $ErrorActionPreference = "Stop"
+          $ver = $env:BLOOD_VERSION
+          $archive = "blood-$ver-windows-x86_64.zip"
+          $baseUrl = "https://github.com/anomalyco/blood/releases/download/v$ver"
+          $zipPath = Join-Path $env:TEMP $archive
+          $sumsPath = Join-Path $env:TEMP "SHA256SUMS.txt"
+          Invoke-WebRequest -Uri "$baseUrl/$archive" -OutFile $zipPath
+          Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
+          $line = Get-Content $sumsPath | Where-Object { $_ -match "\s+$([regex]::Escape($archive))$" } | Select-Object -First 1
+          if (-not $line) { throw "Missing checksum for $archive" }
+          $expected = ($line -split "\s+")[0].ToLower()
+          $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "Checksum mismatch for ${archive}: expected $expected got $actual" }
           Expand-Archive -Path $zipPath -DestinationPath "C:\blood" -Force
           $exe = Get-ChildItem -Path "C:\blood" -Filter "blood.exe" -Recurse | Select-Object -First 1
           $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Test and build Windows binary
+      - name: Test, verify, and build Windows binary
         shell: pwsh
         run: |
+          blood --version
           blood check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood build --release -o curdle-windows-x86_64.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\curdle-windows-x86_64.exe verify --preset hardened -- --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $h = (Get-FileHash curdle-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
           "$h  curdle-windows-x86_64.exe" | Set-Content curdle-windows-x86_64.exe.sha256
 
-      - name: Upload Windows release assets
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      - name: Stage Windows release artifact
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: release-windows
+          path: |
             curdle-windows-x86_64.exe
             curdle-windows-x86_64.exe.sha256
 
@@ -84,22 +108,67 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Blood
+      - name: Install pinned Blood (macOS arm64)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          ARCHIVE="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          TMPD="$(mktemp -d)"
+          curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPD}/${ARCHIVE}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMPD}/SHA256SUMS.txt"
+          (cd "${TMPD}" && grep " ${ARCHIVE}\$" SHA256SUMS.txt | shasum -a 256 -c -)
+          mkdir -p "$HOME/.blood"
+          tar -xzf "${TMPD}/${ARCHIVE}" -C "$HOME/.blood"
+          BIN_DIR="$(dirname "$(find "$HOME/.blood" -name blood -type f | head -n 1)")"
+          echo "${BIN_DIR}" >> "$GITHUB_PATH"
 
-      - name: Test and build macOS binary
+      - name: Test, verify, and build macOS binary
         run: |
+          set -euo pipefail
+          blood --version
           blood check
           blood test
           blood build --release -o curdle-macos-arm64
+          ./curdle-macos-arm64 verify --preset hardened -- --help
           shasum -a 256 curdle-macos-arm64 > curdle-macos-arm64.sha256
 
-      - name: Upload macOS release assets
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Stage macOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            curdle-macos-arm64
+            curdle-macos-arm64.sha256
+
+  publish-release:
+    needs: [build-linux, build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all staged release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify all 3 OS binaries and checksums are present
+        run: |
+          set -euo pipefail
+          ls -la dist
+          for f in \
+            curdle-linux-x86_64 curdle-linux-x86_64.sha256 \
+            curdle-windows-x86_64.exe curdle-windows-x86_64.exe.sha256 \
+            curdle-macos-arm64 curdle-macos-arm64.sha256; do
+            test -s "dist/$f"
+          done
+
+      - name: Publish all release assets atomically
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            curdle-macos-arm64
-            curdle-macos-arm64.sha256
+            dist/curdle-linux-x86_64
+            dist/curdle-linux-x86_64.sha256
+            dist/curdle-windows-x86_64.exe
+            dist/curdle-windows-x86_64.exe.sha256
+            dist/curdle-macos-arm64
+            dist/curdle-macos-arm64.sha256
