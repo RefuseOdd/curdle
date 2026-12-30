@@ -41,12 +41,24 @@ pub fn exit_status_label(exit: std.sys.Exit) -> str {
 }
 
 priv fn is_backtrace_frame_line(line: str) -> bool {
-    let t = line.trim_start()
-    if !t.starts_with("#") || t.len() < 2 {
+    if !line.starts_with("  #") || line.len() < 5 {
         return false
     }
-    let d = t.byte(1)
-    d >= '0' && d <= '9'
+    let i: u64 = 3
+    let digits: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b >= '0' && b <= '9' {
+            digits += 1
+            i += 1
+        } else {
+            break
+        }
+    }
+    if digits == 0 || i >= line.len() || line.byte(i) != ' ' {
+        return false
+    }
+    line.contains("+0x") || line.contains(" + 0x") || line.contains("(0x")
 }
 
 priv fn strip_trailing_backtrace(after_trap: str) -> str {
@@ -640,6 +652,10 @@ test "verify_stderr_matches normalizes stripped blood trap locations while rejec
     let lf_b = "before\nblood trap: bounds_check in b\n"
     let trail_a = "blood trap: bounds_check in a\nextra1\n"
     let trail_b = "blood trap: bounds_check in b\nextra2\n"
+    let bt_trail_a = "blood trap: bounds_check in a\nbacktrace:\n  #0 plain.exe+0x123\n#1 order accepted\n"
+    let bt_trail_b = "blood trap: bounds_check in b\nbacktrace:\n  #0 obf.exe+0x999\n#1 order rejected\n"
+    let bt_indent_a = "blood trap: bounds_check in a\nbacktrace:\n  #0 plain.exe+0x123\n  #1 order accepted\n"
+    let bt_indent_b = "blood trap: bounds_check in b\nbacktrace:\n  #0 obf.exe+0x999\n  #1 order rejected\n"
 
     assert verify_stderr_matches("101", "101", plain_bounds, obf_bounds, true, false)
     assert verify_stderr_matches("101", "101", partial_plain, partial_obf, true, false)
@@ -652,5 +668,7 @@ test "verify_stderr_matches normalizes stripped blood trap locations while rejec
     assert !verify_stderr_matches("101", "101", blank_a, blank_b, true, false)
     assert !verify_stderr_matches("101", "101", crlf_a, lf_b, true, false)
     assert !verify_stderr_matches("101", "101", trail_a, trail_b, true, false)
+    assert !verify_stderr_matches("101", "101", bt_trail_a, bt_trail_b, true, false)
+    assert !verify_stderr_matches("101", "101", bt_indent_a, bt_indent_b, true, false)
     assert !verify_stderr_matches("1", "1", plain_bounds, obf_bounds, true, false)
 }
