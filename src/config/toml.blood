@@ -97,6 +97,10 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
             let closing = trimmed.contains("]")
             if closing {
                 let close_pos = trimmed.find("]") catch { NotFound => trimmed.len() }
+                let trailing = trimmed[(close_pos + 1)..trimmed.len()].trim()
+                if !trailing.is_empty() {
+                    fail ConfigError { message: "unexpected trailing text after ']': '${trailing}'" }
+                }
                 line_for_items = trimmed[0..close_pos].trim().clone()
             }
             if !line_for_items.is_empty() {
@@ -209,6 +213,16 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
     if saw_exclude {
         cfg.exclude = custom_excludes
     }
+    for item in custom_protect {
+        if !is_valid_fn_target(item) {
+            fail ConfigError { message: "invalid protect target '${item}'" }
+        }
+    }
+    for item in custom_vm_funcs {
+        if !is_valid_fn_target(item) {
+            fail ConfigError { message: "invalid vm_functions target '${item}'" }
+        }
+    }
     cfg.protect_functions = custom_protect
     cfg.vm_functions = custom_vm_funcs
     cfg
@@ -319,6 +333,23 @@ test "parse_config_toml_strict supports inline arrays, empty arrays, trailing co
     assert bad_dbl_comma.is_err()
     let bad_only_comma = try parse_config_toml_strict("[symbols]\nprotect = [,]\n")
     assert bad_only_comma.is_err()
+    let bad_empty_prot = try parse_config_toml_strict("[symbols]\nprotect = [\"\"]\n")
+    assert bad_empty_prot.is_err()
+    let bad_dot_prot = try parse_config_toml_strict("[symbols]\nprotect = [\".\"]\n")
+    assert bad_dot_prot.is_err()
+    let bad_trailing = try parse_config_toml_strict("[symbols]\nprotect = [\n  \"a\"\n] extra\n")
+    assert bad_trailing.is_err()
+
+    let cfg_src = default_config()
+    cfg_src.exclude.push("auth.")
+    cfg_src.exclude.push("auth.skip_me")
+    cfg_src.exclude.push("sqlite_")
+    assert !is_excluded(cfg_src, "my_auth.skip_me")
+    assert !is_excluded(cfg_src, "my_auth.other")
+    assert is_excluded(cfg_src, "auth.skip_me")
+    assert is_excluded(cfg_src, "auth.other")
+    assert is_excluded(cfg_src, "app.sqlite_open")
+    assert is_excluded(cfg_src, "sqlite_open")
 
     let cfg_under = default_config()
     cfg_under.package_name = "my_app"

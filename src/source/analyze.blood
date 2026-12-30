@@ -94,7 +94,6 @@ priv fn collect_unsafe_in_interpolations(lit: str, allow_pub: bool, mut blocked:
 }
 
 pub fn collect_unsafe_names(source: str, allow_pub: bool, mut blocked: Vec<str>) {
-    let ns = extract_namespace(source) ?? ""
     let toks = lex_blood(source)
     let i: u64 = 0
     while i < toks.len() {
@@ -186,7 +185,6 @@ pub fn collect_unsafe_names(source: str, allow_pub: bool, mut blocked: Vec<str>)
 }
 
 pub fn collect_local_bindings(source: str, mut bound: Vec<str>) {
-    let ns = extract_namespace(source) ?? ""
     let toks = lex_blood(source)
     let i: u64 = 0
     while i < toks.len() {
@@ -287,7 +285,6 @@ pub fn collect_priv_const_strs(
     if !cfg.encrypt_strings || cfg.preset != .Hardened {
         return
     }
-    let ns = extract_namespace(source) ?? ""
     let toks = lex_blood(source)
     let i: u64 = 0
     while i < toks.len() {
@@ -306,8 +303,7 @@ pub fn collect_priv_const_strs(
                                                     if next_code_tok(toks, eq_idx + 1) is .Some(lit_idx) {
                                                         if toks[lit_idx].kind == .StringLit {
                                                             if decode_simple_string_lit(toks[lit_idx].text) is .Some(bs) {
-                                                                let qual = if ns.is_empty() { name.clone() } else { "${ns}.${name}" }
-                                                                if !bs.is_empty() && !blocked.contains(name) && !is_excluded(cfg, qual) {
+                                                                if !bs.is_empty() && !blocked.contains(name) && !is_excluded(cfg, name) {
                                                                     add_unique(mut out_names, name.clone())
                                                                 }
                                                             }
@@ -367,6 +363,7 @@ pub fn collect_priv_fns(
                             let name = toks[name_idx].text
                             let qual = if ns.is_empty() { name.clone() } else { "${ns}.${name}" }
                             let allow_name = !blocked.contains(name)
+                                && !is_excluded(cfg, name)
                                 && !is_excluded(cfg, qual)
                                 && (!is_pub || name != "main")
                             if !is_method_on_type && allow_name && !seen.contains(name) {

@@ -128,8 +128,9 @@ priv fn split_last_dot(s: str) -> Option<(str, str)> {
     .Some((s[0..last_dot].clone(), s[(last_dot + 1)..s.len()].clone()))
 }
 
-pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
-    let stripped = if symbol.starts_with("blood$") {
+pub fn is_excluded_with_seed(cfg: CurdleConfig, seed: str, symbol: str) -> bool {
+    let is_ir_sym = symbol.starts_with("blood$")
+    let stripped = if is_ir_sym {
         symbol[6..symbol.len()]
     } else {
         symbol[0..symbol.len()]
@@ -139,7 +140,8 @@ pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
         if pat.ends_with(".") || pat.ends_with("_") {
             if symbol.starts_with(pat)
                 || stripped.starts_with(pat)
-                || ns_prefix_excluded(stripped, pat, cfg.package_name)
+                || (pat.ends_with("_") && bare.starts_with(pat))
+                || (is_ir_sym && ns_prefix_excluded(stripped, pat, cfg.package_name))
             {
                 return true
             }
@@ -147,14 +149,28 @@ pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
             if symbol == pat || stripped == pat || core == pat || bare == pat {
                 return true
             }
+            if !seed.is_empty() && !pat.contains(".") && bare == mangle_symbol(seed, pat) {
+                return true
+            }
             if split_last_dot(pat) is .Some((pat_ns, pat_fn)) {
-                if bare == pat_fn && vm_ns_matches(ns_part, pat_ns, cfg.package_name) {
-                    return true
+                let fn_ok = bare == pat_fn || (!seed.is_empty() && bare == mangle_symbol(seed, pat_fn))
+                if fn_ok {
+                    if is_ir_sym {
+                        if vm_ns_matches(ns_part, pat_ns, cfg.package_name) {
+                            return true
+                        }
+                    } else if ns_part == pat_ns {
+                        return true
+                    }
                 }
             }
         }
     }
     false
+}
+
+pub fn is_excluded(cfg: CurdleConfig, symbol: str) -> bool {
+    is_excluded_with_seed(cfg, "", symbol)
 }
 
 priv fn match_fn_targets(

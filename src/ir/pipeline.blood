@@ -29,7 +29,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                 continue
             }
             if extract_defined_local_fn(line) is .Some(name) {
-                if !is_excluded(cfg, name) && !name.starts_with("llvm.") && !seen.contains(name) {
+                if !is_excluded_with_seed(cfg, seed, name) && !name.starts_with("llvm.") && !seen.contains(name) {
                     seen.push(name.clone())
                     let obf = mangle_symbol(seed, name)
                     rename_list.push(SymbolEntry {
@@ -123,7 +123,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                                 vm_matched_list.push(mp.clone())
                             }
                         }
-                        if is_user_app_fn(cfg, orig_name) {
+                        if is_user_app_fn(cfg, seed, orig_name) {
                             let matched_prot = match_protect_targets(cfg, seed, orig_name)
                             for pp in matched_prot {
                                 if !protect_matched_list.contains(pp) {
@@ -137,7 +137,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                         continue
                     }
                 }
-                let matched_prot = if !fn_name.is_empty() && is_user_app_fn(cfg, orig_name) {
+                let matched_prot = if !fn_name.is_empty() && is_user_app_fn(cfg, seed, orig_name) {
                     match_protect_targets(cfg, seed, orig_name)
                 } else {
                     []
@@ -147,7 +147,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                         protect_matched_list.push(pp.clone())
                     }
                 }
-                let should_harden = (cfg.preset == .Hardened || !matched_prot.is_empty()) && !fn_name.is_empty() && is_user_app_fn(cfg, orig_name)
+                let should_harden = (cfg.preset == .Hardened || !matched_prot.is_empty()) && !fn_name.is_empty() && is_user_app_fn(cfg, seed, orig_name)
                 if should_harden {
                     total_user += 1
                     let (f_lines, outcome) = flatten_ir_function(fn_name, move fn_block, seed)
@@ -551,4 +551,37 @@ test "standard preset with protect hardens only targeted functions while respect
     assert res_vm.functions_flattened == 0
     assert res_vm.vm_matched.contains("secret_check")
     assert res_vm.protect_matched.contains("secret_check")
+
+    let mangled_chk = mangle_symbol("seed-shared", "check")
+    let shared_ir = """
+        define internal fastcc i64 @blood$$app_auth.${mangled_chk}$$1(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %c = icmp eq i64 %x, 88776655
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          ret i64 1
+        bb_2:
+          ret i64 0
+        }
+        define internal fastcc i64 @blood$$app_billing.${mangled_chk}$$2(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          %c = icmp eq i64 %x, 33221100
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          ret i64 1
+        bb_2:
+          ret i64 0
+        }
+        """
+    let cfg_shared = default_config()
+    cfg_shared.preset = .Hardened
+    cfg_shared.exclude.push("auth.check")
+    let res_shared = obfuscate_llvm_ir(cfg_shared, "seed-shared", shared_ir)
+    assert res_shared.functions_flattened == 1
+    assert res_shared.ir.contains("88776655")
+    assert !res_shared.ir.contains("33221100")
 }

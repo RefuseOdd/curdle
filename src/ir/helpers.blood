@@ -40,8 +40,8 @@ priv fn extract_defined_local_fn(line: str) -> Option<str> {
     extract_defined_fn_name(line)
 }
 
-priv fn is_user_app_fn(cfg: CurdleConfig, fn_name: str) -> bool {
-    if is_excluded(cfg, fn_name) {
+priv fn is_user_app_fn(cfg: CurdleConfig, seed: str, fn_name: str) -> bool {
+    if is_excluded_with_seed(cfg, seed, fn_name) {
         return false
     }
     if fn_name.starts_with("llvm.")
