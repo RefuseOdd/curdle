@@ -160,8 +160,8 @@ jobs:
           if [ "$HTTP_CODE" = "404" ]; then
             echo "No existing release for $TAG; safe to publish."
           elif [ "$HTTP_CODE" = "200" ]; then
-            if grep -q '"draft"[[:space:]]*:[[:space:]]*false' /tmp/rel.json; then
-              echo "Release $TAG is already published; refusing to overwrite assets in place." >&2
+            if ! jq -e '.draft == true' /tmp/rel.json >/dev/null 2>&1; then
+              echo "Release $TAG is already published or returned unexpected metadata; refusing to overwrite assets in place." >&2
               exit 1
             fi
           else
