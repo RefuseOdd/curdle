@@ -594,17 +594,25 @@ test "hardened rewrites checked overflow arithmetic, small constants, and emits 
           br label %bb_0
         bb_0:
           %ov1 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)
-          %v1 = extractvalue { i64, i1 } %ov1, 0
           %f1 = extractvalue { i64, i1 } %ov1, 1
+          br i1 %f1, label %ov_trap_0, label %ov_ok_0
+        ov_trap_0:
+          unreachable
+        ov_ok_0:
+          %v1 = extractvalue { i64, i1 } %ov1, 0
           store i64 %v1, ptr %slot_0, align 8
-          br i1 %f1, label %bb_trap, label %bb_1
+          br label %bb_1
         bb_1:
           %l1 = load i64, ptr %slot_0, align 8
           %ov2 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %l1, i64 3)
-          %v2 = extractvalue { i64, i1 } %ov2, 0
           %f2 = extractvalue { i64, i1 } %ov2, 1
+          br i1 %f2, label %ov_trap_1, label %ov_ok_1
+        ov_trap_1:
+          unreachable
+        ov_ok_1:
+          %v2 = extractvalue { i64, i1 } %ov2, 0
           store i64 %v2, ptr %slot_0, align 8
-          br i1 %f2, label %bb_trap, label %bb_2
+          br label %bb_2
         bb_2:
           %l2 = load i64, ptr %slot_0, align 8
           %cmp = icmp eq i64 %l2, 42
@@ -614,8 +622,6 @@ test "hardened rewrites checked overflow arithmetic, small constants, and emits 
         bb_4:
           %res = load i64, ptr %slot_0, align 8
           ret i64 %res
-        bb_trap:
-          unreachable
         }
         """
     let cfg = default_config()

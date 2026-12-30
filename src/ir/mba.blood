@@ -146,14 +146,6 @@ priv fn apply_mba_and_const_hiding(
         let line = strip_pure_mem_attrs(fn_lines[i])
         let t = line.trim()
 
-        if extract_block_label(line) is .Some(_) {
-            ov_regs.clear()
-            ov_kinds.clear()
-            ov_tys.clear()
-            ov_as.clear()
-            ov_bs.clear()
-        }
-
         if t.starts_with("%") && !t.starts_with("%curdle_") {
             let eq = t.find(" = ") catch { NotFound => 0 }
             if eq > 1 {
@@ -233,16 +225,6 @@ priv fn apply_mba_and_const_hiding(
                                 if cval >= 2 || cval <= -2 {
                                     let raw_m1 = derive_u64_mask(seed, fn_name, uid)
                                     let raw_m2 = derive_u64_mask(seed, fn_name, uid + 0x6368)
-                                    let m1 = if cmp_ty == "i64" {
-                                        raw_m1.to_i64()
-                                    } else {
-                                        (raw_m1 & 0x3fffffff).to_i64()
-                                    }
-                                    let m2 = if cmp_ty == "i64" {
-                                        raw_m2.to_i64()
-                                    } else {
-                                        (raw_m2 & 0x3fffffff).to_i64()
-                                    }
                                     let style = raw_m2 & 1
                                     if cmp_ty == "i32" {
                                         let cv32 = cval.to_i32()
@@ -252,7 +234,8 @@ priv fn apply_mba_and_const_hiding(
                                             let part1 = (cv32 ^ m1_32) ^ m2_32
                                             out.push("  %curdle_ch_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${part1})")
                                             out.push("  %curdle_cm_${uid} = xor i32 %curdle_ch_${uid}, ${m1_32}")
-                                            out.push("  %curdle_cv_${uid} = xor i32 %curdle_cm_${uid}, ${m2_32}")
+                                            out.push("  %curdle_cmh_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_cm_${uid})")
+                                            out.push("  %curdle_cv_${uid} = xor i32 %curdle_cmh_${uid}, ${m2_32}")
                                         } else {
                                             let part1 = cv32.wrapping_sub(m1_32)
                                             let masked_m1 = m1_32 ^ m2_32
@@ -262,11 +245,14 @@ priv fn apply_mba_and_const_hiding(
                                             out.push("  %curdle_cv_${uid} = add i32 %curdle_ch_${uid}, %curdle_ck_${uid}")
                                         }
                                     } else {
+                                        let m1 = raw_m1.to_i64()
+                                        let m2 = raw_m2.to_i64()
                                         if style == 0 {
                                             let part1 = (cval ^ m1) ^ m2
                                             out.push("  %curdle_ch_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${part1})")
                                             out.push("  %curdle_cm_${uid} = xor i64 %curdle_ch_${uid}, ${m1}")
-                                            out.push("  %curdle_cv_${uid} = xor i64 %curdle_cm_${uid}, ${m2}")
+                                            out.push("  %curdle_cmh_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 %curdle_cm_${uid})")
+                                            out.push("  %curdle_cv_${uid} = xor i64 %curdle_cmh_${uid}, ${m2}")
                                         } else {
                                             let part1 = cval.wrapping_sub(m1)
                                             let masked_m1 = m1 ^ m2
