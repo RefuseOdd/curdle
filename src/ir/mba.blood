@@ -80,12 +80,96 @@ priv fn emit_mba_op(
     }
 }
 
+priv fn emit_hidden_const(
+    mut out: Vec<str>,
+    dst: str,
+    ty: str,
+    cval: i64,
+    seed: str,
+    fn_name: str,
+    uid: u64,
+) {
+    let raw_m1 = derive_u64_mask(seed, fn_name, uid)
+    let raw_m2 = derive_u64_mask(seed, fn_name, uid + 0x6368)
+    let style = raw_m2 & 1
+    if ty == "i32" {
+        let cv32 = cval.to_i32()
+        let m1_32 = (raw_m1 & 0x3fffffff).to_i32()
+        let m2_32 = (raw_m2 & 0x3fffffff).to_i32()
+        if style == 0 {
+            let part1 = (cv32 ^ m1_32) ^ m2_32
+            out.push("  %curdle_ch_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${part1})")
+            out.push("  %curdle_cm_${uid} = xor i32 %curdle_ch_${uid}, ${m1_32}")
+            out.push("  %curdle_cmh_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_cm_${uid})")
+            out.push("  ${dst} = xor i32 %curdle_cmh_${uid}, ${m2_32}")
+        } else {
+            let part1 = cv32.wrapping_sub(m1_32)
+            let masked_m1 = m1_32 ^ m2_32
+            out.push("  %curdle_ch_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${part1})")
+            out.push("  %curdle_cm_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${masked_m1})")
+            out.push("  %curdle_ck_${uid} = xor i32 %curdle_cm_${uid}, ${m2_32}")
+            out.push("  ${dst} = add i32 %curdle_ch_${uid}, %curdle_ck_${uid}")
+        }
+    } else {
+        let m1 = raw_m1.to_i64()
+        let m2 = raw_m2.to_i64()
+        if style == 0 {
+            let part1 = (cval ^ m1) ^ m2
+            out.push("  %curdle_ch_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${part1})")
+            out.push("  %curdle_cm_${uid} = xor i64 %curdle_ch_${uid}, ${m1}")
+            out.push("  %curdle_cmh_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 %curdle_cm_${uid})")
+            out.push("  ${dst} = xor i64 %curdle_cmh_${uid}, ${m2}")
+        } else {
+            let part1 = cval.wrapping_sub(m1)
+            let masked_m1 = m1 ^ m2
+            out.push("  %curdle_ch_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${part1})")
+            out.push("  %curdle_cm_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${masked_m1})")
+            out.push("  %curdle_ck_${uid} = xor i64 %curdle_cm_${uid}, ${m2}")
+            out.push("  ${dst} = add i64 %curdle_ch_${uid}, %curdle_ck_${uid}")
+        }
+    }
+}
+
+priv fn parse_binop_i32_i64(rhs: str) -> Option<(str, str, str, str, str)> {
+    let sp = rhs.find(" ") catch { NotFound => return .None }
+    let op = rhs[0..sp]
+    if op != "xor" && op != "add" && op != "sub" && op != "mul" && op != "and" && op != "or" {
+        return .None
+    }
+    let ty = if rhs.contains(" i64 ") {
+        "i64"
+    } else if rhs.contains(" i32 ") {
+        "i32"
+    } else {
+        return .None
+    }
+    let ty_pat = " ${ty} "
+    let ty_pos = rhs.find(ty_pat) catch { NotFound => return .None }
+    let prefix = rhs[0..ty_pos].trim()
+    let flags = if prefix.len() > op.len() { prefix[op.len()..prefix.len()].trim() } else { "" }
+    if !flags.is_empty() && flags != "nsw" && flags != "nuw" && flags != "nsw nuw" && flags != "nuw nsw" {
+        return .None
+    }
+    let ops = rhs[(ty_pos + ty_pat.len())..rhs.len()].trim()
+    let comma = ops.find(", ") catch { NotFound => return .None }
+    if comma == 0 {
+        return .None
+    }
+    let a = ops[0..comma].trim()
+    let b = ops[(comma + 2)..ops.len()].trim()
+    if a.is_empty() || b.is_empty() || a.contains(" ") || b.contains(" ") {
+        return .None
+    }
+    .Some((op.clone(), prefix.clone(), ty, a.clone(), b.clone()))
+}
+
 priv fn parse_checked_overflow_call(
     rhs: str,
-) -> Option<(u64, str, str, str)> {
+) -> Option<(u64, str, str, str, u64, u64)> {
     let is_add = rhs.contains("@llvm.sadd.with.overflow.") || rhs.contains("@llvm.uadd.with.overflow.")
     let is_sub = !is_add && (rhs.contains("@llvm.ssub.with.overflow.") || rhs.contains("@llvm.usub.with.overflow."))
-    if !is_add && !is_sub {
+    let is_mul = !is_add && !is_sub && (rhs.contains("@llvm.smul.with.overflow.") || rhs.contains("@llvm.umul.with.overflow."))
+    if !is_add && !is_sub && !is_mul {
         return .None
     }
     let ty = if rhs.contains(".i64(") {
@@ -111,8 +195,8 @@ priv fn parse_checked_overflow_call(
     if a.is_empty() || b.is_empty() || a.contains(" ") || b.contains(" ") {
         return .None
     }
-    let op_kind: u64 = if is_add { 1 } else { 2 }
-    .Some((op_kind, ty, a.clone(), b.clone()))
+    let op_kind: u64 = if is_add { 1 } else if is_sub { 2 } else { 3 }
+    .Some((op_kind, ty, a.clone(), b.clone(), arg_start, close))
 }
 
 priv fn apply_mba_and_const_hiding(
@@ -153,14 +237,45 @@ priv fn apply_mba_and_const_hiding(
                 let rhs = t[(eq + 3)..t.len()].trim()
 
                 if rhs.contains(".with.overflow.") {
-                    if parse_checked_overflow_call(rhs) is .Some((okind, oty, oa, ob)) {
-                        ov_regs.push(dst.clone())
-                        ov_kinds.push(okind)
-                        ov_tys.push(oty)
-                        ov_as.push(oa)
-                        ov_bs.push(ob)
+                    if parse_checked_overflow_call(rhs) is .Some((okind, oty, oa, ob, arg_start, close)) {
+                        let ha = oa.clone()
+                        let hb = ob.clone()
+                        let hid_any = false
+                        if parse_i64_literal(oa) is .Some(ca) {
+                            if ca >= 2 || ca <= -2 {
+                                let reg = "%curdle_cv_${uid}"
+                                emit_hidden_const(mut out, reg, oty, ca, seed, fn_name, uid)
+                                ha = reg
+                                uid += 1
+                                const_count += 1
+                                hid_any = true
+                            }
+                        }
+                        if parse_i64_literal(ob) is .Some(cb) {
+                            if cb >= 2 || cb <= -2 {
+                                let reg = "%curdle_cv_${uid}"
+                                emit_hidden_const(mut out, reg, oty, cb, seed, fn_name, uid)
+                                hb = reg
+                                uid += 1
+                                const_count += 1
+                                hid_any = true
+                            }
+                        }
+                        if hid_any {
+                            out.push("  ${dst} = ${rhs[0..arg_start]}${oty} ${ha}, ${oty} ${hb}${rhs[close..rhs.len()]}")
+                        } else {
+                            out.push(line)
+                        }
+                        if okind == 1 || okind == 2 {
+                            ov_regs.push(dst.clone())
+                            ov_kinds.push(okind)
+                            ov_tys.push(oty)
+                            ov_as.push(ha)
+                            ov_bs.push(hb)
+                        }
+                    } else {
+                        out.push(line)
                     }
-                    out.push(line)
                     i += 1
                     continue
                 }
@@ -186,30 +301,43 @@ priv fn apply_mba_and_const_hiding(
                     }
                 }
 
-                let is_i64 = rhs.contains(" i64 ")
-                let is_i32 = !is_i64 && rhs.contains(" i32 ")
-                let ty = if is_i64 { "i64" } else { "i32" }
-
-                let is_xor = rhs.starts_with("xor ${ty} ")
-                let is_add = rhs.starts_with("add ${ty} ") || rhs.starts_with("add nsw ${ty} ") || rhs.starts_with("add nuw ${ty} ")
-                let is_sub = rhs.starts_with("sub ${ty} ") || rhs.starts_with("sub nsw ${ty} ") || rhs.starts_with("sub nuw ${ty} ")
-
-                if (is_i64 || is_i32) && (is_xor || is_add || is_sub) {
-                    let ty_pos = rhs.find("${ty} ") catch { NotFound => 0 }
-                    let ops = rhs[(ty_pos + 4)..rhs.len()].trim()
-                    let comma = ops.find(", ") catch { NotFound => 0 }
-                    if comma > 0 {
-                        let a = ops[0..comma].trim()
-                        let b = ops[(comma + 2)..ops.len()].trim()
-                        if a.starts_with("%") && !b.contains(" ") {
-                            let op_kind: u64 = if is_xor { 0 } else if is_add { 1 } else { 2 }
-                            let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 3
-                            emit_mba_op(mut out, dst, ty, a, b, op_kind, variant, uid)
+                if parse_binop_i32_i64(rhs) is .Some((op_name, prefix, ty, a, b)) {
+                    let ha = a.clone()
+                    let hb = b.clone()
+                    let hid_any = false
+                    if parse_i64_literal(a) is .Some(ca) {
+                        if ca >= 2 || ca <= -2 {
+                            let reg = "%curdle_cv_${uid}"
+                            emit_hidden_const(mut out, reg, ty, ca, seed, fn_name, uid)
+                            ha = reg
                             uid += 1
-                            mba_count += 1
-                            i += 1
-                            continue
+                            const_count += 1
+                            hid_any = true
                         }
+                    }
+                    if parse_i64_literal(b) is .Some(cb) {
+                        if cb >= 2 || cb <= -2 {
+                            let reg = "%curdle_cv_${uid}"
+                            emit_hidden_const(mut out, reg, ty, cb, seed, fn_name, uid)
+                            hb = reg
+                            uid += 1
+                            const_count += 1
+                            hid_any = true
+                        }
+                    }
+                    if (op_name == "xor" || op_name == "add" || op_name == "sub") && (ha.starts_with("%") || hb.starts_with("%")) {
+                        let op_kind: u64 = if op_name == "xor" { 0 } else if op_name == "add" { 1 } else { 2 }
+                        let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 3
+                        emit_mba_op(mut out, dst, ty, ha, hb, op_kind, variant, uid)
+                        uid += 1
+                        mba_count += 1
+                        i += 1
+                        continue
+                    }
+                    if hid_any {
+                        out.push("  ${dst} = ${prefix} ${ty} ${ha}, ${hb}")
+                        i += 1
+                        continue
                     }
                 } else if rhs.starts_with("icmp ") && (rhs.contains(" i64 ") || rhs.contains(" i32 ")) {
                     let cmp_ty = if rhs.contains(" i64 ") { "i64" } else { "i32" }
@@ -223,46 +351,9 @@ priv fn apply_mba_and_const_hiding(
                         if lhs.starts_with("%") {
                             if parse_i64_literal(rhs_op) is .Some(cval) {
                                 if cval >= 2 || cval <= -2 {
-                                    let raw_m1 = derive_u64_mask(seed, fn_name, uid)
-                                    let raw_m2 = derive_u64_mask(seed, fn_name, uid + 0x6368)
-                                    let style = raw_m2 & 1
-                                    if cmp_ty == "i32" {
-                                        let cv32 = cval.to_i32()
-                                        let m1_32 = (raw_m1 & 0x3fffffff).to_i32()
-                                        let m2_32 = (raw_m2 & 0x3fffffff).to_i32()
-                                        if style == 0 {
-                                            let part1 = (cv32 ^ m1_32) ^ m2_32
-                                            out.push("  %curdle_ch_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${part1})")
-                                            out.push("  %curdle_cm_${uid} = xor i32 %curdle_ch_${uid}, ${m1_32}")
-                                            out.push("  %curdle_cmh_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_cm_${uid})")
-                                            out.push("  %curdle_cv_${uid} = xor i32 %curdle_cmh_${uid}, ${m2_32}")
-                                        } else {
-                                            let part1 = cv32.wrapping_sub(m1_32)
-                                            let masked_m1 = m1_32 ^ m2_32
-                                            out.push("  %curdle_ch_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${part1})")
-                                            out.push("  %curdle_cm_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${masked_m1})")
-                                            out.push("  %curdle_ck_${uid} = xor i32 %curdle_cm_${uid}, ${m2_32}")
-                                            out.push("  %curdle_cv_${uid} = add i32 %curdle_ch_${uid}, %curdle_ck_${uid}")
-                                        }
-                                    } else {
-                                        let m1 = raw_m1.to_i64()
-                                        let m2 = raw_m2.to_i64()
-                                        if style == 0 {
-                                            let part1 = (cval ^ m1) ^ m2
-                                            out.push("  %curdle_ch_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${part1})")
-                                            out.push("  %curdle_cm_${uid} = xor i64 %curdle_ch_${uid}, ${m1}")
-                                            out.push("  %curdle_cmh_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 %curdle_cm_${uid})")
-                                            out.push("  %curdle_cv_${uid} = xor i64 %curdle_cmh_${uid}, ${m2}")
-                                        } else {
-                                            let part1 = cval.wrapping_sub(m1)
-                                            let masked_m1 = m1 ^ m2
-                                            out.push("  %curdle_ch_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${part1})")
-                                            out.push("  %curdle_cm_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${masked_m1})")
-                                            out.push("  %curdle_ck_${uid} = xor i64 %curdle_cm_${uid}, ${m2}")
-                                            out.push("  %curdle_cv_${uid} = add i64 %curdle_ch_${uid}, %curdle_ck_${uid}")
-                                        }
-                                    }
-                                    out.push("  ${dst} = ${pred_part} ${cmp_ty} ${lhs}, %curdle_cv_${uid}")
+                                    let reg = "%curdle_cv_${uid}"
+                                    emit_hidden_const(mut out, reg, cmp_ty, cval, seed, fn_name, uid)
+                                    out.push("  ${dst} = ${pred_part} ${cmp_ty} ${lhs}, ${reg}")
                                     uid += 1
                                     const_count += 1
                                     i += 1
@@ -271,6 +362,43 @@ priv fn apply_mba_and_const_hiding(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        if (t.starts_with("store i64 ") || t.starts_with("store i32 ")) && !t.contains("%curdle_") {
+            let st_ty = if t.starts_with("store i64 ") { "i64" } else { "i32" }
+            let rest = t[10..t.len()]
+            let comma = rest.find(",") catch { NotFound => 0 }
+            if comma > 0 {
+                let val_s = rest[0..comma].trim()
+                let tail = rest[comma..rest.len()]
+                if parse_i64_literal(val_s) is .Some(cval) {
+                    if cval >= 2 || cval <= -2 {
+                        let reg = "%curdle_cv_${uid}"
+                        emit_hidden_const(mut out, reg, st_ty, cval, seed, fn_name, uid)
+                        out.push("  store ${st_ty} ${reg}${tail}")
+                        uid += 1
+                        const_count += 1
+                        i += 1
+                        continue
+                    }
+                }
+            }
+        }
+
+        if t.starts_with("ret i64 ") || t.starts_with("ret i32 ") {
+            let rt_ty = if t.starts_with("ret i64 ") { "i64" } else { "i32" }
+            let val_s = t[8..t.len()].trim()
+            if parse_i64_literal(val_s) is .Some(cval) {
+                if cval >= 2 || cval <= -2 {
+                    let reg = "%curdle_cv_${uid}"
+                    emit_hidden_const(mut out, reg, rt_ty, cval, seed, fn_name, uid)
+                    out.push("  ret ${rt_ty} ${reg}")
+                    uid += 1
+                    const_count += 1
+                    i += 1
+                    continue
                 }
             }
         }
@@ -362,4 +490,32 @@ priv fn apply_mba_and_const_hiding(
 
     out.push(fn_lines[last_idx].clone())
     out
+}
+
+test "hides arithmetic, overflow, store, and return constants and handles nuw nsw" {
+    let ir = """
+        define internal fastcc i64 @blood$$app_app.calc$$1(i64 %x) {
+        entry_alloca:
+          %slot = alloca i64, align 8
+          store i64 99887766, ptr %slot, align 8
+          %a = add nuw nsw i64 %x, 123456
+          %b = mul i64 %a, 777777
+          %c = xor i64 %b, 654321
+          %ov = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %c, i64 555444)
+          %v = extractvalue { i64, i1 } %ov, 0
+          ret i64 888999
+        }
+        """
+    let mba_c: u64 = 0
+    let const_c: u64 = 0
+    let out = apply_mba_and_const_hiding("app.calc", ir.lines(), "mba-const-seed", mut mba_c, mut const_c)
+    let txt = std.text.join(out, "\n")
+    assert mba_c >= 2
+    assert const_c >= 6
+    assert !txt.contains("99887766")
+    assert !txt.contains("123456")
+    assert !txt.contains("777777")
+    assert !txt.contains("654321")
+    assert !txt.contains("555444")
+    assert !txt.contains("888999")
 }

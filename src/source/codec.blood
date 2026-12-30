@@ -25,6 +25,14 @@ priv fn derive_variant_keys(seed: str, variant: u64) -> (u64, u64, u64) {
     (k0, k1, mult)
 }
 
+priv fn derive_variant_masks(seed: str, variant: u64) -> (u64, u64, u64) {
+    let tag = std.crypto.hmac_sha256(std.bytes.of_str(seed), std.bytes.of_str("curdle:stream:mask:${variant}"))
+    let m0 = u64_from_le_bytes(tag, 0) | 1
+    let m1 = u64_from_le_bytes(tag, 8) | 1
+    let m2 = u64_from_le_bytes(tag, 16) | 1
+    (m0, m1, m2)
+}
+
 priv fn derive_string_nonce(seed: str, idx: u64) -> u64 {
     let tag = std.crypto.hmac_sha256(std.bytes.of_str(seed), std.bytes.of_str("curdle:nonce:${idx}"))
     u64_from_le_bytes(tag, 0)
@@ -62,17 +70,24 @@ pub fn decoder_fn_name(seed: str) -> str {
 pub fn decoder_helper_variant(seed: str, variant: u64) -> str {
     let fn_name = decoder_fn_name_variant(seed, variant)
     let (k0, k1, mult) = derive_variant_keys(seed, variant)
+    let (m0, m1, m2) = derive_variant_masks(seed, variant)
+    let k0_p = k0 ^ m0
+    let k1_p = k1.wrapping_sub(m1)
+    let m_p = mult ^ m2
     if variant == 1 {
         return """
         @overflow(wrap)
         priv fn ${fn_name}(enc: [u8], nonce: u64) -> str {
             let out = std.bytes.Bytes.with_capacity(enc.len())
-            let k0_r: u64 = ${k0}
-            let k1_r: u64 = ${k1}
-            let m_r: u64 = ${mult}
-            let k0 = k0_r.black_box()
-            let k1 = k1_r.black_box()
-            let mult = m_r.black_box()
+            let k0_a: u64 = ${k0_p}
+            let k0_b: u64 = ${m0}
+            let k1_a: u64 = ${k1_p}
+            let k1_b: u64 = ${m1}
+            let m_a: u64 = ${m_p}
+            let m_b: u64 = ${m2}
+            let k0 = k0_a.black_box() ^ k0_b.black_box()
+            let k1 = k1_a.black_box() + k1_b.black_box()
+            let mult = m_a.black_box() ^ m_b.black_box()
             let i: u64 = 0
             while i < enc.len() {
                 let s: u64 = (k0 + (i * k1)) ^ nonce
@@ -90,12 +105,15 @@ pub fn decoder_helper_variant(seed: str, variant: u64) -> str {
         @overflow(wrap)
         priv fn ${fn_name}(enc: [u8], nonce: u64) -> str {
             let out = std.bytes.Bytes.with_capacity(enc.len())
-            let k0_r: u64 = ${k0}
-            let k1_r: u64 = ${k1}
-            let m_r: u64 = ${mult}
-            let k0 = k0_r.black_box()
-            let k1 = k1_r.black_box()
-            let mult = m_r.black_box()
+            let k0_a: u64 = ${k0_p}
+            let k0_b: u64 = ${m0}
+            let k1_a: u64 = ${k1_p}
+            let k1_b: u64 = ${m1}
+            let m_a: u64 = ${m_p}
+            let m_b: u64 = ${m2}
+            let k0 = k0_a.black_box() ^ k0_b.black_box()
+            let k1 = k1_a.black_box() + k1_b.black_box()
+            let mult = m_a.black_box() ^ m_b.black_box()
             let i: u64 = 0
             while i < enc.len() {
                 let s: u64 = (nonce + (i * k0)) ^ k1
@@ -114,12 +132,15 @@ pub fn decoder_helper_variant(seed: str, variant: u64) -> str {
     @overflow(wrap)
     priv fn ${fn_name}(enc: [u8], nonce: u64) -> str {
         let out = std.bytes.Bytes.with_capacity(enc.len())
-        let k0_r: u64 = ${k0}
-        let k1_r: u64 = ${k1}
-        let m_r: u64 = ${mult}
-        let k0 = k0_r.black_box()
-        let k1 = k1_r.black_box()
-        let mult = m_r.black_box()
+        let k0_a: u64 = ${k0_p}
+        let k0_b: u64 = ${m0}
+        let k1_a: u64 = ${k1_p}
+        let k1_b: u64 = ${m1}
+        let m_a: u64 = ${m_p}
+        let m_b: u64 = ${m2}
+        let k0 = k0_a.black_box() ^ k0_b.black_box()
+        let k1 = k1_a.black_box() + k1_b.black_box()
+        let mult = m_a.black_box() ^ m_b.black_box()
         let i: u64 = 0
         while i < enc.len() {
             let s: u64 = (k0 ^ nonce) + (i * k1)
@@ -167,5 +188,16 @@ priv fn encode_bytes_expr(seed: str, variant: u64, bytes: Vec<u8>, nonce: u64) -
     buf.push_u64(nonce)
     buf.push_str(")")
     buf.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+test "decoder helper hides raw stream keys behind black_box masks" {
+    let (k0, k1, mult) = derive_variant_keys("codec-seed-1", 0)
+    let helper = decoder_helper_variant("codec-seed-1", 0)
+    assert !helper.contains("${k0}")
+    assert !helper.contains("${k1}")
+    assert !helper.contains("${mult}")
+    assert helper.contains("k0_a.black_box() ^ k0_b.black_box()")
+    assert helper.contains("k1_a.black_box() + k1_b.black_box()")
+    assert helper.contains("m_a.black_box() ^ m_b.black_box()")
 }
 

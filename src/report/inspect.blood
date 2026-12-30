@@ -138,23 +138,11 @@ priv fn is_blood_source_path(s: str) -> bool {
     let pos: u64 = 0
     while pos + 6 <= s.len() {
         let idx = s.find_from(".blood", pos) catch { NotFound => return false }
-        let after = idx + 6
-        let has_stem = if idx > 0 {
-            let pb = s.byte(idx - 1)
-            (pb >= 'a' && pb <= 'z') || (pb >= 'A' && pb <= 'Z') || (pb >= '0' && pb <= '9') || pb == '_' || pb == '-'
-        } else {
-            false
+        if s[idx..s.len()].starts_with(".blood.profile") {
+            pos = idx + 14
+            continue
         }
-        let end_ok = if after == s.len() {
-            true
-        } else {
-            let nb = s.byte(after)
-            nb == ':' || nb == ' ' || nb == '\t' || nb == '"' || nb == '\'' || nb == ')' || nb == ',' || nb == ';' || nb == ']'
-        }
-        if has_stem && end_ok {
-            return true
-        }
-        pos = idx + 1
+        return true
     }
     false
 }
@@ -236,6 +224,10 @@ test "extracts leaked blood strings and detects full, split, and unicode deny pa
     assert !found.contains("ok")
     assert is_blood_source_path("src/auth.blood")
     assert is_blood_source_path("src/auth.blood:42:10")
+    assert is_blood_source_path("src/secret/auth.bloodsrc_next_literal")
+    assert is_blood_source_path("src/secret/auth.blood.blood.profile.st")
+    assert is_blood_source_path("src/secret/auth.blood:3 .blood.profile.st")
+    assert is_blood_source_path(".blood.profile.st src/auth.blood")
     assert !is_blood_source_path(".blood.profile.st")
     assert !is_blood_source_path("blood.profile.stats.v1")
 
