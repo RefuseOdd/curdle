@@ -209,7 +209,7 @@ exclude = [
 Obfuscation raises the cost of reverse engineering, but it cannot protect secrets shipped inside a client binary.
 
 - String hiding removes readable text from `strings` and hex editors, but the decoders ship in the binary and decoded strings exist in memory at runtime.
-- Interpolated block strings (`"""..."""` containing `$` or `${...}`) keep their fixed text readable; Curdle prints a warning count for any skipped strings.
+- Interpolated block strings (`"""..."""` containing `$` or `${...}`) and string literals that share an `if`/`match` branch with a borrowed index/slice view (e.g. `if args.len() > 0 { args[0] } else { "fallback" }`) stay unencrypted so ownership checks pass; Curdle prints a warning count for skipped strings (use `.clone()` on the borrowed branch if you want the fallback literal encrypted).
 - `pub const` string hiding under `--rename-pub` applies to same-namespace constants without name clashes; cross-namespace `ns.CONST` references, field-name collisions, and constants used inside other constants stay readable.
 - Linker address maps for `curdle reverse` are generated on Windows and Linux (skipped on macOS; Linux non-PIE builds may need base-offset adjustment).
 - Part of the `ascii strs` drop in `curdle verify` comes from `--strip-blame` removing panic metadata in addition to string hiding.

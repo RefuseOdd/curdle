@@ -10,6 +10,7 @@ pub fn obfuscate_blood_file_with_map(
     mut str_idx: u64,
 ) -> SourceObfResult {
     let toks = lex_blood(source)
+    let unsafe_branch_strs = collect_unsafe_branch_str_indices(toks)
     let multi_decoder = cfg.preset == .Hardened
     let encrypt_interp_chunks = cfg.encrypt_strings && cfg.preset == .Hardened
     let out = std.bytes.Bytes.new()
@@ -234,7 +235,8 @@ pub fn obfuscate_blood_file_with_map(
         if tok.kind == .RawString {
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
-            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern
+            let branch_unsafe = unsafe_branch_strs.contains(i)
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern || branch_unsafe
             if cfg.encrypt_strings && cfg.preset == .Hardened && !protected_pos {
                 if decode_raw_string_lit(tok.text) is .Some(bytes) {
                     if !bytes.is_empty() {
@@ -249,7 +251,7 @@ pub fn obfuscate_blood_file_with_map(
                     }
                 }
             }
-            if cfg.encrypt_strings && (in_const_stmt || in_match_pat || in_is_pattern || !protected_pos) {
+            if cfg.encrypt_strings && (in_const_stmt || in_match_pat || in_is_pattern || branch_unsafe || !protected_pos) {
                 total_skipped += 1
             }
             out.push_str(tok.text)
@@ -261,7 +263,8 @@ pub fn obfuscate_blood_file_with_map(
         if tok.kind == .BlockString {
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
-            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern
+            let branch_unsafe = unsafe_branch_strs.contains(i)
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern || branch_unsafe
             if cfg.encrypt_strings && cfg.preset == .Hardened && !protected_pos {
                 if decode_block_string_lit(tok.text) is .Some(bytes) {
                     if !bytes.is_empty() {
@@ -288,8 +291,9 @@ pub fn obfuscate_blood_file_with_map(
         if tok.kind == .StringLit {
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
-            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern
-            if cfg.encrypt_strings && (in_const_stmt || in_match_pat || in_is_pattern) && tok.text.len() > 2 {
+            let branch_unsafe = unsafe_branch_strs.contains(i)
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern || branch_unsafe
+            if cfg.encrypt_strings && (in_const_stmt || in_match_pat || in_is_pattern || branch_unsafe) && tok.text.len() > 2 {
                 total_skipped += 1
             }
 
@@ -509,4 +513,18 @@ test "encrypts is .None body, preserves comma-less match arms, and encrypts stru
     assert !res.source.contains("INARMNO")
     assert res.source.contains("name: \"ARMISPAT\"")
     assert res.source.contains("name: \"INARMISPAT\"")
+}
+
+test "skips encrypting string literals sharing if/match branches with borrowed index/slice views or view str fns" {
+    let sample = "namespace demo\npriv fn borrow_it(s: str) -> view str { if s.len() > 0 { s } else { \"view-fallback\" } }\npub fn pick(args: Vec<str>, c: bool) -> str {\n    let a = if args.len() > 0 { args[0] } else { \"if-fallback\" }\n    let b = match args.len() { 0 => \"match-fallback\", _ => args[0] }\n    let d = if c { \"owned-yes\" } else { \"owned-no\" }\n    let e = if c { args[0].clone() } else { \"cloned-fallback\" }\n    \"$${a}:$${b}:$${d}:$${e}\"\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-branch", sample)
+    assert res.source.contains("\"view-fallback\"")
+    assert res.source.contains("\"if-fallback\"")
+    assert res.source.contains("\"match-fallback\"")
+    assert !res.source.contains("owned-yes")
+    assert !res.source.contains("owned-no")
+    assert !res.source.contains("cloned-fallback")
+    assert res.strings_skipped >= 3
 }

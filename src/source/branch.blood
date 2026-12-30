@@ -1,0 +1,391 @@
+namespace curdle
+
+priv fn is_code_tok(tok: Token) -> bool {
+    tok.kind != .Whitespace && tok.kind != .Newline && tok.kind != .Comment
+}
+
+priv fn is_str_lit_tok(tok: Token) -> bool {
+    tok.kind == .StringLit || tok.kind == .RawString || tok.kind == .BlockString
+}
+
+priv fn find_matching_delim(toks: Vec<Token>, open_idx: u64, open_ch: str, close_ch: str) -> Option<u64> {
+    if open_idx >= toks.len() || toks[open_idx].kind != .Punct || toks[open_idx].text != open_ch {
+        return .None
+    }
+    let depth: u64 = 0
+    let i = open_idx
+    while i < toks.len() {
+        let tk = toks[i]
+        if tk.kind == .Punct {
+            if tk.text == open_ch {
+                depth += 1
+            } else if tk.text == close_ch {
+                depth -= 1
+                if depth == 0 {
+                    return .Some(i)
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn collect_view_str_fns(toks: Vec<Token>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < toks.len() {
+        let tk = toks[i]
+        if tk.kind == .Ident && tk.text == "fn" {
+            if next_code_tok(toks, i + 1) is .Some(ni) {
+                if toks[ni].kind == .Ident {
+                    let fname = toks[ni].text.clone()
+                    let j = ni + 1
+                    let paren_d: u64 = 0
+                    while j < toks.len() {
+                        let jt = toks[j]
+                        if jt.kind == .Punct {
+                            if jt.text == "(" {
+                                paren_d += 1
+                            } else if jt.text == ")" && paren_d > 0 {
+                                paren_d -= 1
+                            } else if jt.text == "{" && paren_d == 0 {
+                                break
+                            } else if (jt.text == "->" || (jt.text == "-" && j + 1 < toks.len() && toks[j + 1].kind == .Punct && toks[j + 1].text == ">")) && paren_d == 0 {
+                                let after_arrow = if jt.text == "->" { j + 1 } else { j + 2 }
+                                if next_code_tok(toks, after_arrow) is .Some(v1) {
+                                    if toks[v1].kind == .Ident && toks[v1].text == "view" {
+                                        if next_code_tok(toks, v1 + 1) is .Some(v2) {
+                                            if toks[v2].kind == .Ident && toks[v2].text == "str" {
+                                                if !out.contains(fname) {
+                                                    out.push(fname.clone())
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn block_tail_range(toks: Vec<Token>, open_brace: u64, close_brace: u64) -> (u64, u64) {
+    let tail_start = open_brace + 1
+    let brace_d: u64 = 0
+    let paren_d: u64 = 0
+    let brack_d: u64 = 0
+    let i = open_brace + 1
+    while i < close_brace {
+        let tk = toks[i]
+        if tk.kind == .Punct {
+            if tk.text == "{" {
+                brace_d += 1
+            } else if tk.text == "}" && brace_d > 0 {
+                brace_d -= 1
+            } else if tk.text == "(" {
+                paren_d += 1
+            } else if tk.text == ")" && paren_d > 0 {
+                paren_d -= 1
+            } else if tk.text == "[" {
+                brack_d += 1
+            } else if tk.text == "]" && brack_d > 0 {
+                brack_d -= 1
+            } else if tk.text == ";" && brace_d == 0 && paren_d == 0 && brack_d == 0 {
+                tail_start = i + 1
+            }
+        } else if tk.kind == .Newline && brace_d == 0 && paren_d == 0 && brack_d == 0 {
+            if next_code_tok(toks, i + 1) is .Some(ni) {
+                if ni < close_brace {
+                    let nt = toks[ni]
+                    let is_cont = (nt.kind == .Punct && (nt.text == "." || nt.text == "+" || nt.text == "-" || nt.text == "*" || nt.text == "/" || nt.text == "&&" || nt.text == "||" || nt.text == "|"))
+                        || (nt.kind == .Ident && (nt.text == "else" || nt.text == "catch"))
+                    if !is_cont {
+                        tail_start = i + 1
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    (tail_start, close_brace)
+}
+
+priv fn expr_code_indices(toks: Vec<Token>, start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = start
+    while i < end && i < toks.len() {
+        if is_code_tok(toks[i]) {
+            out.push(i)
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn unwrap_tail_expr(toks: Vec<Token>, start: u64, end: u64) -> Vec<u64> {
+    let idxs = expr_code_indices(toks, start, end)
+    if idxs.len() >= 2 {
+        let first = idxs[0]
+        let last = idxs[idxs.len() - 1]
+        if toks[first].kind == .Punct && toks[first].text == "{" && toks[last].kind == .Punct && toks[last].text == "}" {
+            if find_matching_delim(toks, first, "{", "}") is .Some(m) {
+                if m == last {
+                    let (ts, te) = block_tail_range(toks, first, last)
+                    return expr_code_indices(toks, ts, te)
+                }
+            }
+        }
+    }
+    idxs
+}
+
+priv fn is_borrowed_expr(toks: Vec<Token>, idxs: Vec<u64>, view_fns: Vec<str>) -> bool {
+    if idxs.is_empty() {
+        return false
+    }
+    let last_tok = toks[idxs[idxs.len() - 1]]
+    if last_tok.kind == .Punct && last_tok.text == "]" {
+        return true
+    }
+    if idxs.len() >= 3 && last_tok.kind == .Punct && last_tok.text == ")" {
+        let first_tok = toks[idxs[0]]
+        if first_tok.kind == .Ident && view_fns.contains(first_tok.text) {
+            if toks[idxs[1]].kind == .Punct && toks[idxs[1]].text == "(" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn bare_str_lit_index(toks: Vec<Token>, idxs: Vec<u64>) -> Option<u64> {
+    if idxs.len() == 1 && is_str_lit_tok(toks[idxs[0]]) {
+        return .Some(idxs[0])
+    }
+    .None
+}
+
+priv fn push_u64_unique(mut xs: Vec<u64>, v: u64) {
+    for x in xs {
+        if x == v {
+            return
+        }
+    }
+    xs.push(v)
+}
+
+priv fn find_condition_open_brace(toks: Vec<Token>, start: u64) -> Option<u64> {
+    let paren_d: u64 = 0
+    let brack_d: u64 = 0
+    let i = start
+    while i < toks.len() {
+        let tk = toks[i]
+        if tk.kind == .Punct {
+            if tk.text == "(" {
+                paren_d += 1
+            } else if tk.text == ")" && paren_d > 0 {
+                paren_d -= 1
+            } else if tk.text == "[" {
+                brack_d += 1
+            } else if tk.text == "]" && brack_d > 0 {
+                brack_d -= 1
+            } else if tk.text == "{" && paren_d == 0 && brack_d == 0 {
+                let is_struct_lit = if prev_code_tok(toks, i) is .Some(pi) {
+                    let pt = toks[pi]
+                    pt.kind == .Ident && !pt.text.is_empty() && pt.text.byte(0) >= 'A' && pt.text.byte(0) <= 'Z' && is_struct_pat_brace(toks, i)
+                } else {
+                    false
+                }
+                if !is_struct_lit {
+                    return .Some(i)
+                }
+                if find_matching_delim(toks, i, "{", "}") is .Some(cb) {
+                    i = cb + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn collect_unsafe_branch_str_indices(toks: Vec<Token>) -> Vec<u64> {
+    let unsafe_idxs: Vec<u64> = []
+    let view_fns = collect_view_str_fns(toks)
+
+    let i: u64 = 0
+    while i < toks.len() {
+        let tk = toks[i]
+
+        if tk.kind == .Ident && tk.text == "fn" {
+            if next_code_tok(toks, i + 1) is .Some(ni) {
+                if toks[ni].kind == .Ident && view_fns.contains(toks[ni].text) {
+                    let j = ni + 1
+                    let pd: u64 = 0
+                    while j < toks.len() {
+                        if toks[j].kind == .Punct {
+                            if toks[j].text == "(" { pd += 1 }
+                            else if toks[j].text == ")" && pd > 0 { pd -= 1 }
+                            else if toks[j].text == "{" && pd == 0 {
+                                if find_matching_delim(toks, j, "{", "}") is .Some(end_fn) {
+                                    let k = j + 1
+                                    while k < end_fn {
+                                        if is_str_lit_tok(toks[k]) {
+                                            push_u64_unique(mut unsafe_idxs, k)
+                                        }
+                                        k += 1
+                                    }
+                                }
+                                break
+                            }
+                        }
+                        j += 1
+                    }
+                }
+            }
+        }
+
+        if tk.kind == .Ident && tk.text == "if" {
+            let prev_is_else = if prev_code_tok(toks, i) is .Some(pi) {
+                toks[pi].kind == .Ident && toks[pi].text == "else"
+            } else {
+                false
+            }
+            if !prev_is_else {
+                let branch_starts: Vec<u64> = []
+                let branch_ends: Vec<u64> = []
+                let cur_if = i
+                let scanning = true
+                while scanning {
+                    let .Some(ob) = find_condition_open_brace(toks, cur_if + 1) else { break }
+                    let .Some(cb) = find_matching_delim(toks, ob, "{", "}") else { break }
+                    branch_starts.push(ob)
+                    branch_ends.push(cb)
+                    let .Some(after) = next_code_tok(toks, cb + 1) else { break }
+                    if toks[after].kind == .Ident && toks[after].text == "else" {
+                        let .Some(after_else) = next_code_tok(toks, after + 1) else { break }
+                        if toks[after_else].kind == .Ident && toks[after_else].text == "if" {
+                            cur_if = after_else
+                            continue
+                        }
+                        if toks[after_else].kind == .Punct && toks[after_else].text == "{" {
+                            if find_matching_delim(toks, after_else, "{", "}") is .Some(ecb) {
+                                branch_starts.push(after_else)
+                                branch_ends.push(ecb)
+                            }
+                        }
+                    }
+                    scanning = false
+                }
+                if branch_starts.len() >= 2 {
+                    let has_borrowed = false
+                    let str_cands: Vec<u64> = []
+                    let bi: u64 = 0
+                    while bi < branch_starts.len() {
+                        let (ts, te) = block_tail_range(toks, branch_starts[bi], branch_ends[bi])
+                        let idxs = expr_code_indices(toks, ts, te)
+                        if is_borrowed_expr(toks, idxs, view_fns) {
+                            has_borrowed = true
+                        }
+                        if bare_str_lit_index(toks, idxs) is .Some(si) {
+                            str_cands.push(si)
+                        }
+                        bi += 1
+                    }
+                    if has_borrowed {
+                        for sc in str_cands {
+                            push_u64_unique(mut unsafe_idxs, sc)
+                        }
+                    }
+                }
+            }
+        }
+
+        if tk.kind == .Ident && tk.text == "match" {
+            if find_condition_open_brace(toks, i + 1) is .Some(ob) {
+                if find_matching_delim(toks, ob, "{", "}") is .Some(cb) {
+                    let has_borrowed = false
+                    let str_cands: Vec<u64> = []
+                    let j = ob + 1
+                    let bd: u64 = 0
+                    let pd: u64 = 0
+                    let brd: u64 = 0
+                    while j < cb {
+                        let jt = toks[j]
+                        if jt.kind == .Punct {
+                            if jt.text == "{" { bd += 1 }
+                            else if jt.text == "}" && bd > 0 { bd -= 1 }
+                            else if jt.text == "(" { pd += 1 }
+                            else if jt.text == ")" && pd > 0 { pd -= 1 }
+                            else if jt.text == "[" { brd += 1 }
+                            else if jt.text == "]" && brd > 0 { brd -= 1 }
+                            else if jt.text == "=>" && bd == 0 && pd == 0 && brd == 0 {
+                                let arm_start = j + 1
+                                let k = arm_start
+                                let abd: u64 = 0
+                                let apd: u64 = 0
+                                let abrd: u64 = 0
+                                while k < cb {
+                                    let kt = toks[k]
+                                    if kt.kind == .Punct {
+                                        if kt.text == "{" {
+                                            abd += 1
+                                        } else if kt.text == "}" {
+                                            if abd > 0 {
+                                                abd -= 1
+                                                if abd == 0 && apd == 0 && abrd == 0 {
+                                                    if !is_expr_continuation_after_brace(toks, k) {
+                                                        k += 1
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                        } else if kt.text == "(" {
+                                            apd += 1
+                                        } else if kt.text == ")" && apd > 0 {
+                                            apd -= 1
+                                        } else if kt.text == "[" {
+                                            abrd += 1
+                                        } else if kt.text == "]" && abrd > 0 {
+                                            abrd -= 1
+                                        } else if kt.text == "," && abd == 0 && apd == 0 && abrd == 0 {
+                                            break
+                                        }
+                                    }
+                                    k += 1
+                                }
+                                let idxs = unwrap_tail_expr(toks, arm_start, k)
+                                if is_borrowed_expr(toks, idxs, view_fns) {
+                                    has_borrowed = true
+                                }
+                                if bare_str_lit_index(toks, idxs) is .Some(si) {
+                                    str_cands.push(si)
+                                }
+                                j = k
+                                continue
+                            }
+                        }
+                        j += 1
+                    }
+                    if has_borrowed {
+                        for sc in str_cands {
+                            push_u64_unique(mut unsafe_idxs, sc)
+                        }
+                    }
+                }
+            }
+        }
+
+        i += 1
+    }
+
+    unsafe_idxs
+}

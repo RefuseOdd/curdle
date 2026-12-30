@@ -74,6 +74,7 @@ priv fn rewrite_interpolated_expr(
     mut encrypted_count: u64,
 ) -> str {
     let expr_toks = lex_blood(expr_src)
+    let unsafe_branch_strs = collect_unsafe_branch_str_indices(expr_toks)
     let out = std.bytes.Bytes.new()
     let pending_match = false
     let match_depths: Vec<u64> = []
@@ -198,7 +199,7 @@ priv fn rewrite_interpolated_expr(
         } else if et.kind == .StringLit && et.text.len() > 2 {
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
-            let in_pat = in_is_pat || in_match_pat
+            let in_pat = in_is_pat || in_match_pat || unsafe_branch_strs.contains(i)
             if encrypt_inner && !in_pat {
                 if decode_simple_string_lit(et.text) is .Some(bytes) {
                     if !bytes.is_empty() {
@@ -225,7 +226,7 @@ priv fn rewrite_interpolated_expr(
         } else if encrypt_inner && et.kind == .RawString {
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
-            if !in_is_pat && !in_match_pat {
+            if !in_is_pat && !in_match_pat && !unsafe_branch_strs.contains(i) {
                 if decode_raw_string_lit(et.text) is .Some(bytes) {
                     if !bytes.is_empty() {
                         let nonce = derive_string_nonce(seed, str_idx)
