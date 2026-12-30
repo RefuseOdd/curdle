@@ -135,13 +135,16 @@ pub fn extract_ascii_strings(bytes: [u8], min_len: u64) -> Vec<str> {
 }
 
 priv fn is_blood_source_path(s: str) -> bool {
-    if !s.contains(".blood") {
-        return false
+    let pos: u64 = 0
+    while pos + 6 <= s.len() {
+        let idx = s.find_from(".blood", pos) catch { NotFound => return false }
+        if s[idx..s.len()].starts_with(".blood.profile") {
+            pos = idx + 14
+            continue
+        }
+        return true
     }
-    if s.contains(".blood.profile") {
-        return false
-    }
-    true
+    false
 }
 
 pub fn inspect_binary_with_denies(
@@ -222,6 +225,9 @@ test "extracts leaked blood strings and detects full, split, and unicode deny pa
     assert is_blood_source_path("src/auth.blood")
     assert is_blood_source_path("src/auth.blood:42:10")
     assert is_blood_source_path("src/secret/auth.bloodsrc_next_literal")
+    assert is_blood_source_path("src/secret/auth.blood.blood.profile.st")
+    assert is_blood_source_path("src/secret/auth.blood:3 .blood.profile.st")
+    assert is_blood_source_path(".blood.profile.st src/auth.blood")
     assert !is_blood_source_path(".blood.profile.st")
     assert !is_blood_source_path("blood.profile.stats.v1")
 
