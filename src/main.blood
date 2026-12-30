@@ -19,6 +19,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError,
         "ir" => cmd_ir(args)?,
         "build" => cmd_build(args, ui)?,
         "verify" => cmd_verify(args, ui)?,
+        "explain" => cmd_explain(args, ui)?,
         "inspect" => cmd_inspect(args, ui)?,
         "reverse" => cmd_reverse(args, ui)?,
         "-h" | "--help" | "help" => {

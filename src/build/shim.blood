@@ -10,6 +10,7 @@ pub const ENV_SHIM_DIR: str = "CURDLE_SHIM_DIR"
 pub const ENV_VM_FUNCS: str = "CURDLE_VM_FUNCS"
 pub const ENV_PROTECT_FUNCS: str = "CURDLE_PROTECT_FUNCS"
 pub const ENV_PKG_NAME: str = "CURDLE_PKG_NAME"
+pub const ENV_EXPLAIN_MODE: str = "CURDLE_EXPLAIN_MODE"
 
 @derive(std.Eq)
 pub enum ClangInvocation {
@@ -148,11 +149,81 @@ priv fn record_shim_ir_artifacts(
     }
 }
 
+priv fn sanitize_tsv_cell(s: str) -> str {
+    let a = s.replace("\t", " ")
+    let b = a.replace("\r", " ")
+    b.replace("\n", " ")
+}
+
+priv fn record_shim_explain_artifacts(
+    shim_dir: str,
+    entries: Vec<ExplainFnEntry>,
+    vm_matched: Vec<str>,
+    protect_matched: Vec<str>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    if shim_dir.is_empty() {
+        return
+    }
+    let pid = std.sys.Process.pid()
+    let nonce = std.rand.below(std.u64.MAX)?
+
+    if !entries.is_empty() {
+        let buf = std.bytes.Bytes.new()
+        for e in entries {
+            let vm_flag = if e.vm_eligible { "1" } else { "0" }
+            buf.push_str(sanitize_tsv_cell(e.name))
+            buf.push_str("\t")
+            buf.push_str(sanitize_tsv_cell(e.ir_symbol))
+            buf.push_str("\t")
+            buf.push_str(sanitize_tsv_cell(e.status))
+            buf.push_str("\t")
+            buf.push_str(sanitize_tsv_cell(e.cff_outcome))
+            buf.push_str("\t")
+            buf.push_str(vm_flag)
+            buf.push_str("\t")
+            buf.push_str(sanitize_tsv_cell(e.vm_reason))
+            buf.push_str("\n")
+        }
+        let text = buf.to_str() catch { std.Malformed { .. } => "" }
+        if !text.is_empty() {
+            let ep = std.path.join(shim_dir, "explain_${pid}_${nonce}.tsv")
+            std.sys.write_text(ep, text)?
+        }
+    }
+
+    if !vm_matched.is_empty() {
+        let vbuf = std.bytes.Bytes.new()
+        for pat in vm_matched {
+            vbuf.push_str(pat)
+            vbuf.push_str("\n")
+        }
+        let vtext = vbuf.to_str() catch { std.Malformed { .. } => "" }
+        if !vtext.is_empty() {
+            let vm_path = std.path.join(shim_dir, "vm_${pid}_${nonce}.tsv")
+            std.sys.write_text(vm_path, vtext)?
+        }
+    }
+
+    if !protect_matched.is_empty() {
+        let pbuf = std.bytes.Bytes.new()
+        for pat in protect_matched {
+            pbuf.push_str(pat)
+            pbuf.push_str("\n")
+        }
+        let ptext = pbuf.to_str() catch { std.Malformed { .. } => "" }
+        if !ptext.is_empty() {
+            let prot_path = std.path.join(shim_dir, "protect_${pid}_${nonce}.tsv")
+            std.sys.write_text(prot_path, ptext)?
+        }
+    }
+}
+
 pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
     let real_cc = find_default_clang()?
     let preset = std.sys.Env.var(ENV_PRESET) ?? "standard"
     let seed = std.sys.Env.var(ENV_SEED) ?? "curdle-default-seed"
     let shim_dir = std.sys.Env.var(ENV_SHIM_DIR) ?? ""
+    let explain_mode = (std.sys.Env.var(ENV_EXPLAIN_MODE) ?? "") == "1"
     let raw_args = std.os.args()
 
     let forward_args: Vec<str> = []
@@ -161,7 +232,7 @@ pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std
     }
 
     let tmp_obf_ir = ""
-    if preset != "noop" {
+    if explain_mode || preset != "noop" {
         match classify_invocation(raw_args) {
             .LlvmTextIr { input, index } => {
                 if !std.sys.Fs.exists(input)? {
@@ -198,19 +269,24 @@ pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std
                     }
                 }
                 let ir_text = std.sys.Fs.read_text(input)?
-                let res = obfuscate_llvm_ir(cfg, seed, ir_text)
-                if !res.vm_error.is_empty() {
-                    std.sys.Stdio.eprintln("curdle shim: ${res.vm_error}")
-                    return 1
+                if explain_mode {
+                    let (entries, vm_m, prot_m) = explain_llvm_ir(cfg, ir_text)
+                    record_shim_explain_artifacts(shim_dir, entries, vm_m, prot_m)?
+                } else {
+                    let res = obfuscate_llvm_ir(cfg, seed, ir_text)
+                    if !res.vm_error.is_empty() {
+                        std.sys.Stdio.eprintln("curdle shim: ${res.vm_error}")
+                        return 1
+                    }
+                    record_shim_ir_artifacts(shim_dir, res)?
+                    let obf_path = replace_ll_extension(input)
+                    std.sys.write_text(obf_path, res.ir)?
+                    forward_args[index] = obf_path.clone()
+                    tmp_obf_ir = obf_path
                 }
-                record_shim_ir_artifacts(shim_dir, res)?
-                let obf_path = replace_ll_extension(input)
-                std.sys.write_text(obf_path, res.ir)?
-                forward_args[index] = obf_path.clone()
-                tmp_obf_ir = obf_path
             },
             .Link => {
-                if !shim_dir.is_empty() {
+                if !explain_mode && !shim_dir.is_empty() {
                     let link_map = std.path.join(shim_dir, "link.map")
                     if std.os.EXE_SUFFIX == ".exe" {
                         forward_args.push("-Wl,/MAP:${link_map}")
