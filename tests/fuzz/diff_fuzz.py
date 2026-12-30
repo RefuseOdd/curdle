@@ -2,6 +2,7 @@
 """Reproducible differential fuzzer for Curdle (stock vs standard vs hardened vs VM)."""
 
 import argparse
+import json
 import os
 import random
 import shutil
@@ -162,19 +163,36 @@ def run_verify(
     preset: str,
     vm_fns: list[str],
     cases: list[str],
-    curdle_seeds: int,
-) -> subprocess.CompletedProcess:
-    cmd = [curdle, "verify", "--preset", preset, "--seeds", str(curdle_seeds)]
+    obf_seed: str,
+) -> tuple[list[str], subprocess.CompletedProcess | None, str]:
+    cmd = [curdle, "verify", "--preset", preset, "--seed", obf_seed, "--json"]
     for fn in vm_fns:
         cmd.extend(["--vm", fn])
     for c in cases:
         cmd.extend(["--case", c])
-    return subprocess.run(
-        cmd,
-        cwd=str(pkg_dir),
-        capture_output=True,
-        text=True,
-        timeout=180,
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(pkg_dir),
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        return cmd, proc, ""
+    except subprocess.TimeoutExpired:
+        return cmd, None, "curdle verify timed out after 180s"
+
+
+def save_failure(keep_dir: str, name: str, pkg_dir: Path, cmd: list[str], reason: str) -> None:
+    if not keep_dir:
+        return
+    dest = Path(keep_dir) / name
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(pkg_dir, dest)
+    (dest / "repro.txt").write_text(
+        f"reason: {reason}\ncmd: {' '.join(cmd)}\n",
+        encoding="utf-8",
     )
 
 
@@ -186,6 +204,13 @@ def main() -> int:
     ap.add_argument("--curdle-seeds", type=int, default=2, help="Seeds per curdle verify.")
     ap.add_argument("--keep-failures", default="", help="Directory to save failing fixtures.")
     args = ap.parse_args()
+
+    if args.count < 1:
+        print("diff_fuzz: --count must be >= 1", file=sys.stderr)
+        return 1
+    if args.curdle_seeds < 1:
+        print("diff_fuzz: --curdle-seeds must be >= 1", file=sys.stderr)
+        return 1
 
     curdle = str(Path(args.curdle).resolve())
     rng = random.Random(args.seed)
@@ -202,24 +227,53 @@ def main() -> int:
             modes = [
                 ("standard", []),
                 ("hardened", []),
-                ("hardened+vm", ["f_vm_0", "f_vm_1", "f_byte_at"]),
+                ("hardened+vm", ["f_vm_0", "f_vm_1", "f_byte_at", "f_ov_trap"]),
             ]
             for label, vm_fns in modes:
                 preset = "standard" if label == "standard" else "hardened"
-                proc = run_verify(curdle, pkg_dir, preset, vm_fns, cases, args.curdle_seeds)
-                total_checks += len(cases) * args.curdle_seeds
-                if proc.returncode != 0:
-                    failures += 1
-                    print(f"[FAIL] program=fuzz_{i} mode={label} seed={args.seed}")
-                    print(proc.stdout)
-                    print(proc.stderr, file=sys.stderr)
-                    if args.keep_failures:
-                        dest = Path(args.keep_failures) / f"fuzz_{i}_{label.replace('+', '_')}"
-                        if dest.exists():
-                            shutil.rmtree(dest)
-                        shutil.copytree(pkg_dir, dest)
-                    return 1
-            print(f"[PASS] program=fuzz_{i} (standard, hardened, hardened+vm; {len(cases)} cases x {args.curdle_seeds} seeds)")
+                for si in range(args.curdle_seeds):
+                    obf_seed = f"{rng.getrandbits(64):016x}"
+                    cmd, proc, err = run_verify(curdle, pkg_dir, preset, vm_fns, cases, obf_seed)
+                    fail_reason = ""
+                    if proc is None:
+                        fail_reason = err
+                    elif proc.returncode != 0:
+                        fail_reason = f"exit code {proc.returncode}"
+                    else:
+                        try:
+                            data = json.loads(proc.stdout)
+                        except json.JSONDecodeError as je:
+                            fail_reason = f"invalid verify JSON: {je}"
+                        else:
+                            if data.get("passed") is not True or data.get("cases_passed") != len(cases):
+                                fail_reason = (
+                                    f"unexpected verify result: passed={data.get('passed')} "
+                                    f"cases_passed={data.get('cases_passed')} expected={len(cases)}"
+                                )
+                    if fail_reason:
+                        failures += 1
+                        print(
+                            f"[FAIL] program=fuzz_{i} mode={label} seed={args.seed} "
+                            f"obf_seed={obf_seed} ({fail_reason})"
+                        )
+                        if proc is not None:
+                            if proc.stdout:
+                                print(proc.stdout)
+                            if proc.stderr:
+                                print(proc.stderr, file=sys.stderr)
+                        save_failure(
+                            args.keep_failures,
+                            f"fuzz_{i}_{label.replace('+', '_')}_{si}",
+                            pkg_dir,
+                            cmd,
+                            fail_reason,
+                        )
+                        return 1
+                    total_checks += len(cases)
+            print(
+                f"[PASS] program=fuzz_{i} (standard, hardened, hardened+vm; "
+                f"{len(cases)} cases x {args.curdle_seeds} seeds)"
+            )
 
     print(
         f"diff_fuzz: PASS programs={args.count} total_case_runs={total_checks} "

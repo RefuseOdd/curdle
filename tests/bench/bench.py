@@ -125,12 +125,28 @@ def main() -> int:
 
         self_plain = curdle.stat().st_size
         self_hard_bin = tmp_dir / f"curdle_hard{ext}"
+        self_map = tmp_dir / "curdle_self_map.json"
         b_self_hard, _ = run_cmd(
-            [str(curdle), "build", "--preset", "hardened", "--seed", args.seed, "-o", str(self_hard_bin)],
+            [
+                str(curdle),
+                "build",
+                "--preset",
+                "hardened",
+                "--seed",
+                args.seed,
+                "--map-out",
+                str(self_map),
+                "-o",
+                str(self_hard_bin),
+            ],
             repo,
         )
         sz_self_hard = self_hard_bin.stat().st_size
-        self_ratio = round(sz_self_hard / self_plain, 3)
+        std_ratio_raw = sz_std / sz_plain
+        hard_ratio_raw = sz_hard / sz_plain
+        vm_ratio_raw = sz_vm / sz_plain
+        self_ratio_raw = sz_self_hard / self_plain
+        self_ratio = round(self_ratio_raw, 3)
         report["benchmarks"]["curdle_self"] = {
             "plain_size_bytes": self_plain,
             "hardened_size_bytes": sz_self_hard,
@@ -147,21 +163,21 @@ def main() -> int:
         report["budgets"] = budgets
 
         violations: list[str] = []
-        if checked_entry["standard"]["size_ratio"] > budgets["checked_math_standard_max_ratio"]:
+        if std_ratio_raw > budgets["checked_math_standard_max_ratio"]:
             violations.append(
-                f"checked_math standard ratio {checked_entry['standard']['size_ratio']} > {budgets['checked_math_standard_max_ratio']}"
+                f"checked_math standard ratio {std_ratio_raw:.6f} > {budgets['checked_math_standard_max_ratio']}"
             )
-        if checked_entry["hardened"]["size_ratio"] > budgets["checked_math_hardened_max_ratio"]:
+        if hard_ratio_raw > budgets["checked_math_hardened_max_ratio"]:
             violations.append(
-                f"checked_math hardened ratio {checked_entry['hardened']['size_ratio']} > {budgets['checked_math_hardened_max_ratio']}"
+                f"checked_math hardened ratio {hard_ratio_raw:.6f} > {budgets['checked_math_hardened_max_ratio']}"
             )
-        if checked_entry["hardened_vm"]["size_ratio"] > budgets["checked_math_vm_max_ratio"]:
+        if vm_ratio_raw > budgets["checked_math_vm_max_ratio"]:
             violations.append(
-                f"checked_math hardened+vm ratio {checked_entry['hardened_vm']['size_ratio']} > {budgets['checked_math_vm_max_ratio']}"
+                f"checked_math hardened+vm ratio {vm_ratio_raw:.6f} > {budgets['checked_math_vm_max_ratio']}"
             )
-        if self_ratio > budgets["curdle_self_hardened_max_ratio"]:
+        if self_ratio_raw > budgets["curdle_self_hardened_max_ratio"]:
             violations.append(
-                f"curdle_self hardened ratio {self_ratio} > {budgets['curdle_self_hardened_max_ratio']}"
+                f"curdle_self hardened ratio {self_ratio_raw:.6f} > {budgets['curdle_self_hardened_max_ratio']}"
             )
 
         if args.check_budgets and violations:
