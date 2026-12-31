@@ -5,6 +5,7 @@
 [![CI](https://github.com/RefuseOdd/curdle/actions/workflows/ci.yml/badge.svg)](https://github.com/RefuseOdd/curdle/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/RefuseOdd/curdle?color=dc1f3a)](https://github.com/RefuseOdd/curdle/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/refuseodd/curdle.svg)](https://bloodpkg.org/pkg/refuseodd/curdle/)
 
 [Quick start](#quick-start) · [Before and after](#before-and-after) · [Commands](#commands) · [Security limits](#security-limits)
 
