@@ -6,11 +6,11 @@ priv struct QstrGlobal {
     bytes: Vec<u8>,
 }
 
-priv fn qstr_keystream_byte(key: u64, idx: u64) -> u8 {
-    let mul1 = idx.wrapping_mul(0x9e3779b97f4a7c15)
+priv fn qstr_keystream_byte(key: u64, idx: u64, k1: u64, k2: u64, sh1: u64) -> u8 {
+    let mul1 = idx.wrapping_mul(k1)
     let st = key.wrapping_add(mul1)
-    let x1 = st ^ (st >> 13)
-    let mx = x1.wrapping_mul(0xbf58476d1ce4e5b9)
+    let x1 = st ^ (st >> sh1)
+    let mx = x1.wrapping_mul(k2)
     ((mx >> 24) & 0xff).to_u8()
 }
 
@@ -163,44 +163,43 @@ priv fn is_memcmp_eq_check(next_line: str, dst: str) -> bool {
     t.contains("icmp eq i32 ${dst}, 0") || t.contains("icmp ne i32 ${dst}, 0")
 }
 
-priv fn emit_qstr_cmp_helper(helper_name: str) -> Vec<str> {
-    let k1: u64 = 0x9e3779b97f4a7c15
-    let k2: u64 = 0xbf58476d1ce4e5b9
-    let c1 = k1.to_i64()
-    let c2 = k2.to_i64()
+priv fn emit_qstr_cmp_helper(helper_name: str, seed: str, k1: u64, k2: u64, sh1: u64) -> Vec<str> {
     let lines: Vec<str> = [
         "define internal fastcc i32 @${helper_name}(ptr %a, ptr %b, i64 %n, i64 %k) noinline {",
         "entry:",
         "  %kh = call i64 asm sideeffect \"\", \"=r,0\"(i64 %k)",
-        "  br label %loop",
-        "loop:",
-        "  %i = phi i64 [ 0, %entry ], [ %ni, %next ]",
-        "  %done = icmp uge i64 %i, %n",
-        "  br i1 %done, label %eq, label %body",
-        "body:",
-        "  %pa = getelementptr inbounds i8, ptr %a, i64 %i",
-        "  %va = load i8, ptr %pa, align 1",
-        "  %pb = getelementptr inbounds i8, ptr %b, i64 %i",
-        "  %vb = load i8, ptr %pb, align 1",
-        "  %mul1 = mul i64 %i, ${c1}",
-        "  %st = add i64 %kh, %mul1",
-        "  %sh = lshr i64 %st, 13",
-        "  %x1 = xor i64 %st, %sh",
-        "  %mx = mul i64 %x1, ${c2}",
-        "  %sh2 = lshr i64 %mx, 24",
-        "  %kb = trunc i64 %sh2 to i8",
-        "  %dec = xor i8 %vb, %kb",
-        "  %same = icmp eq i8 %va, %dec",
-        "  br i1 %same, label %next, label %neq",
-        "next:",
-        "  %ni = add i64 %i, 1",
-        "  br label %loop",
-        "neq:",
-        "  ret i32 1",
-        "eq:",
-        "  ret i32 0",
-        "}",
     ]
+    emit_hidden_const(mut lines, "%qk1", "i64", k1.to_i64(), seed, helper_name, 701)
+    emit_hidden_const(mut lines, "%qk2", "i64", k2.to_i64(), seed, helper_name, 702)
+    emit_hidden_const(mut lines, "%qsh1", "i64", sh1.to_i64(), seed, helper_name, 703)
+    lines.push("  br label %loop")
+    lines.push("loop:")
+    lines.push("  %i = phi i64 [ 0, %entry ], [ %ni, %next ]")
+    lines.push("  %done = icmp uge i64 %i, %n")
+    lines.push("  br i1 %done, label %eq, label %body")
+    lines.push("body:")
+    lines.push("  %pa = getelementptr inbounds i8, ptr %a, i64 %i")
+    lines.push("  %va = load i8, ptr %pa, align 1")
+    lines.push("  %pb = getelementptr inbounds i8, ptr %b, i64 %i")
+    lines.push("  %vb = load i8, ptr %pb, align 1")
+    lines.push("  %mul1 = mul i64 %i, %qk1")
+    lines.push("  %st = add i64 %kh, %mul1")
+    lines.push("  %sh = lshr i64 %st, %qsh1")
+    lines.push("  %x1 = xor i64 %st, %sh")
+    lines.push("  %mx = mul i64 %x1, %qk2")
+    lines.push("  %sh2 = lshr i64 %mx, 24")
+    lines.push("  %kb = trunc i64 %sh2 to i8")
+    lines.push("  %dec = xor i8 %vb, %kb")
+    lines.push("  %same = icmp eq i8 %va, %dec")
+    lines.push("  br i1 %same, label %next, label %neq")
+    lines.push("next:")
+    lines.push("  %ni = add i64 %i, 1")
+    lines.push("  br label %loop")
+    lines.push("neq:")
+    lines.push("  ret i32 1")
+    lines.push("eq:")
+    lines.push("  ret i32 0")
+    lines.push("}")
     lines
 }
 
@@ -358,14 +357,17 @@ priv fn obfuscate_qstr_patterns(
             continue
         }
 
+        let qk1 = derive_u64_mask(seed, helper_name, 0x717331) | 1
+        let qk2 = derive_u64_mask(seed, helper_name, 0x717332) | 1
+        let qsh1: u64 = 11 + (derive_u64_mask(seed, helper_name, 0x717333) % 15)
         let key = derive_u64_mask(seed, g.name, 0x51535452)
         if key == 0 {
-            key = 0x9e3779b97f4a7c15
+            key = qk1
         }
         let enc_bytes: Vec<u8> = []
         let bi: u64 = 0
         while bi < g.bytes.len() {
-            enc_bytes.push(g.bytes[bi] ^ qstr_keystream_byte(key, bi))
+            enc_bytes.push(g.bytes[bi] ^ qstr_keystream_byte(key, bi, qk1, qk2, qsh1))
             bi += 1
         }
         let enc_hex = encode_ir_hex_bytes(enc_bytes)
@@ -387,7 +389,10 @@ priv fn obfuscate_qstr_patterns(
     }
 
     if hidden_count > 0 {
-        for hl in emit_qstr_cmp_helper(helper_name) {
+        let qk1 = derive_u64_mask(seed, helper_name, 0x717331) | 1
+        let qk2 = derive_u64_mask(seed, helper_name, 0x717332) | 1
+        let qsh1: u64 = 11 + (derive_u64_mask(seed, helper_name, 0x717333) % 15)
+        for hl in emit_qstr_cmp_helper(helper_name, seed, qk1, qk2, qsh1) {
             out.push(hl.clone())
         }
     }
@@ -423,5 +428,10 @@ test "encrypts match-arm qstr memcmp patterns and leaves live str uses untouched
     assert !res.ir.contains("MATCH-ARM-SECRET-9981")
     assert res.ir.contains("call fastcc i32 @__curdle_qcmp_")
     assert res.ir.contains("define internal fastcc i32 @__curdle_qcmp_")
+    assert res.ir.contains("%qk1")
+    assert res.ir.contains("%qk2")
+    assert res.ir.contains("%qsh1")
+    assert !res.ir.contains("-7046029254386353131")
+    assert !res.ir.contains("-4658895280553007687")
     assert res.ir.contains("LIVE-VALUE")
 }
