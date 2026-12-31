@@ -53,7 +53,7 @@ priv fn emit_mba_op(
             out.push("  %curdle_mxh_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mx_${uid})")
             out.push("  ${dst} = sub ${ty} %curdle_ms_${uid}, %curdle_mxh_${uid}")
         }
-    } else {
+    } else if op_kind == 2 {
         if variant == 0 {
             out.push("  %curdle_mx_${uid} = xor ${ty} ${h}, ${b}")
             out.push("  %curdle_mna_${uid} = xor ${ty} ${h}, -1")
@@ -76,6 +76,32 @@ priv fn emit_mba_op(
             out.push("  %curdle_ms_${uid} = shl ${ty} %curdle_mnh_${uid}, 1")
             out.push("  %curdle_m1_${uid} = add ${ty} %curdle_mx_${uid}, %curdle_ms_${uid}")
             out.push("  ${dst} = add ${ty} %curdle_m1_${uid}, 1")
+        }
+    } else if op_kind == 3 {
+        if (variant & 1) == 0 {
+            out.push("  %curdle_ma_${uid} = add ${ty} ${h}, ${b}")
+            out.push("  %curdle_mo_${uid} = or ${ty} ${h}, ${b}")
+            out.push("  %curdle_moh_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mo_${uid})")
+            out.push("  ${dst} = sub ${ty} %curdle_ma_${uid}, %curdle_moh_${uid}")
+        } else {
+            out.push("  %curdle_mna_${uid} = xor ${ty} ${h}, -1")
+            out.push("  %curdle_mnb_${uid} = xor ${ty} ${b}, -1")
+            out.push("  %curdle_mo_${uid} = or ${ty} %curdle_mna_${uid}, %curdle_mnb_${uid}")
+            out.push("  %curdle_moh_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mo_${uid})")
+            out.push("  ${dst} = xor ${ty} %curdle_moh_${uid}, -1")
+        }
+    } else {
+        if (variant & 1) == 0 {
+            out.push("  %curdle_mx_${uid} = xor ${ty} ${h}, ${b}")
+            out.push("  %curdle_mn_${uid} = and ${ty} ${h}, ${b}")
+            out.push("  %curdle_mnh_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mn_${uid})")
+            out.push("  ${dst} = add ${ty} %curdle_mx_${uid}, %curdle_mnh_${uid}")
+        } else {
+            out.push("  %curdle_mna_${uid} = xor ${ty} ${h}, -1")
+            out.push("  %curdle_mnb_${uid} = xor ${ty} ${b}, -1")
+            out.push("  %curdle_mn_${uid} = and ${ty} %curdle_mna_${uid}, %curdle_mnb_${uid}")
+            out.push("  %curdle_mnh_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mn_${uid})")
+            out.push("  ${dst} = xor ${ty} %curdle_mnh_${uid}, -1")
         }
     }
 }
@@ -325,8 +351,18 @@ priv fn apply_mba_and_const_hiding(
                             hid_any = true
                         }
                     }
-                    if (op_name == "xor" || op_name == "add" || op_name == "sub") && (ha.starts_with("%") || hb.starts_with("%")) {
-                        let op_kind: u64 = if op_name == "xor" { 0 } else if op_name == "add" { 1 } else { 2 }
+                    if (op_name == "xor" || op_name == "add" || op_name == "sub" || op_name == "and" || op_name == "or") && (ha.starts_with("%") || hb.starts_with("%")) {
+                        let op_kind: u64 = if op_name == "xor" {
+                            0
+                        } else if op_name == "add" {
+                            1
+                        } else if op_name == "sub" {
+                            2
+                        } else if op_name == "and" {
+                            3
+                        } else {
+                            4
+                        }
                         let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 3
                         emit_mba_op(mut out, dst, ty, ha, hb, op_kind, variant, uid)
                         uid += 1
