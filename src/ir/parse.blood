@@ -1,0 +1,376 @@
+namespace curdle
+
+priv struct IrAssign {
+    pub dst: str,
+    pub rhs: str,
+}
+
+priv struct IrBinop {
+    pub op: str,
+    pub prefix: str,
+    pub ty: str,
+    pub lhs: str,
+    pub rhs: str,
+    pub meta_tail: str,
+}
+
+priv struct IrIcmp {
+    pub pred: str,
+    pub ty: str,
+    pub lhs: str,
+    pub rhs: str,
+    pub meta_tail: str,
+}
+
+priv struct IrOverflowCall {
+    pub kind: u64,
+    pub ty: str,
+    pub lhs: str,
+    pub rhs: str,
+    pub arg_start: u64,
+    pub arg_end: u64,
+}
+
+priv struct IrSelect {
+    pub cond: str,
+    pub ty: str,
+    pub tval: str,
+    pub fval: str,
+    pub meta_tail: str,
+}
+
+priv struct IrStore {
+    pub ty: str,
+    pub val: str,
+    pub tail: str,
+}
+
+priv struct IrRet {
+    pub ty: str,
+    pub val: str,
+    pub meta_tail: str,
+}
+
+priv fn split_ir_meta_tail(s: str) -> (str, str) {
+    let idx = s.find(", !") catch { NotFound => return (s.clone(), "") }
+    (s[0..idx].trim().clone(), s[idx..s.len()].clone())
+}
+
+priv fn is_ir_int_ty(ty: str) -> bool {
+    ty == "i1" || ty == "i8" || ty == "i16" || ty == "i32" || ty == "i64"
+}
+
+priv fn is_ir_binop_name(op: str) -> bool {
+    op == "add"
+        || op == "sub"
+        || op == "mul"
+        || op == "udiv"
+        || op == "sdiv"
+        || op == "urem"
+        || op == "srem"
+        || op == "and"
+        || op == "or"
+        || op == "xor"
+        || op == "shl"
+        || op == "lshr"
+        || op == "ashr"
+}
+
+priv fn is_ir_binop_flag(tok: str) -> bool {
+    tok == "nsw" || tok == "nuw" || tok == "exact" || tok == "disjoint"
+}
+
+priv fn is_ir_icmp_pred(p: str) -> bool {
+    p == "eq"
+        || p == "ne"
+        || p == "ugt"
+        || p == "uge"
+        || p == "ult"
+        || p == "ule"
+        || p == "sgt"
+        || p == "sge"
+        || p == "slt"
+        || p == "sle"
+}
+
+priv fn parse_ir_assign(t: str) -> Option<IrAssign> {
+    if !t.starts_with("%") {
+        return .None
+    }
+    let eq = t.find(" = ") catch { NotFound => return .None }
+    if eq <= 1 {
+        return .None
+    }
+    let dst = t[0..eq].trim()
+    let rhs = t[(eq + 3)..t.len()].trim()
+    if dst.contains(" ") || rhs.is_empty() {
+        return .None
+    }
+    .Some(IrAssign { dst: dst.clone(), rhs: rhs.clone() })
+}
+
+priv fn parse_ir_binop(rhs: str) -> Option<IrBinop> {
+    let (core, meta_tail) = split_ir_meta_tail(rhs)
+    let comma = core.find(", ") catch { NotFound => return .None }
+    if comma == 0 {
+        return .None
+    }
+    let left = core[0..comma].trim()
+    let b = core[(comma + 2)..core.len()].trim()
+    if b.is_empty() || b.contains(" ") {
+        return .None
+    }
+    let toks = left.split(" ")
+    let clean: Vec<str> = []
+    for tk in toks {
+        let s = tk.trim()
+        if !s.is_empty() {
+            clean.push(s.clone())
+        }
+    }
+    if clean.len() < 3 {
+        return .None
+    }
+    let op = clean[0]
+    if !is_ir_binop_name(op) {
+        return .None
+    }
+    let a = clean[clean.len() - 1]
+    let ty = clean[clean.len() - 2]
+    if !is_ir_int_ty(ty) {
+        return .None
+    }
+    let prefix_parts: Vec<str> = [op.clone()]
+    let fi: u64 = 1
+    while fi + 2 < clean.len() {
+        let fl = clean[fi]
+        if !is_ir_binop_flag(fl) {
+            return .None
+        }
+        prefix_parts.push(fl.clone())
+        fi += 1
+    }
+    .Some(IrBinop {
+        op: op.clone(),
+        prefix: std.text.join(prefix_parts, " "),
+        ty: ty.clone(),
+        lhs: a.clone(),
+        rhs: b.clone(),
+        meta_tail: meta_tail,
+    })
+}
+
+priv fn parse_ir_icmp(rhs: str) -> Option<IrIcmp> {
+    if !rhs.starts_with("icmp ") {
+        return .None
+    }
+    let (core, meta_tail) = split_ir_meta_tail(rhs)
+    let comma = core.find(", ") catch { NotFound => return .None }
+    if comma == 0 {
+        return .None
+    }
+    let left = core[0..comma].trim()
+    let b = core[(comma + 2)..core.len()].trim()
+    if b.is_empty() || b.contains(" ") {
+        return .None
+    }
+    let toks = left.split(" ")
+    let clean: Vec<str> = []
+    for tk in toks {
+        let s = tk.trim()
+        if !s.is_empty() {
+            clean.push(s.clone())
+        }
+    }
+    if clean.len() != 4 || clean[0] != "icmp" {
+        return .None
+    }
+    let pred = clean[1]
+    let ty = clean[2]
+    let a = clean[3]
+    if !is_ir_icmp_pred(pred) || (!is_ir_int_ty(ty) && ty != "ptr") {
+        return .None
+    }
+    .Some(IrIcmp {
+        pred: pred.clone(),
+        ty: ty.clone(),
+        lhs: a.clone(),
+        rhs: b.clone(),
+        meta_tail: meta_tail,
+    })
+}
+
+priv fn parse_ir_overflow_call(rhs: str) -> Option<IrOverflowCall> {
+    let is_add = rhs.contains("@llvm.sadd.with.overflow.") || rhs.contains("@llvm.uadd.with.overflow.")
+    let is_sub = !is_add && (rhs.contains("@llvm.ssub.with.overflow.") || rhs.contains("@llvm.usub.with.overflow."))
+    let is_mul = !is_add && !is_sub && (rhs.contains("@llvm.smul.with.overflow.") || rhs.contains("@llvm.umul.with.overflow."))
+    if !is_add && !is_sub && !is_mul {
+        return .None
+    }
+    let ty = if rhs.contains(".i64(") {
+        "i64"
+    } else if rhs.contains(".i32(") {
+        "i32"
+    } else if rhs.contains(".i16(") {
+        "i16"
+    } else if rhs.contains(".i8(") {
+        "i8"
+    } else {
+        return .None
+    }
+    let open = rhs.find(".${ty}(") catch { NotFound => return .None }
+    let arg_start = open + ty.len() + 2
+    let close = rhs.find_from(")", arg_start) catch { NotFound => return .None }
+    let inner = rhs[arg_start..close].trim()
+    let comma = inner.find(",") catch { NotFound => return .None }
+    let lhs_part = inner[0..comma].trim()
+    let rhs_part = inner[(comma + 1)..inner.len()].trim()
+    let ty_prefix = "${ty} "
+    if !lhs_part.starts_with(ty_prefix) || !rhs_part.starts_with(ty_prefix) {
+        return .None
+    }
+    let a = lhs_part[ty_prefix.len()..lhs_part.len()].trim()
+    let b = rhs_part[ty_prefix.len()..rhs_part.len()].trim()
+    if a.is_empty() || b.is_empty() || a.contains(" ") || b.contains(" ") {
+        return .None
+    }
+    let op_kind: u64 = if is_add { 1 } else if is_sub { 2 } else { 3 }
+    .Some(IrOverflowCall {
+        kind: op_kind,
+        ty: ty,
+        lhs: a.clone(),
+        rhs: b.clone(),
+        arg_start: arg_start,
+        arg_end: close,
+    })
+}
+
+priv fn parse_ir_select(rhs: str) -> Option<IrSelect> {
+    if !rhs.starts_with("select i1 ") {
+        return .None
+    }
+    let (core, meta_tail) = split_ir_meta_tail(rhs)
+    let rest = core[10..core.len()]
+    let c1 = rest.find(", ") catch { NotFound => return .None }
+    let cond = rest[0..c1].trim()
+    if cond.is_empty() || cond.contains(" ") {
+        return .None
+    }
+    let after1 = rest[(c1 + 2)..rest.len()]
+    let c2 = after1.find(", ") catch { NotFound => return .None }
+    let tpart = after1[0..c2].trim()
+    let fpart = after1[(c2 + 2)..after1.len()].trim()
+    let tsp = tpart.find(" ") catch { NotFound => return .None }
+    let fsp = fpart.find(" ") catch { NotFound => return .None }
+    let tty = tpart[0..tsp].trim()
+    let fty = fpart[0..fsp].trim()
+    if tty != fty || (!is_ir_int_ty(tty) && tty != "ptr") {
+        return .None
+    }
+    let tval = tpart[(tsp + 1)..tpart.len()].trim()
+    let fval = fpart[(fsp + 1)..fpart.len()].trim()
+    if tval.is_empty() || fval.is_empty() || tval.contains(" ") || fval.contains(" ") {
+        return .None
+    }
+    .Some(IrSelect {
+        cond: cond.clone(),
+        ty: tty.clone(),
+        tval: tval.clone(),
+        fval: fval.clone(),
+        meta_tail: meta_tail,
+    })
+}
+
+priv fn parse_ir_store(t: str) -> Option<IrStore> {
+    if !t.starts_with("store ") {
+        return .None
+    }
+    let rest = t[6..t.len()].trim()
+    let sp = rest.find(" ") catch { NotFound => return .None }
+    let ty = rest[0..sp].trim()
+    if !is_ir_int_ty(ty) {
+        return .None
+    }
+    let after_ty = rest[(sp + 1)..rest.len()]
+    let comma = after_ty.find(",") catch { NotFound => return .None }
+    if comma == 0 {
+        return .None
+    }
+    let val = after_ty[0..comma].trim()
+    let tail = after_ty[comma..after_ty.len()]
+    if val.is_empty() || val.contains(" ") {
+        return .None
+    }
+    .Some(IrStore { ty: ty.clone(), val: val.clone(), tail: tail.clone() })
+}
+
+priv fn parse_ir_ret(t: str) -> Option<IrRet> {
+    if !t.starts_with("ret ") {
+        return .None
+    }
+    let (core, meta_tail) = split_ir_meta_tail(t)
+    let rest = core[4..core.len()].trim()
+    let sp = rest.find(" ") catch { NotFound => return .None }
+    let ty = rest[0..sp].trim()
+    if !is_ir_int_ty(ty) {
+        return .None
+    }
+    let val = rest[(sp + 1)..rest.len()].trim()
+    if val.is_empty() || val.contains(" ") {
+        return .None
+    }
+    .Some(IrRet { ty: ty.clone(), val: val.clone(), meta_tail: meta_tail })
+}
+
+test "typed IR parser handles flags, metadata tails, select, icmp, store, ret, and overflow calls" {
+    let .Some(a) = parse_ir_assign("%r_1 = or disjoint i64 %x, 42, !dbg !7") else { assert false; return }
+    assert a.dst == "%r_1"
+    let .Some(b) = parse_ir_binop(a.rhs) else { assert false; return }
+    assert b.op == "or"
+    assert b.prefix == "or disjoint"
+    assert b.ty == "i64"
+    assert b.lhs == "%x"
+    assert b.rhs == "42"
+    assert b.meta_tail == ", !dbg !7"
+
+    let .Some(b2) = parse_ir_binop("add nuw nsw i32 %a, 999") else { assert false; return }
+    assert b2.op == "add"
+    assert b2.prefix == "add nuw nsw"
+    assert b2.ty == "i32"
+    assert b2.rhs == "999"
+
+    let .Some(b3) = parse_ir_binop("sdiv exact i64 %n, 17") else { assert false; return }
+    assert b3.op == "sdiv"
+    assert b3.prefix == "sdiv exact"
+    assert b3.rhs == "17"
+
+    let .Some(ic) = parse_ir_icmp("icmp sle i64 12345, %v, !dbg !3") else { assert false; return }
+    assert ic.pred == "sle"
+    assert ic.ty == "i64"
+    assert ic.lhs == "12345"
+    assert ic.rhs == "%v"
+    assert ic.meta_tail == ", !dbg !3"
+
+    let .Some(sel) = parse_ir_select("select i1 %c, i64 111111, i64 222222, !prof !1") else { assert false; return }
+    assert sel.cond == "%c"
+    assert sel.ty == "i64"
+    assert sel.tval == "111111"
+    assert sel.fval == "222222"
+    assert sel.meta_tail == ", !prof !1"
+
+    let .Some(st) = parse_ir_store("store i32 7777, ptr %slot, align 4") else { assert false; return }
+    assert st.ty == "i32"
+    assert st.val == "7777"
+    assert st.tail == ", ptr %slot, align 4"
+
+    let .Some(rt) = parse_ir_ret("ret i64 55555, !dbg !9") else { assert false; return }
+    assert rt.ty == "i64"
+    assert rt.val == "55555"
+    assert rt.meta_tail == ", !dbg !9"
+
+    let .Some(ov) = parse_ir_overflow_call("call { i16, i1 } @llvm.sadd.with.overflow.i16(i16 %a, i16 12)") else { assert false; return }
+    assert ov.kind == 1
+    assert ov.ty == "i16"
+    assert ov.lhs == "%a"
+    assert ov.rhs == "12"
+}

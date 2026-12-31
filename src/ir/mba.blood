@@ -158,75 +158,6 @@ priv fn emit_hidden_const(
     }
 }
 
-priv fn parse_binop_i32_i64(rhs: str) -> Option<(str, str, str, str, str)> {
-    let sp = rhs.find(" ") catch { NotFound => return .None }
-    let op = rhs[0..sp]
-    if op != "xor" && op != "add" && op != "sub" && op != "mul" && op != "and" && op != "or" {
-        return .None
-    }
-    let ty = if rhs.contains(" i64 ") {
-        "i64"
-    } else if rhs.contains(" i32 ") {
-        "i32"
-    } else {
-        return .None
-    }
-    let ty_pat = " ${ty} "
-    let ty_pos = rhs.find(ty_pat) catch { NotFound => return .None }
-    let prefix = rhs[0..ty_pos].trim()
-    let flags = if prefix.len() > op.len() { prefix[op.len()..prefix.len()].trim() } else { "" }
-    if !flags.is_empty() && flags != "nsw" && flags != "nuw" && flags != "nsw nuw" && flags != "nuw nsw" {
-        return .None
-    }
-    let ops = rhs[(ty_pos + ty_pat.len())..rhs.len()].trim()
-    let comma = ops.find(", ") catch { NotFound => return .None }
-    if comma == 0 {
-        return .None
-    }
-    let a = ops[0..comma].trim()
-    let b = ops[(comma + 2)..ops.len()].trim()
-    if a.is_empty() || b.is_empty() || a.contains(" ") || b.contains(" ") {
-        return .None
-    }
-    .Some((op.clone(), prefix.clone(), ty, a.clone(), b.clone()))
-}
-
-priv fn parse_checked_overflow_call(
-    rhs: str,
-) -> Option<(u64, str, str, str, u64, u64)> {
-    let is_add = rhs.contains("@llvm.sadd.with.overflow.") || rhs.contains("@llvm.uadd.with.overflow.")
-    let is_sub = !is_add && (rhs.contains("@llvm.ssub.with.overflow.") || rhs.contains("@llvm.usub.with.overflow."))
-    let is_mul = !is_add && !is_sub && (rhs.contains("@llvm.smul.with.overflow.") || rhs.contains("@llvm.umul.with.overflow."))
-    if !is_add && !is_sub && !is_mul {
-        return .None
-    }
-    let ty = if rhs.contains(".i64(") {
-        "i64"
-    } else if rhs.contains(".i32(") {
-        "i32"
-    } else {
-        return .None
-    }
-    let open = rhs.find(".${ty}(") catch { NotFound => return .None }
-    let arg_start = open + ty.len() + 2
-    let close = rhs.find_from(")", arg_start) catch { NotFound => return .None }
-    let inner = rhs[arg_start..close].trim()
-    let comma = inner.find(",") catch { NotFound => return .None }
-    let lhs_part = inner[0..comma].trim()
-    let rhs_part = inner[(comma + 1)..inner.len()].trim()
-    let ty_prefix = "${ty} "
-    if !lhs_part.starts_with(ty_prefix) || !rhs_part.starts_with(ty_prefix) {
-        return .None
-    }
-    let a = lhs_part[ty_prefix.len()..lhs_part.len()].trim()
-    let b = rhs_part[ty_prefix.len()..rhs_part.len()].trim()
-    if a.is_empty() || b.is_empty() || a.contains(" ") || b.contains(" ") {
-        return .None
-    }
-    let op_kind: u64 = if is_add { 1 } else if is_sub { 2 } else { 3 }
-    .Some((op_kind, ty, a.clone(), b.clone(), arg_start, close))
-}
-
 priv fn apply_mba_and_const_hiding(
     fn_name: str,
     move fn_lines: Vec<str>,
@@ -258,52 +189,54 @@ priv fn apply_mba_and_const_hiding(
         let line = strip_pure_mem_attrs(fn_lines[i])
         let t = line.trim()
 
-        if t.starts_with("%") && !t.starts_with("%curdle_") {
-            let eq = t.find(" = ") catch { NotFound => 0 }
-            if eq > 1 {
-                let dst = t[0..eq].trim()
-                let rhs = t[(eq + 3)..t.len()].trim()
+        if !t.starts_with("%curdle_") {
+            if parse_ir_assign(t) is .Some(asgn) {
+                let dst = asgn.dst
+                let rhs = asgn.rhs
 
                 if rhs.contains(".with.overflow.") {
-                    if parse_checked_overflow_call(rhs) is .Some((okind, oty, oa, ob, arg_start, close)) {
-                        let ha = oa.clone()
-                        let hb = ob.clone()
-                        let hid_any = false
-                        if parse_i64_literal(oa) is .Some(ca) {
-                            if ca >= 2 || ca <= -2 {
-                                let reg = "%curdle_cv_${uid}"
-                                emit_hidden_const(mut out, reg, oty, ca, seed, fn_name, uid)
-                                ha = reg
-                                uid += 1
-                                const_count += 1
-                                hid_any = true
+                    if parse_ir_overflow_call(rhs) is .Some(ov) {
+                        if ov.ty == "i32" || ov.ty == "i64" {
+                            let ha = ov.lhs.clone()
+                            let hb = ov.rhs.clone()
+                            let hid_any = false
+                            if parse_i64_literal(ov.lhs) is .Some(ca) {
+                                if ca >= 2 || ca <= -2 {
+                                    let reg = "%curdle_cv_${uid}"
+                                    emit_hidden_const(mut out, reg, ov.ty, ca, seed, fn_name, uid)
+                                    ha = reg
+                                    uid += 1
+                                    const_count += 1
+                                    hid_any = true
+                                }
                             }
-                        }
-                        if parse_i64_literal(ob) is .Some(cb) {
-                            if cb >= 2 || cb <= -2 {
-                                let reg = "%curdle_cv_${uid}"
-                                emit_hidden_const(mut out, reg, oty, cb, seed, fn_name, uid)
-                                hb = reg
-                                uid += 1
-                                const_count += 1
-                                hid_any = true
+                            if parse_i64_literal(ov.rhs) is .Some(cb) {
+                                if cb >= 2 || cb <= -2 {
+                                    let reg = "%curdle_cv_${uid}"
+                                    emit_hidden_const(mut out, reg, ov.ty, cb, seed, fn_name, uid)
+                                    hb = reg
+                                    uid += 1
+                                    const_count += 1
+                                    hid_any = true
+                                }
                             }
+                            if hid_any {
+                                out.push("  ${dst} = ${rhs[0..ov.arg_start]}${ov.ty} ${ha}, ${ov.ty} ${hb}${rhs[ov.arg_end..rhs.len()]}")
+                            } else {
+                                out.push(line)
+                            }
+                            if ov.kind == 1 || ov.kind == 2 {
+                                ov_regs.push(dst.clone())
+                                ov_kinds.push(ov.kind)
+                                ov_tys.push(ov.ty)
+                                ov_as.push(ha)
+                                ov_bs.push(hb)
+                            }
+                            i += 1
+                            continue
                         }
-                        if hid_any {
-                            out.push("  ${dst} = ${rhs[0..arg_start]}${oty} ${ha}, ${oty} ${hb}${rhs[close..rhs.len()]}")
-                        } else {
-                            out.push(line)
-                        }
-                        if okind == 1 || okind == 2 {
-                            ov_regs.push(dst.clone())
-                            ov_kinds.push(okind)
-                            ov_tys.push(oty)
-                            ov_as.push(ha)
-                            ov_bs.push(hb)
-                        }
-                    } else {
-                        out.push(line)
                     }
+                    out.push(line)
                     i += 1
                     continue
                 }
@@ -329,115 +262,160 @@ priv fn apply_mba_and_const_hiding(
                     }
                 }
 
-                if parse_binop_i32_i64(rhs) is .Some((op_name, prefix, ty, a, b)) {
-                    let ha = a.clone()
-                    let hb = b.clone()
-                    let hid_any = false
-                    if parse_i64_literal(a) is .Some(ca) {
-                        if ca >= 2 || ca <= -2 {
-                            let reg = "%curdle_cv_${uid}"
-                            emit_hidden_const(mut out, reg, ty, ca, seed, fn_name, uid)
-                            ha = reg
-                            uid += 1
-                            const_count += 1
-                            hid_any = true
-                        }
-                    }
-                    if parse_i64_literal(b) is .Some(cb) {
-                        if cb >= 2 || cb <= -2 {
-                            let reg = "%curdle_cv_${uid}"
-                            emit_hidden_const(mut out, reg, ty, cb, seed, fn_name, uid)
-                            hb = reg
-                            uid += 1
-                            const_count += 1
-                            hid_any = true
-                        }
-                    }
-                    if (op_name == "xor" || op_name == "add" || op_name == "sub" || op_name == "and" || op_name == "or") && (ha.starts_with("%") || hb.starts_with("%")) {
-                        let op_kind: u64 = if op_name == "xor" {
-                            0
-                        } else if op_name == "add" {
-                            1
-                        } else if op_name == "sub" {
-                            2
-                        } else if op_name == "and" {
-                            3
-                        } else {
-                            4
-                        }
-                        let mod_n: u64 = if op_kind >= 3 { 2 } else { 3 }
-                        let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
-                        emit_mba_op(mut out, dst, ty, ha, hb, op_kind, variant, uid)
-                        uid += 1
-                        mba_count += 1
-                        i += 1
-                        continue
-                    }
-                    if hid_any {
-                        out.push("  ${dst} = ${prefix} ${ty} ${ha}, ${hb}")
-                        i += 1
-                        continue
-                    }
-                } else if rhs.starts_with("icmp ") && (rhs.contains(" i64 ") || rhs.contains(" i32 ")) {
-                    let cmp_ty = if rhs.contains(" i64 ") { "i64" } else { "i32" }
-                    let ty_pos = rhs.find(" ${cmp_ty} ") catch { NotFound => 0 }
-                    let pred_part = rhs[0..ty_pos]
-                    let ops = rhs[(ty_pos + 5)..rhs.len()].trim()
-                    let comma = ops.find(", ") catch { NotFound => 0 }
-                    if comma > 0 {
-                        let lhs = ops[0..comma].trim()
-                        let rhs_op = ops[(comma + 2)..ops.len()].trim()
-                        if lhs.starts_with("%") {
-                            if parse_i64_literal(rhs_op) is .Some(cval) {
-                                if cval >= 2 || cval <= -2 {
-                                    let reg = "%curdle_cv_${uid}"
-                                    emit_hidden_const(mut out, reg, cmp_ty, cval, seed, fn_name, uid)
-                                    out.push("  ${dst} = ${pred_part} ${cmp_ty} ${lhs}, ${reg}")
-                                    uid += 1
-                                    const_count += 1
-                                    i += 1
-                                    continue
-                                }
+                if parse_ir_binop(rhs) is .Some(bop) {
+                    if bop.ty == "i32" || bop.ty == "i64" {
+                        let is_shift = bop.op == "shl" || bop.op == "lshr" || bop.op == "ashr"
+                        let max_sh: i64 = if bop.ty == "i64" { 63 } else { 31 }
+                        let ha = bop.lhs.clone()
+                        let hb = bop.rhs.clone()
+                        let hid_any = false
+                        if parse_i64_literal(bop.lhs) is .Some(ca) {
+                            if ca >= 2 || ca <= -2 {
+                                let reg = "%curdle_cv_${uid}"
+                                emit_hidden_const(mut out, reg, bop.ty, ca, seed, fn_name, uid)
+                                ha = reg
+                                uid += 1
+                                const_count += 1
+                                hid_any = true
                             }
+                        }
+                        if parse_i64_literal(bop.rhs) is .Some(cb) {
+                            let allow_b = if is_shift {
+                                cb >= 2 && cb <= max_sh
+                            } else {
+                                cb >= 2 || cb <= -2
+                            }
+                            if allow_b {
+                                let reg = "%curdle_cv_${uid}"
+                                emit_hidden_const(mut out, reg, bop.ty, cb, seed, fn_name, uid)
+                                hb = reg
+                                uid += 1
+                                const_count += 1
+                                hid_any = true
+                            }
+                        }
+                        if (bop.op == "xor" || bop.op == "add" || bop.op == "sub" || bop.op == "and" || bop.op == "or") && (ha.starts_with("%") || hb.starts_with("%")) {
+                            let op_kind: u64 = if bop.op == "xor" {
+                                0
+                            } else if bop.op == "add" {
+                                1
+                            } else if bop.op == "sub" {
+                                2
+                            } else if bop.op == "and" {
+                                3
+                            } else {
+                                4
+                            }
+                            let mod_n: u64 = if op_kind >= 3 { 2 } else { 3 }
+                            let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
+                            emit_mba_op(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid)
+                            uid += 1
+                            mba_count += 1
+                            i += 1
+                            continue
+                        }
+                        if hid_any {
+                            out.push("  ${dst} = ${bop.prefix} ${bop.ty} ${ha}, ${hb}${bop.meta_tail}")
+                            i += 1
+                            continue
+                        }
+                    }
+                } else if parse_ir_icmp(rhs) is .Some(ic) {
+                    if ic.ty == "i32" || ic.ty == "i64" {
+                        let ha = ic.lhs.clone()
+                        let hb = ic.rhs.clone()
+                        let hid_any = false
+                        if parse_i64_literal(ic.lhs) is .Some(ca) {
+                            if ca >= 2 || ca <= -2 {
+                                let reg = "%curdle_cv_${uid}"
+                                emit_hidden_const(mut out, reg, ic.ty, ca, seed, fn_name, uid)
+                                ha = reg
+                                uid += 1
+                                const_count += 1
+                                hid_any = true
+                            }
+                        }
+                        if parse_i64_literal(ic.rhs) is .Some(cb) {
+                            if cb >= 2 || cb <= -2 {
+                                let reg = "%curdle_cv_${uid}"
+                                emit_hidden_const(mut out, reg, ic.ty, cb, seed, fn_name, uid)
+                                hb = reg
+                                uid += 1
+                                const_count += 1
+                                hid_any = true
+                            }
+                        }
+                        if hid_any {
+                            out.push("  ${dst} = icmp ${ic.pred} ${ic.ty} ${ha}, ${hb}${ic.meta_tail}")
+                            i += 1
+                            continue
+                        }
+                    }
+                } else if parse_ir_select(rhs) is .Some(sel) {
+                    if sel.ty == "i32" || sel.ty == "i64" {
+                        let ht = sel.tval.clone()
+                        let hf = sel.fval.clone()
+                        let hid_any = false
+                        if parse_i64_literal(sel.tval) is .Some(ct) {
+                            if ct >= 2 || ct <= -2 {
+                                let reg = "%curdle_cv_${uid}"
+                                emit_hidden_const(mut out, reg, sel.ty, ct, seed, fn_name, uid)
+                                ht = reg
+                                uid += 1
+                                const_count += 1
+                                hid_any = true
+                            }
+                        }
+                        if parse_i64_literal(sel.fval) is .Some(cf) {
+                            if cf >= 2 || cf <= -2 {
+                                let reg = "%curdle_cv_${uid}"
+                                emit_hidden_const(mut out, reg, sel.ty, cf, seed, fn_name, uid)
+                                hf = reg
+                                uid += 1
+                                const_count += 1
+                                hid_any = true
+                            }
+                        }
+                        if hid_any {
+                            out.push("  ${dst} = select i1 ${sel.cond}, ${sel.ty} ${ht}, ${sel.ty} ${hf}${sel.meta_tail}")
+                            i += 1
+                            continue
                         }
                     }
                 }
             }
         }
 
-        if (t.starts_with("store i64 ") || t.starts_with("store i32 ")) && !t.contains("%curdle_") {
-            let st_ty = if t.starts_with("store i64 ") { "i64" } else { "i32" }
-            let rest = t[10..t.len()]
-            let comma = rest.find(",") catch { NotFound => 0 }
-            if comma > 0 {
-                let val_s = rest[0..comma].trim()
-                let tail = rest[comma..rest.len()]
-                if parse_i64_literal(val_s) is .Some(cval) {
+        if !t.contains("%curdle_") {
+            if parse_ir_store(t) is .Some(st) {
+                if st.ty == "i32" || st.ty == "i64" {
+                    if parse_i64_literal(st.val) is .Some(cval) {
+                        if cval >= 2 || cval <= -2 {
+                            let reg = "%curdle_cv_${uid}"
+                            emit_hidden_const(mut out, reg, st.ty, cval, seed, fn_name, uid)
+                            out.push("  store ${st.ty} ${reg}${st.tail}")
+                            uid += 1
+                            const_count += 1
+                            i += 1
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+
+        if parse_ir_ret(t) is .Some(rt) {
+            if rt.ty == "i32" || rt.ty == "i64" {
+                if parse_i64_literal(rt.val) is .Some(cval) {
                     if cval >= 2 || cval <= -2 {
                         let reg = "%curdle_cv_${uid}"
-                        emit_hidden_const(mut out, reg, st_ty, cval, seed, fn_name, uid)
-                        out.push("  store ${st_ty} ${reg}${tail}")
+                        emit_hidden_const(mut out, reg, rt.ty, cval, seed, fn_name, uid)
+                        out.push("  ret ${rt.ty} ${reg}${rt.meta_tail}")
                         uid += 1
                         const_count += 1
                         i += 1
                         continue
                     }
-                }
-            }
-        }
-
-        if t.starts_with("ret i64 ") || t.starts_with("ret i32 ") {
-            let rt_ty = if t.starts_with("ret i64 ") { "i64" } else { "i32" }
-            let val_s = t[8..t.len()].trim()
-            if parse_i64_literal(val_s) is .Some(cval) {
-                if cval >= 2 || cval <= -2 {
-                    let reg = "%curdle_cv_${uid}"
-                    emit_hidden_const(mut out, reg, rt_ty, cval, seed, fn_name, uid)
-                    out.push("  ret ${rt_ty} ${reg}")
-                    uid += 1
-                    const_count += 1
-                    i += 1
-                    continue
                 }
             }
         }
@@ -533,14 +511,18 @@ priv fn apply_mba_and_const_hiding(
 
 test "hides arithmetic, overflow, store, and return constants and handles nuw nsw" {
     let ir = """
-        define internal fastcc i64 @blood$$app_app.calc$$1(i64 %x) {
+        define internal fastcc i64 @blood$$app_app.calc$$1(i64 %x, i1 %flag) {
         entry_alloca:
           %slot = alloca i64, align 8
           store i64 99887766, ptr %slot, align 8
           %a = add nuw nsw i64 %x, 123456
           %b = mul i64 %a, 777777
           %c = xor i64 %b, 654321
-          %ov = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %c, i64 555444)
+          %d = sdiv exact i64 %c, 333111
+          %e = shl i64 %d, 7
+          %f = or disjoint i64 %e, 444222
+          %g = select i1 %flag, i64 111222, i64 222333
+          %ov = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %f, i64 555444)
           %v = extractvalue { i64, i1 } %ov, 0
           ret i64 888999
         }
@@ -549,12 +531,16 @@ test "hides arithmetic, overflow, store, and return constants and handles nuw ns
     let const_c: u64 = 0
     let out = apply_mba_and_const_hiding("app.calc", ir.lines(), "mba-const-seed", mut mba_c, mut const_c)
     let txt = std.text.join(out, "\n")
-    assert mba_c >= 2
-    assert const_c >= 6
+    assert mba_c >= 3
+    assert const_c >= 11
     assert !txt.contains("99887766")
     assert !txt.contains("123456")
     assert !txt.contains("777777")
     assert !txt.contains("654321")
+    assert !txt.contains("333111")
+    assert !txt.contains("444222")
+    assert !txt.contains("111222")
+    assert !txt.contains("222333")
     assert !txt.contains("555444")
     assert !txt.contains("888999")
 }
