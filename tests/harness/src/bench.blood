@@ -1,0 +1,275 @@
+namespace curdle_harness
+
+@derive(std.Json)
+priv struct BenchJson {
+    pub seed: str,
+    pub passed: bool,
+    pub checked_plain_bytes: u64,
+    pub checked_std_bytes: u64,
+    pub checked_hard_bytes: u64,
+    pub checked_vm_bytes: u64,
+    pub compute_plain_4m_ns: u64,
+    pub compute_std_4m_ns: u64,
+    pub compute_hard_4m_ns: u64,
+    pub compute_vm_40k_ns: u64,
+    pub self_plain_bytes: u64,
+    pub self_hard_bytes: u64,
+    pub self_hard_build_ms: u64,
+    pub violations: Vec<str>,
+}
+
+priv fn sort_u64(mut xs: Vec<u64>) {
+    let i: u64 = 1
+    while i < xs.len() {
+        let key = xs[i]
+        let j = i
+        while j > 0 && xs[j - 1] > key {
+            xs[j] = xs[j - 1]
+            j -= 1
+        }
+        xs[j] = key
+        i += 1
+    }
+}
+
+priv fn measure_median_ns(exe: str, args: Vec<str>, runs: u64) -> Option<(u64, str)> needs { std.sys.Process, std.sys.Clock } {
+    let samples: Vec<u64> = []
+    let out_sample = ""
+    let i: u64 = 0
+    while i < runs {
+        let res = run_cmd(exe, args.clone(), "", 60)
+        if res.timed_out || res.launch_err || res.exit_code != 0 {
+            return .None
+        }
+        if i == 0 {
+            out_sample = res.stdout
+        }
+        samples.push(res.elapsed_ns)
+        i += 1
+    }
+    sort_u64(mut samples)
+    .Some((samples[runs / 2], out_sample))
+}
+
+priv fn must_run(prog: str, args: Vec<str>, cwd: str) -> Option<u64> needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let res = run_cmd(prog, args.clone(), cwd, 300)
+    if res.timed_out || res.launch_err || res.exit_code != 0 {
+        std.sys.Stdio.eprintln("bench: command failed (${res.exit_code}): ${prog} ${std.text.join(args, " ")}")
+        if !res.stdout.is_empty() {
+            std.sys.Stdio.eprintln(res.stdout)
+        }
+        if !res.stderr.is_empty() {
+            std.sys.Stdio.eprintln(res.stderr)
+        }
+        return .None
+    }
+    .Some(res.elapsed_ns)
+}
+
+pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let curdle = ""
+    let repo = "."
+    let seed = "0123456789abcdef"
+    let out_json = ""
+    let check_budgets = false
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--curdle" && i + 1 < args.len() {
+            i += 1
+            curdle = args[i].clone()
+        } else if a == "--repo" && i + 1 < args.len() {
+            i += 1
+            repo = args[i].clone()
+        } else if a == "--seed" && i + 1 < args.len() {
+            i += 1
+            seed = args[i].clone()
+        } else if a == "--out-json" && i + 1 < args.len() {
+            i += 1
+            out_json = args[i].clone()
+        } else if a == "--check-budgets" {
+            check_budgets = true
+        } else {
+            std.sys.Stdio.eprintln("bench: unknown or incomplete option '${a}'")
+            return 1
+        }
+        i += 1
+    }
+
+    if curdle.is_empty() || !is_file_path(curdle) {
+        std.sys.Stdio.eprintln("bench: curdle binary not found: ${curdle}")
+        return 1
+    }
+
+    let ext = if is_windows() { ".exe" } else { "" }
+    let tmp = make_temp_dir("curdle-bench")?
+
+    let sample_src = path_join(path_join(path_join(repo, "tests"), "compat"), "checked_math")
+    let sample_dir = path_join(tmp, "checked_math")
+    copy_dir_recursive(sample_src, sample_dir)?
+
+    let plain_bin = path_join(tmp, "checked_plain${ext}")
+    let std_bin = path_join(tmp, "checked_std${ext}")
+    let hard_bin = path_join(tmp, "checked_hard${ext}")
+    let vm_bin = path_join(tmp, "checked_vm${ext}")
+
+    if must_run("blood", ["build", "--release", "-o", plain_bin.clone()], sample_dir) is .None {
+        rm_rf(tmp)
+        return 1
+    }
+    if must_run(curdle, ["build", "--preset", "standard", "--seed", seed.clone(), "-o", std_bin.clone()], sample_dir) is .None {
+        rm_rf(tmp)
+        return 1
+    }
+    if must_run(curdle, ["build", "--preset", "hardened", "--seed", seed.clone(), "-o", hard_bin.clone()], sample_dir) is .None {
+        rm_rf(tmp)
+        return 1
+    }
+    if must_run(curdle, ["build", "--preset", "hardened", "--vm", "score64", "--vm", "score32", "--seed", seed.clone(), "-o", vm_bin.clone()], sample_dir) is .None {
+        rm_rf(tmp)
+        return 1
+    }
+
+    let sz_plain = file_size(plain_bin)?
+    let sz_std = file_size(std_bin)?
+    let sz_hard = file_size(hard_bin)?
+    let sz_vm = file_size(vm_bin)?
+
+    let compute_dir = path_join(tmp, "compute_bench")
+    let compute_src = path_join(compute_dir, "src")
+    std.sys.Fs.make_dir_all(compute_src)?
+    let c_pkg = "Package {\n    name: \"compute_bench\"\n    version: \"0.1.0\"\n    entry: \"compute_bench.main\"\n    src: \"src\"\n    ffi: Ffi {}\n}\n"
+    let d = "$"
+    let c_main = "namespace compute_bench\n\npriv fn hot_mix(rounds: i64, seed: i64) -> i64 {\n    let acc: i64 = seed ^ 0x1337c0de\n    let i: i64 = 0\n    while i < rounds {\n        let step = (acc ^ i).wrapping_add(0x9e3779b9)\n        if (step & 3) == 0 {\n            acc = step.wrapping_mul(3) ^ (acc >> 3)\n        } else {\n            acc = step.wrapping_sub(i ^ 0x55aa55)\n        }\n        i = i + 1\n    }\n    acc\n}\n\npub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {\n    let args = std.os.args()\n    let mode = if args.len() > 0 { args[0] } else { \"full\" }\n    let rounds: i64 = if mode == \"vm\" { 40000 } else { 4000000 }\n    let out = hot_mix(rounds, 42)\n    std.sys.Stdio.write_out(\"${d}{out}\\n\")?\n    0\n}\n"
+    std.sys.Fs.write(path_join(compute_dir, "package.blood"), std.bytes.of_str(c_pkg))?
+    std.sys.Fs.write(path_join(compute_src, "main.blood"), std.bytes.of_str(c_main))?
+
+    let c_plain = path_join(tmp, "compute_plain${ext}")
+    let c_std = path_join(tmp, "compute_std${ext}")
+    let c_hard = path_join(tmp, "compute_hard${ext}")
+    let c_vm = path_join(tmp, "compute_vm${ext}")
+
+    if must_run("blood", ["build", "--release", "-o", c_plain.clone()], compute_dir) is .None {
+        rm_rf(tmp)
+        return 1
+    }
+    if must_run(curdle, ["build", "--preset", "standard", "--seed", seed.clone(), "-o", c_std.clone()], compute_dir) is .None {
+        rm_rf(tmp)
+        return 1
+    }
+    if must_run(curdle, ["build", "--preset", "hardened", "--seed", seed.clone(), "-o", c_hard.clone()], compute_dir) is .None {
+        rm_rf(tmp)
+        return 1
+    }
+    if must_run(curdle, ["build", "--preset", "hardened", "--vm", "hot_mix", "--seed", seed.clone(), "-o", c_vm.clone()], compute_dir) is .None {
+        rm_rf(tmp)
+        return 1
+    }
+
+    let .Some((rt_plain_ns, out_plain_4m)) = measure_median_ns(c_plain, ["full"], 5) else {
+        rm_rf(tmp)
+        return 1
+    }
+    let .Some((_, out_plain_vm)) = measure_median_ns(c_plain, ["vm"], 1) else {
+        rm_rf(tmp)
+        return 1
+    }
+    let .Some((rt_std_ns, out_std_4m)) = measure_median_ns(c_std, ["full"], 5) else {
+        rm_rf(tmp)
+        return 1
+    }
+    let .Some((rt_hard_ns, out_hard_4m)) = measure_median_ns(c_hard, ["full"], 5) else {
+        rm_rf(tmp)
+        return 1
+    }
+    let .Some((rt_vm_ns, out_vm_40k)) = measure_median_ns(c_vm, ["vm"], 5) else {
+        rm_rf(tmp)
+        return 1
+    }
+
+    let violations: Vec<str> = []
+    if out_std_4m != out_plain_4m {
+        violations.push("compute_loop standard output mismatch")
+    }
+    if out_hard_4m != out_plain_4m {
+        violations.push("compute_loop hardened output mismatch")
+    }
+    if out_vm_40k != out_plain_vm {
+        violations.push("compute_loop vm output mismatch")
+    }
+
+    let self_plain = file_size(curdle)?
+    let self_hard_bin = path_join(tmp, "curdle_hard${ext}")
+    let self_map = path_join(tmp, "curdle_self_map.json")
+    let .Some(b_self_ns) = must_run(curdle, ["build", "--preset", "hardened", "--seed", seed.clone(), "--map-out", self_map, "-o", self_hard_bin.clone()], repo) else {
+        rm_rf(tmp)
+        return 1
+    }
+    let sz_self_hard = file_size(self_hard_bin)?
+    let b_self_ms = b_self_ns / 1000000
+
+    if sz_std * 10 > sz_plain * 15 {
+        violations.push("checked_math standard ratio ${format_ratio_x1000(sz_std, sz_plain)}x > 1.5x")
+    }
+    if sz_hard * 10 > sz_plain * 20 {
+        violations.push("checked_math hardened ratio ${format_ratio_x1000(sz_hard, sz_plain)}x > 2.0x")
+    }
+    if sz_vm * 10 > sz_plain * 25 {
+        violations.push("checked_math hardened+vm ratio ${format_ratio_x1000(sz_vm, sz_plain)}x > 2.5x")
+    }
+    if sz_self_hard * 10 > self_plain * 25 {
+        violations.push("curdle_self hardened ratio ${format_ratio_x1000(sz_self_hard, self_plain)}x > 2.5x")
+    }
+    if b_self_ns > 240000000000 {
+        violations.push("curdle_self hardened build ${b_self_ms}ms > 240000ms")
+    }
+    if rt_std_ns > 2000000000 {
+        violations.push("compute_loop standard ${format_ms_x100(rt_std_ns)}ms > 2000ms")
+    }
+    if rt_hard_ns > 4000000000 {
+        violations.push("compute_loop hardened ${format_ms_x100(rt_hard_ns)}ms > 4000ms")
+    }
+    if rt_vm_ns > 15000000000 {
+        violations.push("compute_loop vm ${format_ms_x100(rt_vm_ns)}ms > 15000ms")
+    }
+
+    let passed = !check_budgets || violations.is_empty()
+
+    std.sys.Stdio.write_out("Curdle Benchmark Report:\n")?
+    std.sys.Stdio.write_out("  checked_math: plain=${sz_plain}B | std=${sz_std}B (${format_ratio_x1000(sz_std, sz_plain)}x) | hard=${sz_hard}B (${format_ratio_x1000(sz_hard, sz_plain)}x) | vm=${sz_vm}B (${format_ratio_x1000(sz_vm, sz_plain)}x)\n")?
+    std.sys.Stdio.write_out("  compute_loop: plain_4m=${format_ms_x100(rt_plain_ns)}ms | std_4m=${format_ms_x100(rt_std_ns)}ms | hard_4m=${format_ms_x100(rt_hard_ns)}ms | vm_40k=${format_ms_x100(rt_vm_ns)}ms\n")?
+    std.sys.Stdio.write_out("  curdle_self:  plain=${self_plain}B | hard=${sz_self_hard}B (${format_ratio_x1000(sz_self_hard, self_plain)}x, build=${b_self_ms}ms)\n")?
+
+    if !out_json.is_empty() {
+        let rep = BenchJson {
+            seed: seed,
+            passed: passed,
+            checked_plain_bytes: sz_plain,
+            checked_std_bytes: sz_std,
+            checked_hard_bytes: sz_hard,
+            checked_vm_bytes: sz_vm,
+            compute_plain_4m_ns: rt_plain_ns,
+            compute_std_4m_ns: rt_std_ns,
+            compute_hard_4m_ns: rt_hard_ns,
+            compute_vm_40k_ns: rt_vm_ns,
+            self_plain_bytes: self_plain,
+            self_hard_bytes: sz_self_hard,
+            self_hard_build_ms: b_self_ms,
+            violations: violations.clone(),
+        }
+        let jtxt = std.json.encode(rep)
+        std.sys.Fs.write(out_json, std.bytes.of_str("${jtxt}\n"))?
+    }
+
+    rm_rf(tmp)
+
+    if !passed {
+        for v in violations {
+            std.sys.Stdio.eprintln("BUDGET VIOLATION: ${v}")
+        }
+        return 1
+    }
+    std.sys.Stdio.write_out("bench: PASS\n")?
+    0
+}

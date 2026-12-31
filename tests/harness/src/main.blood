@@ -1,0 +1,21 @@
+namespace curdle_harness
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.is_empty() {
+        std.sys.Stdio.eprintln("usage: curdle-harness <compat|fuzz|bench> [options]")
+        return 1
+    }
+    let sub = args[0]
+    if sub == "compat" {
+        return cmd_compat(args)?
+    }
+    if sub == "fuzz" {
+        return cmd_fuzz(args)?
+    }
+    if sub == "bench" {
+        return cmd_bench(args)?
+    }
+    std.sys.Stdio.eprintln("curdle-harness: unknown subcommand '${sub}' (expected compat, fuzz, or bench)")
+    1
+}
