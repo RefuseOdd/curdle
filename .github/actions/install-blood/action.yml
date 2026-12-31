@@ -1,0 +1,60 @@
+name: Install pinned Blood
+description: Download and verify the pinned Blood compiler archive using hardcoded SHA-256 digests.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Blood 0.0.28 (Linux x86_64)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        VER="0.0.28"
+        ARCHIVE="blood-${VER}-linux-x86_64.tar.gz"
+        EXPECTED="6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+        TMPD="$(mktemp -d)"
+        curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${VER}/${ARCHIVE}" -o "${TMPD}/${ARCHIVE}"
+        printf '%s  %s\n' "${EXPECTED}" "${ARCHIVE}" | (cd "${TMPD}" && sha256sum -c -)
+        mkdir -p "$HOME/.blood"
+        tar -xzf "${TMPD}/${ARCHIVE}" -C "$HOME/.blood"
+        BIN_PATH="$(find "$HOME/.blood" -name blood -type f | head -n 1)"
+        test -n "${BIN_PATH}" && test -x "${BIN_PATH}"
+        dirname "${BIN_PATH}" >> "$GITHUB_PATH"
+
+    - name: Install Blood 0.0.28 (macOS arm64)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        VER="0.0.28"
+        ARCHIVE="blood-${VER}-macos-arm64.tar.gz"
+        EXPECTED="67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
+        TMPD="$(mktemp -d)"
+        curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${VER}/${ARCHIVE}" -o "${TMPD}/${ARCHIVE}"
+        printf '%s  %s\n' "${EXPECTED}" "${ARCHIVE}" | (cd "${TMPD}" && shasum -a 256 -c -)
+        mkdir -p "$HOME/.blood"
+        tar -xzf "${TMPD}/${ARCHIVE}" -C "$HOME/.blood"
+        BIN_PATH="$(find "$HOME/.blood" -name blood -type f | head -n 1)"
+        test -n "${BIN_PATH}" && test -x "${BIN_PATH}"
+        dirname "${BIN_PATH}" >> "$GITHUB_PATH"
+
+    - name: Install Blood 0.0.28 (Windows x86_64)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        $ver = "0.0.28"
+        $archive = "blood-$ver-windows-x86_64.zip"
+        $expected = "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b"
+        $zipPath = Join-Path $env:TEMP $archive
+        Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v$ver/$archive" -OutFile $zipPath
+        $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+        if ($actual -ne $expected) {
+          throw "Checksum mismatch for ${archive}: expected $expected got $actual"
+        }
+        Expand-Archive -Path $zipPath -DestinationPath "C:\blood" -Force
+        $exe = Get-ChildItem -Path "C:\blood" -Filter "blood.exe" -Recurse | Select-Object -First 1
+        if (-not $exe) {
+          throw "blood.exe not found after extracting $archive"
+        }
+        $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append

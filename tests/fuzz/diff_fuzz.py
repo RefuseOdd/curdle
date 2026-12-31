@@ -3,12 +3,12 @@
 
 import argparse
 import json
-import os
 import random
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
@@ -32,7 +32,9 @@ def rand_i32_const(rng: random.Random) -> int:
 
 
 def gen_expr_i64(rng: random.Random, lhs: str, rhs: str) -> str:
-    op = rng.choice(["wrap_add", "wrap_sub", "xor", "and", "or", "checked_add", "checked_sub"])
+    op = rng.choice(
+        ["wrap_add", "wrap_sub", "xor", "and", "or", "checked_add", "checked_sub", "shift", "div_rem"]
+    )
     c = rand_i64_const(rng)
     if op == "wrap_add":
         return f"({lhs}.wrapping_add({rhs})).wrapping_add({c})"
@@ -44,6 +46,12 @@ def gen_expr_i64(rng: random.Random, lhs: str, rhs: str) -> str:
         return f"({lhs} & {c}) ^ {rhs}"
     if op == "or":
         return f"({lhs} | {c}) ^ {rhs}"
+    if op == "shift":
+        sh = rng.randint(1, 5)
+        return f"(({lhs} & 65535) << {sh}) ^ (({rhs} & 65535) >> 1)"
+    if op == "div_rem":
+        d = rng.randint(3, 29)
+        return f"(({lhs} & 1048575) / {d}) + (({rhs} & 1048575) % {d})"
     if op == "checked_add":
         small = rng.randint(2, 1000)
         return f"(({lhs} & 1048575) + ({rhs} & 1048575)) + {small}"
@@ -57,14 +65,61 @@ def gen_program(rng: random.Random, idx: int) -> tuple[str, list[str]]:
     c_mul = rng.randint(3, 97)
     c_32a = rand_i32_const(rng)
     c_32b = rand_i32_const(rng)
-    loop_n = rng.randint(3, 7)
+    c_16 = rng.randint(3, 120)
+    c_8 = rng.randint(2, 40)
+    loop_n = rng.randint(3, 8)
+    branch_style = rng.randint(0, 2)
 
     e1 = gen_expr_i64(rng, "a", "b")
     e2 = gen_expr_i64(rng, "acc", "i")
     e3 = gen_expr_i64(rng, "acc", "t")
 
+    if branch_style == 0:
+        tail_block = f"""    if acc == {c_cmp} {{
+        {e3}
+    }} else if acc < 0 {{
+        acc.wrapping_add({rand_i64_const(rng)})
+    }} else {{
+        acc.wrapping_sub({rand_i64_const(rng)})
+    }}"""
+    elif branch_style == 1:
+        tail_block = f"""    let tag = acc & 3
+    let merged: i64 = match tag {{
+        0 => acc.wrapping_add({rand_i64_const(rng)}),
+        1 => acc ^ {rand_i64_const(rng)},
+        2 => acc.wrapping_sub({rand_i64_const(rng)}),
+        _ => {e3},
+    }}
+    merged"""
+    else:
+        tail_block = f"""    let res: i64 = if (acc & 1) == 0 {{
+        if acc > 0 {{ acc.wrapping_add({rand_i64_const(rng)}) }} else {{ {e3} }}
+    }} else {{
+        acc ^ {rand_i64_const(rng)}
+    }}
+    res"""
+
     secret = f"FUZZ-SECRET-{idx}-{rng.randint(10000, 99999)}"
+    in_a0, in_b0 = rng.randint(-5000, 5000), rng.randint(-5000, 5000)
+    in_a1, in_b1 = rng.randint(-5000, 5000), rng.randint(-5000, 5000)
+    in_x0, in_y0 = rng.randint(-1000, 1000), rng.randint(-1000, 1000)
+    in_x1, in_y1 = rng.randint(-1000, 1000), rng.randint(-1000, 1000)
+
     src = f"""namespace {pkg}
+
+enum Tag {{
+    Zero,
+    Small(i64),
+    Pair(i64, i64),
+}}
+
+priv fn eval_tag(t: Tag) -> i64 {{
+    match t {{
+        .Zero => {rand_i64_const(rng)},
+        .Small(v) => v.wrapping_add({rand_i64_const(rng)}),
+        .Pair(x, y) => (x ^ y).wrapping_add({rand_i64_const(rng)}),
+    }}
+}}
 
 priv fn f_vm_0(a: i64, b: i64) -> i64 {{
     let t: i64 = {e1}
@@ -78,13 +133,7 @@ priv fn f_vm_0(a: i64, b: i64) -> i64 {{
         }}
         i = i + 1
     }}
-    if acc == {c_cmp} {{
-        {e3}
-    }} else if acc < 0 {{
-        acc.wrapping_add({rand_i64_const(rng)})
-    }} else {{
-        acc.wrapping_sub({rand_i64_const(rng)})
-    }}
+{tail_block}
 }}
 
 priv fn f_vm_1(x: i32, y: i32) -> i32 {{
@@ -97,8 +146,18 @@ priv fn f_vm_1(x: i32, y: i32) -> i32 {{
     }}
 }}
 
+priv fn f_narrow_vm(a: i16, b: u8) -> i64 {{
+    let s16: i16 = (a & 1023) + {c_16}
+    let s8: u8 = (b & 63) + {c_8}
+    s16.to_i64() ^ s8.to_i64()
+}}
+
 priv fn f_ov_trap(a: i64, b: i64) -> i64 {{
     a + b
+}}
+
+priv fn f_div_trap(a: i64, b: i64) -> i64 {{
+    a / b
 }}
 
 priv fn f_byte_at(s: str, i: u64) -> u8 {{
@@ -122,6 +181,11 @@ pub fn main() -> u8 needs {{ std.sys.Env, std.sys.Stdio }} fails {{ std.sys.IoEr
         std.sys.Stdio.write_out("${{v}}\n")?
         return 0
     }}
+    if mode == "div0" {{
+        let v = f_div_trap(42, 0)
+        std.sys.Stdio.write_out("${{v}}\n")?
+        return 0
+    }}
     if mode == "oob" {{
         let b = f_byte_at("XYZ", 5)
         std.sys.Stdio.write_out("${{b}}\n")?
@@ -129,17 +193,28 @@ pub fn main() -> u8 needs {{ std.sys.Env, std.sys.Stdio }} fails {{ std.sys.IoEr
     }}
     if mode == "m" {{
         let v = f_match("{secret}")
-        std.sys.Stdio.write_out("m=${{v}}\n")?
+        let t0 = eval_tag(.Zero)
+        let t1 = eval_tag(.Small(v.to_i64()))
+        let t2 = eval_tag(.Pair(t0, t1))
+        std.sys.Stdio.write_out("m=${{v}} t=${{t2}}\n")?
         return 0
     }}
-    let r0 = f_vm_0({rng.randint(-5000, 5000)}, {rng.randint(-5000, 5000)})
-    let r1 = f_vm_1({rng.randint(-1000, 1000)}, {rng.randint(-1000, 1000)})
+    if mode == "b" {{
+        let r0 = f_vm_0({in_a1}, {in_b1})
+        let r1 = f_vm_1({in_x1}, {in_y1})
+        let rn = f_narrow_vm({rng.randint(-400, 400)}, {rng.randint(1, 50)})
+        std.sys.Stdio.write_out("b r0=${{r0}} r1=${{r1}} rn=${{rn}}\n")?
+        return 0
+    }}
+    let r0 = f_vm_0({in_a0}, {in_b0})
+    let r1 = f_vm_1({in_x0}, {in_y0})
+    let rn = f_narrow_vm({rng.randint(-400, 400)}, {rng.randint(1, 50)})
     let b0 = f_byte_at("HELLO", 1)
-    std.sys.Stdio.write_out("r0=${{r0}} r1=${{r1}} b0=${{b0}}\n")?
+    std.sys.Stdio.write_out("r0=${{r0}} r1=${{r1}} rn=${{rn}} b0=${{b0}}\n")?
     0
 }}
 """
-    cases = ["a", "m", "ovf", "oob"]
+    cases = ["a", "b", "m", "ovf", "div0", "oob"]
     return src, cases
 
 
@@ -200,7 +275,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Differential fuzzer for Curdle.")
     ap.add_argument("--curdle", required=True, help="Path to curdle binary.")
     ap.add_argument("--count", type=int, default=6, help="Number of random programs.")
-    ap.add_argument("--seed", type=int, default=20260202, help="PRNG seed.")
+    ap.add_argument("--seed", default="20260202", help="Integer PRNG seed or 'random'.")
     ap.add_argument("--curdle-seeds", type=int, default=2, help="Seeds per curdle verify.")
     ap.add_argument("--keep-failures", default="", help="Directory to save failing fixtures.")
     args = ap.parse_args()
@@ -212,8 +287,22 @@ def main() -> int:
         print("diff_fuzz: --curdle-seeds must be >= 1", file=sys.stderr)
         return 1
 
-    curdle = str(Path(args.curdle).resolve())
-    rng = random.Random(args.seed)
+    if args.seed == "random":
+        seed_int = int(time.time_ns() & 0xFFFFFFFF)
+    else:
+        try:
+            seed_int = int(args.seed)
+        except ValueError:
+            print(f"diff_fuzz: invalid --seed '{args.seed}' (expected integer or 'random')", file=sys.stderr)
+            return 1
+
+    curdle_path = Path(args.curdle).resolve()
+    if not curdle_path.is_file():
+        print(f"diff_fuzz: curdle binary not found: {curdle_path}", file=sys.stderr)
+        return 1
+    curdle = str(curdle_path)
+
+    rng = random.Random(seed_int)
     total_checks = 0
     failures = 0
 
@@ -224,10 +313,11 @@ def main() -> int:
             pkg_dir = tmp_root / f"fuzz_{i}"
             write_pkg(pkg_dir, i, src)
 
+            vm_targets = ["f_vm_0", "f_vm_1", "f_narrow_vm", "f_byte_at", "f_ov_trap", "f_div_trap"]
             modes = [
                 ("standard", []),
                 ("hardened", []),
-                ("hardened+vm", ["f_vm_0", "f_vm_1", "f_byte_at", "f_ov_trap"]),
+                ("hardened+vm", vm_targets),
             ]
             for label, vm_fns in modes:
                 preset = "standard" if label == "standard" else "hardened"
@@ -255,7 +345,7 @@ def main() -> int:
                     if fail_reason:
                         failures += 1
                         print(
-                            f"[FAIL] program=fuzz_{i} mode={label} seed={args.seed} "
+                            f"[FAIL] program=fuzz_{i} mode={label} seed={seed_int} "
                             f"obf_seed={obf_seed} ({fail_reason})"
                         )
                         if proc is not None:
@@ -279,7 +369,7 @@ def main() -> int:
 
     print(
         f"diff_fuzz: PASS programs={args.count} total_case_runs={total_checks} "
-        f"seed={args.seed} failures={failures}"
+        f"seed={seed_int} failures={failures}"
     )
     return 0
 

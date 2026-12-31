@@ -36,7 +36,11 @@ def main() -> int:
         print("run_compat: --seeds must be >= 1", file=sys.stderr)
         return 1
 
-    curdle = str(Path(args.curdle).resolve())
+    curdle_path = Path(args.curdle).resolve()
+    if not curdle_path.is_file():
+        print(f"run_compat: curdle binary not found: {curdle_path}", file=sys.stderr)
+        return 1
+    curdle = str(curdle_path)
     repo = Path(args.repo).resolve()
     compat_src = repo / "tests" / "compat"
     ext = ".exe" if os.name == "nt" else ""
