@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible size, build-time, and runtime benchmark suite for Curdle."""
+"""Reproducible size, build-time, and CPU-bound runtime benchmark suite for Curdle."""
 
 import argparse
 import json
@@ -11,6 +11,43 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+
+COMPUTE_PKG_BLOOD = """Package {
+    name: "compute_bench"
+    version: "0.1.0"
+    entry: "compute_bench.main"
+    src: "src"
+    ffi: Ffi {}
+}
+"""
+
+COMPUTE_MAIN_BLOOD = """namespace compute_bench
+
+priv fn hot_mix(rounds: i64, seed: i64) -> i64 {
+    let acc: i64 = seed ^ 0x1337c0de
+    let i: i64 = 0
+    while i < rounds {
+        let step = (acc ^ i).wrapping_add(0x9e3779b9)
+        if (step & 3) == 0 {
+            acc = step.wrapping_mul(3) ^ (acc >> 3)
+        } else {
+            acc = step.wrapping_sub(i ^ 0x55aa55)
+        }
+        i = i + 1
+    }
+    acc
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let mode = if args.len() > 0 { args[0] } else { "full" }
+    let rounds: i64 = if mode == "vm" { 40000 } else { 4000000 }
+    let out = hot_mix(rounds, 42)
+    std.sys.Stdio.write_out("${out}\\n")?
+    0
+}
+"""
 
 
 def run_cmd(cmd: list[str], cwd: Path) -> tuple[float, subprocess.CompletedProcess]:
@@ -34,7 +71,7 @@ def measure_runtime_ms(exe: Path, args: list[str], runs: int = 5) -> float:
         if proc.returncode != 0:
             raise RuntimeError(f"benchmark binary failed with {proc.returncode}")
         samples.append(dt_ms)
-    return round(statistics.median(samples), 2)
+    return statistics.median(samples)
 
 
 def main() -> int:
@@ -43,10 +80,13 @@ def main() -> int:
     ap.add_argument("--repo", default=".", help="Path to curdle repository root.")
     ap.add_argument("--seed", default="0123456789abcdef", help="Deterministic curdle seed.")
     ap.add_argument("--out-json", default="", help="Optional path to write JSON report.")
-    ap.add_argument("--check-budgets", action="store_true", help="Fail if size ratios exceed budgets.")
+    ap.add_argument("--check-budgets", action="store_true", help="Fail if size, build-time, or runtime budgets are exceeded.")
     args = ap.parse_args()
 
     curdle = Path(args.curdle).resolve()
+    if not curdle.is_file():
+        print(f"bench: curdle binary not found: {curdle}", file=sys.stderr)
+        return 1
     repo = Path(args.repo).resolve()
     ext = ".exe" if os.name == "nt" else ""
 
@@ -95,33 +135,46 @@ def main() -> int:
         sz_hard = hard_bin.stat().st_size
         sz_vm = vm_bin.stat().st_size
 
-        rt_plain = measure_runtime_ms(plain_bin, ["norm"])
-        rt_std = measure_runtime_ms(std_bin, ["norm"])
-        rt_hard = measure_runtime_ms(hard_bin, ["norm"])
-        rt_vm = measure_runtime_ms(vm_bin, ["norm"])
+        std_ratio_raw = sz_std / sz_plain
+        hard_ratio_raw = sz_hard / sz_plain
+        vm_ratio_raw = sz_vm / sz_plain
 
-        checked_entry = {
-            "plain": {"size_bytes": sz_plain, "build_ms": round(b_plain, 1), "run_ms": rt_plain},
-            "standard": {
-                "size_bytes": sz_std,
-                "size_ratio": round(sz_std / sz_plain, 3),
-                "build_ms": round(b_std, 1),
-                "run_ms": rt_std,
-            },
-            "hardened": {
-                "size_bytes": sz_hard,
-                "size_ratio": round(sz_hard / sz_plain, 3),
-                "build_ms": round(b_hard, 1),
-                "run_ms": rt_hard,
-            },
-            "hardened_vm": {
-                "size_bytes": sz_vm,
-                "size_ratio": round(sz_vm / sz_plain, 3),
-                "build_ms": round(b_vm, 1),
-                "run_ms": rt_vm,
-            },
+        report["benchmarks"]["checked_math"] = {
+            "plain": {"size_bytes": sz_plain, "build_ms": round(b_plain, 1)},
+            "standard": {"size_bytes": sz_std, "size_ratio": round(std_ratio_raw, 3), "build_ms": round(b_std, 1)},
+            "hardened": {"size_bytes": sz_hard, "size_ratio": round(hard_ratio_raw, 3), "build_ms": round(b_hard, 1)},
+            "hardened_vm": {"size_bytes": sz_vm, "size_ratio": round(vm_ratio_raw, 3), "build_ms": round(b_vm, 1)},
         }
-        report["benchmarks"]["checked_math"] = checked_entry
+
+        compute_dir = tmp_dir / "compute_bench"
+        (compute_dir / "src").mkdir(parents=True, exist_ok=True)
+        (compute_dir / "package.blood").write_text(COMPUTE_PKG_BLOOD, encoding="utf-8")
+        (compute_dir / "src" / "main.blood").write_text(COMPUTE_MAIN_BLOOD, encoding="utf-8")
+
+        c_plain = tmp_dir / f"compute_plain{ext}"
+        c_std = tmp_dir / f"compute_std{ext}"
+        c_hard = tmp_dir / f"compute_hard{ext}"
+        c_vm = tmp_dir / f"compute_vm{ext}"
+
+        run_cmd(["blood", "build", "--release", "-o", str(c_plain)], compute_dir)
+        run_cmd([str(curdle), "build", "--preset", "standard", "--seed", args.seed, "-o", str(c_std)], compute_dir)
+        run_cmd([str(curdle), "build", "--preset", "hardened", "--seed", args.seed, "-o", str(c_hard)], compute_dir)
+        run_cmd(
+            [str(curdle), "build", "--preset", "hardened", "--vm", "hot_mix", "--seed", args.seed, "-o", str(c_vm)],
+            compute_dir,
+        )
+
+        rt_plain_raw = measure_runtime_ms(c_plain, ["full"])
+        rt_std_raw = measure_runtime_ms(c_std, ["full"])
+        rt_hard_raw = measure_runtime_ms(c_hard, ["full"])
+        rt_vm_raw = measure_runtime_ms(c_vm, ["vm"])
+
+        report["benchmarks"]["compute_loop"] = {
+            "plain_4m_ms": round(rt_plain_raw, 2),
+            "standard_4m_ms": round(rt_std_raw, 2),
+            "hardened_4m_ms": round(rt_hard_raw, 2),
+            "vm_40k_ms": round(rt_vm_raw, 2),
+        }
 
         self_plain = curdle.stat().st_size
         self_hard_bin = tmp_dir / f"curdle_hard{ext}"
@@ -142,23 +195,23 @@ def main() -> int:
             repo,
         )
         sz_self_hard = self_hard_bin.stat().st_size
-        std_ratio_raw = sz_std / sz_plain
-        hard_ratio_raw = sz_hard / sz_plain
-        vm_ratio_raw = sz_vm / sz_plain
         self_ratio_raw = sz_self_hard / self_plain
-        self_ratio = round(self_ratio_raw, 3)
         report["benchmarks"]["curdle_self"] = {
             "plain_size_bytes": self_plain,
             "hardened_size_bytes": sz_self_hard,
-            "size_ratio": self_ratio,
+            "size_ratio": round(self_ratio_raw, 3),
             "hardened_build_ms": round(b_self_hard, 1),
         }
 
         budgets = {
-            "checked_math_standard_max_ratio": 1.6,
-            "checked_math_hardened_max_ratio": 2.5,
-            "checked_math_vm_max_ratio": 3.0,
+            "checked_math_standard_max_ratio": 1.5,
+            "checked_math_hardened_max_ratio": 2.0,
+            "checked_math_vm_max_ratio": 2.5,
             "curdle_self_hardened_max_ratio": 2.5,
+            "curdle_self_hardened_max_build_ms": 240000.0,
+            "compute_standard_4m_max_ms": 2000.0,
+            "compute_hardened_4m_max_ms": 4000.0,
+            "compute_vm_40k_max_ms": 15000.0,
         }
         report["budgets"] = budgets
 
@@ -179,6 +232,22 @@ def main() -> int:
             violations.append(
                 f"curdle_self hardened ratio {self_ratio_raw:.6f} > {budgets['curdle_self_hardened_max_ratio']}"
             )
+        if b_self_hard > budgets["curdle_self_hardened_max_build_ms"]:
+            violations.append(
+                f"curdle_self hardened build {b_self_hard:.1f}ms > {budgets['curdle_self_hardened_max_build_ms']}ms"
+            )
+        if rt_std_raw > budgets["compute_standard_4m_max_ms"]:
+            violations.append(
+                f"compute_loop standard {rt_std_raw:.2f}ms > {budgets['compute_standard_4m_max_ms']}ms"
+            )
+        if rt_hard_raw > budgets["compute_hardened_4m_max_ms"]:
+            violations.append(
+                f"compute_loop hardened {rt_hard_raw:.2f}ms > {budgets['compute_hardened_4m_max_ms']}ms"
+            )
+        if rt_vm_raw > budgets["compute_vm_40k_max_ms"]:
+            violations.append(
+                f"compute_loop vm {rt_vm_raw:.2f}ms > {budgets['compute_vm_40k_max_ms']}ms"
+            )
 
         if args.check_budgets and violations:
             report["passed"] = False
@@ -186,13 +255,19 @@ def main() -> int:
 
     print("Curdle Benchmark Report:")
     print(
-        f"  checked_math: plain={sz_plain}B ({rt_plain}ms) | "
-        f"std={sz_std}B ({checked_entry['standard']['size_ratio']}x, {rt_std}ms) | "
-        f"hard={sz_hard}B ({checked_entry['hardened']['size_ratio']}x, {rt_hard}ms) | "
-        f"vm={sz_vm}B ({checked_entry['hardened_vm']['size_ratio']}x, {rt_vm}ms)"
+        f"  checked_math: plain={sz_plain}B | "
+        f"std={sz_std}B ({round(std_ratio_raw, 3)}x) | "
+        f"hard={sz_hard}B ({round(hard_ratio_raw, 3)}x) | "
+        f"vm={sz_vm}B ({round(vm_ratio_raw, 3)}x)"
     )
     print(
-        f"  curdle_self:  plain={self_plain}B | hard={sz_self_hard}B ({self_ratio}x, build={round(b_self_hard, 1)}ms)"
+        f"  compute_loop: plain_4m={round(rt_plain_raw, 2)}ms | "
+        f"std_4m={round(rt_std_raw, 2)}ms | "
+        f"hard_4m={round(rt_hard_raw, 2)}ms | "
+        f"vm_40k={round(rt_vm_raw, 2)}ms"
+    )
+    print(
+        f"  curdle_self:  plain={self_plain}B | hard={sz_self_hard}B ({round(self_ratio_raw, 3)}x, build={round(b_self_hard, 1)}ms)"
     )
 
     if args.out_json:

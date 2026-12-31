@@ -5,9 +5,6 @@ on:
     branches: [main]
   pull_request:
 
-env:
-  BLOOD_VERSION: "0.0.28"
-
 jobs:
   verify-linux:
     runs-on: ubuntu-latest
@@ -19,19 +16,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install pinned Blood (Linux x86_64)
-        run: |
-          set -euo pipefail
-          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
-          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
-          TMPD="$(mktemp -d)"
-          curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPD}/${ARCHIVE}"
-          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMPD}/SHA256SUMS.txt"
-          (cd "${TMPD}" && awk -v f="${ARCHIVE}" 'NF == 2 && $2 == f { print; found=1 } END { exit !found }' SHA256SUMS.txt | sha256sum -c -)
-          mkdir -p "$HOME/.blood"
-          tar -xzf "${TMPD}/${ARCHIVE}" -C "$HOME/.blood"
-          BIN_DIR="$(dirname "$(find "$HOME/.blood" -name blood -type f | head -n 1)")"
-          echo "${BIN_DIR}" >> "$GITHUB_PATH"
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
 
       - name: Check and test Curdle
         run: |
@@ -67,25 +53,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install pinned Blood (Windows x86_64)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $ver = $env:BLOOD_VERSION
-          $archive = "blood-$ver-windows-x86_64.zip"
-          $baseUrl = "https://github.com/anomalyco/blood/releases/download/v$ver"
-          $zipPath = Join-Path $env:TEMP $archive
-          $sumsPath = Join-Path $env:TEMP "SHA256SUMS.txt"
-          Invoke-WebRequest -Uri "$baseUrl/$archive" -OutFile $zipPath
-          Invoke-WebRequest -Uri "$baseUrl/SHA256SUMS.txt" -OutFile $sumsPath
-          $line = Get-Content $sumsPath | Where-Object { $_ -match "\s+$([regex]::Escape($archive))$" } | Select-Object -First 1
-          if (-not $line) { throw "Missing checksum for $archive" }
-          $expected = ($line -split "\s+")[0].ToLower()
-          $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne $expected) { throw "Checksum mismatch for ${archive}: expected $expected got $actual" }
-          Expand-Archive -Path $zipPath -DestinationPath "C:\blood" -Force
-          $exe = Get-ChildItem -Path "C:\blood" -Filter "blood.exe" -Recurse | Select-Object -First 1
-          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
 
       - name: Check, test, and build Curdle (Windows)
         shell: pwsh
@@ -123,19 +92,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install pinned Blood (macOS arm64)
-        run: |
-          set -euo pipefail
-          ARCHIVE="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
-          BASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
-          TMPD="$(mktemp -d)"
-          curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPD}/${ARCHIVE}"
-          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMPD}/SHA256SUMS.txt"
-          (cd "${TMPD}" && awk -v f="${ARCHIVE}" 'NF == 2 && $2 == f { print; found=1 } END { exit !found }' SHA256SUMS.txt | shasum -a 256 -c -)
-          mkdir -p "$HOME/.blood"
-          tar -xzf "${TMPD}/${ARCHIVE}" -C "$HOME/.blood"
-          BIN_DIR="$(dirname "$(find "$HOME/.blood" -name blood -type f | head -n 1)")"
-          echo "${BIN_DIR}" >> "$GITHUB_PATH"
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
 
       - name: Check, test, and verify Curdle (macOS)
         run: |
