@@ -30,10 +30,11 @@ jobs:
           blood check
           blood test
           blood build --release -o curdle-linux-x86_64
+          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
           ./curdle-linux-x86_64 verify --preset hardened -- --help
-          python3 tests/compat/run_compat.py --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --seeds 2
-          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --count 2 --curdle-seeds 1
-          python3 tests/bench/bench.py --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --check-budgets
+          ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --seeds 2
+          ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --count 2 --curdle-seeds 1
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --check-budgets
           sha256sum curdle-linux-x86_64 > curdle-linux-x86_64.sha256
 
       - name: Stage Linux release artifact
@@ -62,13 +63,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood build --release -o curdle-windows-x86_64.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location tests\harness
+          blood check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood build --release -o "$env:GITHUB_WORKSPACE\curdle-harness.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
           .\curdle-windows-x86_64.exe verify --preset hardened -- --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/compat/run_compat.py --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --repo "$env:GITHUB_WORKSPACE" --seeds 2
+          .\curdle-harness.exe compat --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --repo "$env:GITHUB_WORKSPACE" --seeds 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/fuzz/diff_fuzz.py --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --count 2 --curdle-seeds 1
+          .\curdle-harness.exe fuzz --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --count 2 --curdle-seeds 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/bench/bench.py --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
+          .\curdle-harness.exe bench --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $h = (Get-FileHash curdle-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
           [System.IO.File]::WriteAllText((Join-Path $PWD "curdle-windows-x86_64.exe.sha256"), "$h  curdle-windows-x86_64.exe`n")
@@ -96,10 +103,11 @@ jobs:
           blood check
           blood test
           blood build --release -o curdle-macos-arm64
+          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
           ./curdle-macos-arm64 verify --preset hardened -- --help
-          python3 tests/compat/run_compat.py --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --seeds 2
-          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --count 2 --curdle-seeds 1
-          python3 tests/bench/bench.py --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --check-budgets
+          ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --seeds 2
+          ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --count 2 --curdle-seeds 1
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --check-budgets
           shasum -a 256 curdle-macos-arm64 > curdle-macos-arm64.sha256
 
       - name: Stage macOS release artifact

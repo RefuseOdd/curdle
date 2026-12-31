@@ -1,0 +1,318 @@
+namespace curdle_harness
+
+@derive(std.Json)
+priv struct VerifyCheck {
+    pub passed: bool,
+    pub cases_passed: u64,
+}
+
+priv fn rng_next(mut state: u64) -> u64 {
+    state = state.wrapping_add(0x9e3779b97f4a7c15)
+    let z = state
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    z ^ (z >> 31)
+}
+
+priv fn rng_range(mut state: u64, lo: i64, hi: i64) -> i64 {
+    let span = (hi - lo + 1).to_u64()
+    lo + (rng_next(mut state) % span).to_i64()
+}
+
+priv fn rand_i64_const(mut state: u64) -> i64 {
+    let kind = rng_next(mut state) % 4
+    if kind == 0 {
+        return rng_range(mut state, 2, 500)
+    }
+    if kind == 1 {
+        return rng_range(mut state, 10000, 999999)
+    }
+    if kind == 2 {
+        return rng_range(mut state, 10000000, 2000000000)
+    }
+    -rng_range(mut state, 2, 50000)
+}
+
+priv fn rand_i32_const(mut state: u64) -> i64 {
+    let kind = rng_next(mut state) % 3
+    if kind == 0 {
+        return rng_range(mut state, 2, 250)
+    }
+    if kind == 1 {
+        return rng_range(mut state, 1000, 500000)
+    }
+    -rng_range(mut state, 2, 50000)
+}
+
+priv fn gen_expr_i64(mut state: u64, lhs: str, rhs: str) -> str {
+    let op = rng_next(mut state) % 9
+    let c = rand_i64_const(mut state)
+    if op == 0 {
+        return "(${lhs}.wrapping_add(${rhs})).wrapping_add(${c})"
+    }
+    if op == 1 {
+        return "(${lhs}.wrapping_sub(${rhs})).wrapping_sub(${c})"
+    }
+    if op == 2 {
+        return "(${lhs} ^ ${rhs}) ^ ${c}"
+    }
+    if op == 3 {
+        return "(${lhs} & ${c}) ^ ${rhs}"
+    }
+    if op == 4 {
+        return "(${lhs} | ${c}) ^ ${rhs}"
+    }
+    if op == 5 {
+        let sh = rng_range(mut state, 1, 5)
+        return "((${lhs} & 65535) << ${sh}) ^ ((${rhs} & 65535) >> 1)"
+    }
+    if op == 6 {
+        let d = rng_range(mut state, 3, 29)
+        return "((${lhs} & 1048575) / ${d}) + ((${rhs} & 1048575) % ${d})"
+    }
+    if op == 7 {
+        let small = rng_range(mut state, 2, 1000)
+        return "((${lhs} & 1048575) + (${rhs} & 1048575)) + ${small}"
+    }
+    let small = rng_range(mut state, 2, 1000)
+    "((${lhs} & 1048575) - (${rhs} & 1048575)) - ${small}"
+}
+
+priv fn gen_fuzz_program(mut state: u64, idx: u64) -> str {
+    let pkg = "fuzz_${idx}"
+    let c_cmp = rand_i64_const(mut state)
+    let c_mul = rng_range(mut state, 3, 97)
+    let c_32a = rand_i32_const(mut state)
+    let c_32a_pos = (if c_32a < 0 { -c_32a } else { c_32a }) % 1024 + 2
+    let c_32b = rand_i32_const(mut state)
+    let c_32c = rand_i32_const(mut state)
+    let c_16 = rng_range(mut state, 3, 120)
+    let c_8 = rng_range(mut state, 2, 40)
+    let loop_n = rng_range(mut state, 3, 8)
+    let branch_style = rng_next(mut state) % 3
+
+    let e1 = gen_expr_i64(mut state, "a", "b")
+    let e2 = gen_expr_i64(mut state, "acc", "i")
+    let e3 = gen_expr_i64(mut state, "acc", "t")
+
+    let tail_block = if branch_style == 0 {
+        let ca = rand_i64_const(mut state)
+        let cb = rand_i64_const(mut state)
+        "    if acc == ${c_cmp} {\n        ${e3}\n    } else if acc < 0 {\n        acc.wrapping_add(${ca})\n    } else {\n        acc.wrapping_sub(${cb})\n    }"
+    } else if branch_style == 1 {
+        let c0 = rand_i64_const(mut state)
+        let c1 = rand_i64_const(mut state)
+        let c2 = rand_i64_const(mut state)
+        "    let tag = acc & 3\n    let merged: i64 = match tag {\n        0 => acc.wrapping_add(${c0}),\n        1 => acc ^ ${c1},\n        2 => acc.wrapping_sub(${c2}),\n        _ => ${e3},\n    }\n    merged"
+    } else {
+        let c0 = rand_i64_const(mut state)
+        let c1 = rand_i64_const(mut state)
+        "    let res: i64 = if (acc & 1) == 0 {\n        if acc > 0 { acc.wrapping_add(${c0}) } else { ${e3} }\n    } else {\n        acc ^ ${c1}\n    }\n    res"
+    }
+
+    let s_num = rng_range(mut state, 10000, 99999)
+    let secret = "FUZZ-SECRET-${idx}-${s_num}"
+    let t_c0 = rand_i64_const(mut state)
+    let t_c1 = rand_i64_const(mut state)
+    let t_c2 = rand_i64_const(mut state)
+    let in_a0 = rng_range(mut state, -5000, 5000)
+    let in_b0 = rng_range(mut state, -5000, 5000)
+    let in_a1 = rng_range(mut state, -5000, 5000)
+    let in_b1 = rng_range(mut state, -5000, 5000)
+    let in_x0 = rng_range(mut state, -1000, 1000)
+    let in_y0 = rng_range(mut state, -1000, 1000)
+    let in_x1 = rng_range(mut state, -1000, 1000)
+    let in_y1 = rng_range(mut state, -1000, 1000)
+    let n16_0 = rng_range(mut state, -400, 400)
+    let n8_0 = rng_range(mut state, 1, 50)
+    let n16_1 = rng_range(mut state, -400, 400)
+    let n8_1 = rng_range(mut state, 1, 50)
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("namespace ${pkg}\n\n")
+    out.push_str("enum Tag {\n    Zero,\n    Small(i64),\n    Pair(i64, i64),\n}\n\n")
+    out.push_str("priv fn eval_tag(t: Tag) -> i64 {\n    match t {\n")
+    out.push_str("        .Zero => ${t_c0},\n")
+    out.push_str("        .Small(v) => v.wrapping_add(${t_c1}),\n")
+    out.push_str("        .Pair(x, y) => (x ^ y).wrapping_add(${t_c2}),\n")
+    out.push_str("    }\n}\n\n")
+    out.push_str("priv fn f_vm_0(a: i64, b: i64) -> i64 {\n    let t: i64 = ${e1}\n    let acc: i64 = t\n    let i: i64 = 0\n")
+    out.push_str("    while i < ${loop_n} {\n        if (i & 1) == 0 {\n            acc = ${e2}\n        } else {\n            acc = acc.wrapping_mul(${c_mul}) ^ i\n        }\n        i = i + 1\n    }\n")
+    out.push_str("${tail_block}\n}\n\n")
+    out.push_str("priv fn f_vm_1(x: i32, y: i32) -> i32 {\n    let p: i32 = (x & 32767) + (y & 32767)\n    let q: i32 = p - (${c_32a_pos})\n    if q == ${c_32b} { q ^ ${c_32c} } else { q }\n}\n\n")
+    out.push_str("priv fn f_narrow_vm(a: i16, b: u8) -> i64 {\n    let s16: i16 = (a & 1023) + ${c_16}\n    let s8: u8 = (b & 63) + ${c_8}\n    s16.to_i64() ^ s8.to_i64()\n}\n\n")
+    out.push_str("priv fn f_ov_trap(a: i64, b: i64) -> i64 {\n    a + b\n}\n\n")
+    out.push_str("priv fn f_div_trap(a: i64, b: i64) -> i64 {\n    a / b\n}\n\n")
+    out.push_str("priv fn f_byte_at(s: str, i: u64) -> u8 {\n    s.byte(i)\n}\n\n")
+    out.push_str("priv fn f_match(k: str) -> u64 {\n    match k {\n        \"ALPHA\" => 11,\n        \"BETA\" => 22,\n        \"${secret}\" => 99,\n        _ => 0,\n    }\n}\n\n")
+    out.push_str("pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {\n")
+    out.push_str("    let args = std.os.args()\n    let mode = if args.len() > 0 { args[0] } else { \"a\" }\n")
+    let d = "$"
+    out.push_str("    if mode == \"ovf\" {\n        let v = f_ov_trap(9223372036854775807, 1)\n        std.sys.Stdio.write_out(\"${d}{v}\\n\")?\n        return 0\n    }\n")
+    out.push_str("    if mode == \"div0\" {\n        let v = f_div_trap(42, 0)\n        std.sys.Stdio.write_out(\"${d}{v}\\n\")?\n        return 0\n    }\n")
+    out.push_str("    if mode == \"oob\" {\n        let b = f_byte_at(\"XYZ\", 5)\n        std.sys.Stdio.write_out(\"${d}{b}\\n\")?\n        return 0\n    }\n")
+    out.push_str("    if mode == \"m\" {\n        let v = f_match(\"${secret}\")\n        let t0 = eval_tag(.Zero)\n        let t1 = eval_tag(.Small(v.to_i64()))\n        let t2 = eval_tag(.Pair(t0, t1))\n        std.sys.Stdio.write_out(\"m=${d}{v} t=${d}{t2}\\n\")?\n        return 0\n    }\n")
+    out.push_str("    if mode == \"b\" {\n        let r0 = f_vm_0(${in_a1}, ${in_b1})\n        let r1 = f_vm_1(${in_x1}, ${in_y1})\n        let rn = f_narrow_vm(${n16_1}, ${n8_1})\n        std.sys.Stdio.write_out(\"b r0=${d}{r0} r1=${d}{r1} rn=${d}{rn}\\n\")?\n        return 0\n    }\n")
+    out.push_str("    let r0 = f_vm_0(${in_a0}, ${in_b0})\n    let r1 = f_vm_1(${in_x0}, ${in_y0})\n    let rn = f_narrow_vm(${n16_0}, ${n8_0})\n    let b0 = f_byte_at(\"HELLO\", 1)\n    std.sys.Stdio.write_out(\"r0=${d}{r0} r1=${d}{r1} rn=${d}{rn} b0=${d}{b0}\\n\")?\n    0\n}\n")
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn save_fuzz_failure(keep_dir: str, name: str, pkg_dir: str, cmd_line: str, reason: str) needs { std.sys.Fs } {
+    if keep_dir.is_empty() {
+        return
+    }
+    let dest = path_join(keep_dir, name)
+    rm_rf(dest)
+    let _ = try copy_dir_recursive(pkg_dir, dest)
+    let repro = "reason: ${reason}\ncmd: ${cmd_line}\n"
+    let _ = try std.sys.Fs.write(path_join(dest, "repro.txt"), std.bytes.of_str(repro))
+}
+
+pub fn cmd_fuzz(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let curdle = ""
+    let count: u64 = 4
+    let seed_raw = "20260202"
+    let curdle_seeds: u64 = 2
+    let keep_failures = ""
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--curdle" && i + 1 < args.len() {
+            i += 1
+            curdle = args[i].clone()
+        } else if a == "--count" && i + 1 < args.len() {
+            i += 1
+            count = std.num.parse_u64(args[i]) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("diff_fuzz: invalid --count '${args[i]}'")
+                    return 1
+                },
+            }
+        } else if a == "--seed" && i + 1 < args.len() {
+            i += 1
+            seed_raw = args[i].clone()
+        } else if a == "--curdle-seeds" && i + 1 < args.len() {
+            i += 1
+            curdle_seeds = std.num.parse_u64(args[i]) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("diff_fuzz: invalid --curdle-seeds '${args[i]}'")
+                    return 1
+                },
+            }
+        } else if a == "--keep-failures" && i + 1 < args.len() {
+            i += 1
+            keep_failures = args[i].clone()
+        } else {
+            std.sys.Stdio.eprintln("diff_fuzz: unknown or incomplete option '${a}'")
+            return 1
+        }
+        i += 1
+    }
+
+    if count < 1 {
+        std.sys.Stdio.eprintln("diff_fuzz: --count must be >= 1")
+        return 1
+    }
+    if curdle_seeds < 1 {
+        std.sys.Stdio.eprintln("diff_fuzz: --curdle-seeds must be >= 1")
+        return 1
+    }
+    if curdle.is_empty() || !is_file_path(curdle) {
+        std.sys.Stdio.eprintln("diff_fuzz: curdle binary not found: ${curdle}")
+        return 1
+    }
+
+    let seed_val: u64 = if seed_raw == "random" {
+        std.sys.Clock.now() & 0xffffffff
+    } else {
+        std.num.parse_u64(seed_raw) catch {
+            _ => {
+                std.sys.Stdio.eprintln("diff_fuzz: invalid --seed '${seed_raw}' (expected integer or 'random')")
+                return 1
+            },
+        }
+    }
+
+    let state = seed_val
+    let total_checks: u64 = 0
+    let cases: Vec<str> = ["a", "b", "m", "ovf", "div0", "oob"]
+    let vm_targets: Vec<str> = ["f_vm_0", "f_vm_1", "f_narrow_vm", "f_byte_at", "f_ov_trap", "f_div_trap"]
+    let tmp = make_temp_dir("curdle-fuzz")?
+
+    let pi: u64 = 0
+    while pi < count {
+        let src = gen_fuzz_program(mut state, pi)
+        let pkg_dir = path_join(tmp, "fuzz_${pi}")
+        let src_dir = path_join(pkg_dir, "src")
+        std.sys.Fs.make_dir_all(src_dir)?
+        let pkg_blood = "Package {\n    name: \"fuzz_${pi}\"\n    version: \"0.1.0\"\n    entry: \"fuzz_${pi}.main\"\n    src: \"src\"\n    ffi: Ffi {}\n}\n"
+        std.sys.Fs.write(path_join(pkg_dir, "package.blood"), std.bytes.of_str(pkg_blood))?
+        std.sys.Fs.write(path_join(src_dir, "main.blood"), std.bytes.of_str(src))?
+
+        let mode_i: u64 = 0
+        while mode_i < 3 {
+            let label = if mode_i == 0 { "standard" } else if mode_i == 1 { "hardened" } else { "hardened+vm" }
+            let preset = if mode_i == 0 { "standard" } else { "hardened" }
+            let si: u64 = 0
+            while si < curdle_seeds {
+                let obf_seed = format_hex_u64(rng_next(mut state))
+                let cmd_args: Vec<str> = ["verify", "--preset", preset.clone(), "--seed", obf_seed.clone(), "--json"]
+                if mode_i == 2 {
+                    for vt in vm_targets {
+                        cmd_args.push("--vm")
+                        cmd_args.push(vt.clone())
+                    }
+                }
+                for c in cases {
+                    cmd_args.push("--case")
+                    cmd_args.push(c.clone())
+                }
+                let res = run_cmd(curdle, cmd_args.clone(), pkg_dir, 180)
+                let fail_reason = ""
+                if res.timed_out {
+                    fail_reason = "curdle verify timed out after 180s"
+                } else if res.launch_err {
+                    fail_reason = "failed to launch curdle"
+                } else if res.exit_code != 0 {
+                    fail_reason = "exit code ${res.exit_code}"
+                } else {
+                    let parsed = try std.json.decode<VerifyCheck>(res.stdout)
+                    match parsed {
+                        .Ok(vc) => {
+                            if !vc.passed || vc.cases_passed != cases.len() {
+                                fail_reason = "unexpected verify result: passed=${vc.passed} cases_passed=${vc.cases_passed} expected=${cases.len()}"
+                            }
+                        },
+                        .Err(_) => {
+                            fail_reason = "invalid verify JSON"
+                        },
+                    }
+                }
+                if !fail_reason.is_empty() {
+                    std.sys.Stdio.eprintln("[FAIL] program=fuzz_${pi} mode=${label} seed=${seed_val} obf_seed=${obf_seed} (${fail_reason})")
+                    if !res.stdout.is_empty() {
+                        std.sys.Stdio.eprintln(res.stdout)
+                    }
+                    if !res.stderr.is_empty() {
+                        std.sys.Stdio.eprintln(res.stderr)
+                    }
+                    let full_cmd = "${curdle} ${std.text.join(cmd_args, " ")}"
+                    let safe_lbl = if mode_i == 2 { "hardened_vm" } else { label }
+                    save_fuzz_failure(keep_failures, "fuzz_${pi}_${safe_lbl}_${si}", pkg_dir, full_cmd, fail_reason)
+                    rm_rf(tmp)
+                    return 1
+                }
+                total_checks += cases.len()
+                si += 1
+            }
+            mode_i += 1
+        }
+        std.sys.Stdio.write_out("[PASS] program=fuzz_${pi} (standard, hardened, hardened+vm; ${cases.len()} cases x ${curdle_seeds} seeds)\n")?
+        pi += 1
+    }
+
+    rm_rf(tmp)
+    std.sys.Stdio.write_out("diff_fuzz: PASS programs=${count} total_case_runs=${total_checks} seed=${seed_val} failures=0\n")?
+    0
+}

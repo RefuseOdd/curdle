@@ -25,20 +25,21 @@ jobs:
           blood check
           blood test
 
-      - name: Build Curdle and run hardened self-obfuscation gate
+      - name: Build Curdle and harness, and run hardened self-obfuscation gate
         run: |
           blood build --release -o curdle
+          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
           ./curdle verify --preset standard -- --help
           ./curdle verify --preset hardened -- --help
           ./curdle verify --preset hardened --rename-pub -- --help
           ./curdle build --preset hardened --rename-pub -o curdle-hardened
           ./curdle inspect curdle-hardened --max-paths 4 --max-markers 4 --json > /dev/null
 
-      - name: Run compatibility corpus, differential fuzzer, and benchmark budgets (Linux)
+      - name: Run Blood compatibility, differential fuzzer, and benchmark suites (Linux)
         run: |
-          python3 tests/compat/run_compat.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
-          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle" --count 4 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-linux"
-          python3 tests/bench/bench.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+          ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
+          ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 4 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-linux"
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
 
       - name: Upload fuzz failure fixtures (Linux)
         if: failure()
@@ -56,7 +57,7 @@ jobs:
       - name: Install pinned Blood
         uses: ./.github/actions/install-blood
 
-      - name: Check, test, and build Curdle (Windows)
+      - name: Check, test, and build Curdle and harness (Windows)
         shell: pwsh
         run: |
           blood --version
@@ -66,17 +67,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood build --release -o curdle.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location tests\harness
+          blood check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood build --release -o "$env:GITHUB_WORKSPACE\curdle-harness.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
           .\curdle.exe verify --preset hardened -- --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run compatibility corpus, differential fuzzer, and benchmark budgets (Windows)
+      - name: Run Blood compatibility, differential fuzzer, and benchmark suites (Windows)
         shell: pwsh
         run: |
-          python tests/compat/run_compat.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --seeds 2
+          .\curdle-harness.exe compat --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --seeds 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/fuzz/diff_fuzz.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --count 3 --curdle-seeds 2 --keep-failures "$env:GITHUB_WORKSPACE\fuzz-failures-windows"
+          .\curdle-harness.exe fuzz --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --count 3 --curdle-seeds 2 --keep-failures "$env:GITHUB_WORKSPACE\fuzz-failures-windows"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/bench/bench.py --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
+          .\curdle-harness.exe bench --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload fuzz failure fixtures (Windows)
@@ -102,10 +109,11 @@ jobs:
           blood check
           blood test
           blood build --release -o curdle
+          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
           ./curdle verify --preset hardened -- --help
-          python3 tests/compat/run_compat.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
-          python3 tests/fuzz/diff_fuzz.py --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-macos"
-          python3 tests/bench/bench.py --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+          ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
+          ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-macos"
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
 
       - name: Upload fuzz failure fixtures (macOS)
         if: failure()

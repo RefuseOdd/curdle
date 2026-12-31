@@ -1,0 +1,166 @@
+namespace curdle_harness
+
+priv fn compat_step(curdle: str, args: Vec<str>, cwd: str, quiet: bool) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let res = run_cmd(curdle, args.clone(), cwd, 240)
+    if !quiet && !res.stdout.is_empty() {
+        let _ = try std.sys.Stdio.write_out(res.stdout)
+    }
+    if res.timed_out || res.launch_err || res.exit_code != 0 {
+        if quiet && !res.stdout.is_empty() {
+            std.sys.Stdio.eprintln(res.stdout)
+        }
+        if !res.stderr.is_empty() {
+            std.sys.Stdio.eprintln(res.stderr)
+        }
+        std.sys.Stdio.eprintln("run_compat: step failed (exit=${res.exit_code}) in ${cwd}: ${std.text.join(args, " ")}")
+        return false
+    }
+    true
+}
+
+pub fn cmd_compat(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let curdle = ""
+    let repo = "."
+    let seeds: u64 = 2
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--curdle" && i + 1 < args.len() {
+            i += 1
+            curdle = args[i].clone()
+        } else if a == "--repo" && i + 1 < args.len() {
+            i += 1
+            repo = args[i].clone()
+        } else if a == "--seeds" && i + 1 < args.len() {
+            i += 1
+            seeds = std.num.parse_u64(args[i]) catch {
+                _ => {
+                    std.sys.Stdio.eprintln("run_compat: invalid --seeds '${args[i]}'")
+                    return 1
+                },
+            }
+        } else {
+            std.sys.Stdio.eprintln("run_compat: unknown or incomplete option '${a}'")
+            return 1
+        }
+        i += 1
+    }
+
+    if seeds < 1 {
+        std.sys.Stdio.eprintln("run_compat: --seeds must be >= 1")
+        return 1
+    }
+    if curdle.is_empty() || !is_file_path(curdle) {
+        std.sys.Stdio.eprintln("run_compat: curdle binary not found: ${curdle}")
+        return 1
+    }
+
+    let compat_src = path_join(path_join(repo, "tests"), "compat")
+    if !is_dir_path(compat_src) {
+        std.sys.Stdio.eprintln("run_compat: compat directory not found: ${compat_src}")
+        return 1
+    }
+
+    let win = is_windows()
+    let ext = if win { ".exe" } else { "" }
+    let seeds_s = "${seeds}"
+    let tmp = make_temp_dir("curdle-compat")?
+    let tmp_base = path_join(tmp, "compat")
+    copy_dir_recursive(compat_src, tmp_base)?
+
+    let lic = path_join(tmp_base, "license_vm")
+    if !compat_step(curdle, ["explain", "--preset", "hardened", "--vm", "mix_key", "--vm", "byte_at", "--vm", "check_str_vm", "--json"], lic, true) {
+        rm_rf(tmp)
+        return 1
+    }
+    if !compat_step(curdle, ["verify", "--preset", "standard", "--protect", "check", "--case", "ADMINKEY", "--case", "OOB"], lic, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    let lic_verify: Vec<str> = [
+        "verify", "--preset", "hardened", "--vm", "mix_key", "--vm", "byte_at", "--vm", "check_str_vm",
+        "--case", "ADMINKEY", "--case", "MAIN-ARM-SECRET-7777", "--case", "OOB",
+    ]
+    if !win {
+        lic_verify.push("--case")
+        lic_verify.push("")
+    }
+    lic_verify.push("--seeds")
+    lic_verify.push(seeds_s.clone())
+    if !compat_step(curdle, lic_verify, lic, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    let lic_bin = "license_vm-obf${ext}"
+    if !compat_step(curdle, ["build", "--preset", "hardened", "--vm", "mix_key", "--vm", "byte_at", "--vm", "check_str_vm", "-o", lic_bin.clone()], lic, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    if !compat_step(curdle, [
+        "inspect", lic_bin, "--fail-on-leak", "--max-paths", "0",
+        "--deny", "ADMINKEY", "--deny", "ROOTPASS", "--deny", "OPERATOR",
+        "--deny", "MATCH-ARM-SECRET-9981", "--deny", "MAINKEY8",
+        "--deny", "MAIN-ARM-SECRET-7777", "--deny", "ARMELSEBODY", "--deny", "LICENSESECRETMISSING",
+    ], lic, false) {
+        rm_rf(tmp)
+        return 1
+    }
+
+    let cm = path_join(tmp_base, "checked_math")
+    if !compat_step(curdle, [
+        "verify", "--preset", "hardened", "--vm", "add_u8_vm",
+        "--case", "norm", "--case", "neg", "--case", "ovf64", "--case", "ovf32", "--case", "ovf8",
+        "--seeds", seeds_s.clone(),
+    ], cm, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    let cm_bin = "checked_math-obf${ext}"
+    if !compat_step(curdle, ["build", "--preset", "hardened", "--vm", "add_u8_vm", "-o", cm_bin.clone()], cm, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    if !compat_step(curdle, ["inspect", cm_bin, "--fail-on-leak", "--max-paths", "0"], cm, false) {
+        rm_rf(tmp)
+        return 1
+    }
+
+    let mns = path_join(tmp_base, "multi_ns")
+    if !compat_step(curdle, ["explain", "--json"], mns, true) {
+        rm_rf(tmp)
+        return 1
+    }
+    if !compat_step(curdle, ["verify", "--case", "hit", "--case", "miss"], mns, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    let mns_bin = "my_app-obf${ext}"
+    if !compat_step(curdle, ["build", "--preset", "hardened", "-o", mns_bin.clone()], mns, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    if !compat_step(curdle, ["inspect", mns_bin, "--fail-on-leak", "--max-paths", "0", "--deny", "AUTH-BANNER-SECRET-42"], mns, false) {
+        rm_rf(tmp)
+        return 1
+    }
+
+    let ge = path_join(tmp_base, "generics_enums")
+    if !compat_step(curdle, ["verify", "--preset", "hardened", "--rename-pub", "--case", "TAG", "--case", "NUM", "--case", "BAD", "--case", "OTHER"], ge, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    let ge_bin = "generics-obf${ext}"
+    if !compat_step(curdle, ["build", "--preset", "hardened", "--rename-pub", "-o", ge_bin.clone()], ge, false) {
+        rm_rf(tmp)
+        return 1
+    }
+    if !compat_step(curdle, ["inspect", ge_bin, "--fail-on-leak", "--max-paths", "0", "--deny", "ENUM-PAYLOAD-SECRET-77"], ge, false) {
+        rm_rf(tmp)
+        return 1
+    }
+
+    rm_rf(tmp)
+    std.sys.Stdio.write_out("run_compat: PASS (4/4 packages, seeds=${seeds})\n")?
+    0
+}
