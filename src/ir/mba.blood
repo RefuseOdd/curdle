@@ -85,8 +85,9 @@ priv fn emit_mba_op(
             out.push("  ${dst} = sub ${ty} %curdle_ma_${uid}, %curdle_moh_${uid}")
         } else {
             out.push("  %curdle_mna_${uid} = xor ${ty} ${h}, -1")
+            out.push("  %curdle_mnah_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mna_${uid})")
             out.push("  %curdle_mnb_${uid} = xor ${ty} ${b}, -1")
-            out.push("  %curdle_mo_${uid} = or ${ty} %curdle_mna_${uid}, %curdle_mnb_${uid}")
+            out.push("  %curdle_mo_${uid} = or ${ty} %curdle_mnah_${uid}, %curdle_mnb_${uid}")
             out.push("  %curdle_moh_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mo_${uid})")
             out.push("  ${dst} = xor ${ty} %curdle_moh_${uid}, -1")
         }
@@ -98,8 +99,9 @@ priv fn emit_mba_op(
             out.push("  ${dst} = add ${ty} %curdle_mx_${uid}, %curdle_mnh_${uid}")
         } else {
             out.push("  %curdle_mna_${uid} = xor ${ty} ${h}, -1")
+            out.push("  %curdle_mnah_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mna_${uid})")
             out.push("  %curdle_mnb_${uid} = xor ${ty} ${b}, -1")
-            out.push("  %curdle_mn_${uid} = and ${ty} %curdle_mna_${uid}, %curdle_mnb_${uid}")
+            out.push("  %curdle_mn_${uid} = and ${ty} %curdle_mnah_${uid}, %curdle_mnb_${uid}")
             out.push("  %curdle_mnh_${uid} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} %curdle_mn_${uid})")
             out.push("  ${dst} = xor ${ty} %curdle_mnh_${uid}, -1")
         }
@@ -363,7 +365,8 @@ priv fn apply_mba_and_const_hiding(
                         } else {
                             4
                         }
-                        let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 3
+                        let mod_n: u64 = if op_kind >= 3 { 2 } else { 3 }
+                        let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
                         emit_mba_op(mut out, dst, ty, ha, hb, op_kind, variant, uid)
                         uid += 1
                         mba_count += 1

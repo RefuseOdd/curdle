@@ -262,7 +262,9 @@ priv fn flatten_ir_function(
     out.push("  ]")
     out.push("curdle_decoy_0:")
     let d0_mix = (derive_u64_mask(seed, fn_name, 0xd001) & 0x7fffffff).to_i32() | 1
-    let d0_next = decoy_ids[0] ^ decoy_ids[1]
+    let d0_s = decoy_ids[0].to_i32()
+    let d1_s = decoy_ids[1].to_i32()
+    let d0_next = (d0_s.wrapping_mul(d0_mix) ^ d0_s) ^ d1_s
     out.push("  %curdle_dc0 = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
     out.push("  %curdle_dm0 = mul i32 %curdle_dc0, ${d0_mix}")
     out.push("  %curdle_da0 = xor i32 %curdle_dm0, %curdle_dc0")
@@ -272,7 +274,7 @@ priv fn flatten_ir_function(
     out.push("  br label %curdle_disp")
     out.push("curdle_decoy_1:")
     let d1_mix = (derive_u64_mask(seed, fn_name, 0xd002) & 0x7fffffff).to_i32() | 1
-    let d1_next = decoy_ids[1] ^ bb0_id
+    let d1_next = d1_s.wrapping_add(d1_mix) ^ bb0_id.to_i32()
     out.push("  %curdle_dc1 = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
     out.push("  %curdle_dm1 = add i32 %curdle_dc1, ${d1_mix}")
     out.push("  %curdle_dh1 = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_dm1)")
