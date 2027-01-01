@@ -408,8 +408,14 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     }
     let o2_txt = std.sys.Fs.read_text(ir_o2) catch { _ => "" }
     let sw_cases = count_switch_i32_cases(o2_txt)
-    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || sw_cases < 6 || !o2_txt.contains("indirectbr ptr ") || !o2_txt.contains("@_curdle_vmht_") || !o2_txt.contains("@_curdle_vm_chk_") || !o2_txt.contains("@_curdle_icall_") || !o2_txt.contains("@_curdle_at_chk_") {
-        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away RTK, CFF switch i32 (cases=${sw_cases}), VM indirectbr, handler table, checksum, icall table, or anti-tamper")
+    let indbr_count: u64 = 0
+    for ol in o2_txt.lines() {
+        if ol.trim().starts_with("indirectbr ptr ") {
+            indbr_count += 1
+        }
+    }
+    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || sw_cases < 6 || indbr_count < 16 || o2_txt.contains("vm_loop:") || !o2_txt.contains("@_curdle_vmht_") || !o2_txt.contains("@_curdle_vm_chk_") || !o2_txt.contains("@_curdle_icall_") || !o2_txt.contains("@_curdle_at_chk_") {
+        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away RTK, CFF switch i32 (cases=${sw_cases}), direct-threaded VM indirectbr (sites=${indbr_count}), handler table, checksum, icall table, or anti-tamper")
         rm_rf(tmp)
         return 1
     }
@@ -486,6 +492,11 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             return 1
         }
         let vmbc_at_ir = vmbc_at_raw.replace("%ev = call i64 @blood$$audit_audit.vmfn$$1(i64 42)", "%ev = add i64 0, 0")
+        if vmbc_at_ir == vmbc_at_raw {
+            std.sys.Stdio.eprintln("audit: failed to neutralize @__early_vm_ctor in cross-table anti-tamper probe")
+            rm_rf(tmp)
+            return 1
+        }
         let caller_only_main = "\ndefine i32 @main() {\nentry:\n  %c = call i64 @blood$$audit_audit.caller$$3(i64 42)\n  %ok = icmp eq i64 %c, 3745594884\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
         let at_ll = path_join(tmp, "vmbc_at_tamper.ll")
         let at_bin = path_join(tmp, "vmbc_at_tamper")
@@ -497,7 +508,12 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             return 1
         }
         let r_at = run_cmd(at_bin, [], tmp, 5)
-        if !r_at.timed_out && !r_at.launch_err && r_at.exit_code == 0 {
+        if r_at.launch_err {
+            std.sys.Stdio.eprintln("audit: failed launching cross-table anti-tamper probe")
+            rm_rf(tmp)
+            return 1
+        }
+        if !r_at.timed_out && r_at.exit_code == 0 {
             std.sys.Stdio.eprintln("audit: ANTI-TAMPER FAILED — 1-bit @_curdle_vmbc_ patch left non-VM caller intact")
             rm_rf(tmp)
             return 1
@@ -551,6 +567,6 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/8, ir_leaks=0, o2_novol_attack_leaks=0, cff_cases=${sw_cases}, vm_dispatch=indirectbr, icall=ok, antidebug=${antidebug_status}, vm_tamper=${tamper_status})\n")?
+    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/8, ir_leaks=0, o2_novol_attack_leaks=0, cff_cases=${sw_cases}, vm_dispatch=direct-threaded(${indbr_count}), icall=ok, antidebug=${antidebug_status}, vm_tamper=${tamper_status})\n")?
     0
 }

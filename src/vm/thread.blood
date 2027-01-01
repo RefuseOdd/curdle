@@ -1,0 +1,329 @@
+namespace curdle
+
+priv fn emit_vm_hidden_i64(
+    mut out: Vec<str>,
+    dst: str,
+    val: u64,
+    seed: str,
+    fn_name: str,
+    salt: u64,
+    rtk: RtkTable,
+) {
+    let slot_a = salt % 8
+    let slot_b = (salt + 3) % 8
+    let salt_a = vm_derive_u64(seed, fn_name, "vksa:${salt}") | 1
+    let salt_b = vm_derive_u64(seed, fn_name, "vksb:${salt}") | 1
+    let k_raw = rtk.vals[slot_a].wrapping_mul(salt_a) ^ rtk.vals[slot_b].wrapping_mul(salt_b)
+    let style = vm_derive_u64(seed, fn_name, "vk2:${salt}") & 1
+    emit_rtk_load(mut out, rtk, slot_a, "%vm_rkda0_${salt}", "vm_rkda_${salt}")
+    emit_rtk_load(mut out, rtk, slot_b, "%vm_rkdb0_${salt}", "vm_rkdb_${salt}")
+    out.push("  %vm_rkda_${salt} = mul i64 %vm_rkda0_${salt}, ${salt_a.to_i64()}")
+    out.push("  %vm_rkdb_${salt} = mul i64 %vm_rkdb0_${salt}, ${salt_b.to_i64()}")
+    out.push("  %vm_rkd_${salt} = xor i64 %vm_rkda_${salt}, %vm_rkdb_${salt}")
+    if style == 0 {
+        let enc = (val ^ k_raw).to_i64()
+        out.push("  ${dst} = xor i64 %vm_rkd_${salt}, ${enc}")
+    } else {
+        let enc = val.wrapping_sub(k_raw).to_i64()
+        out.push("  ${dst} = add i64 %vm_rkd_${salt}, ${enc}")
+    }
+}
+
+priv fn vm_build_slot_perm(seed: str, fn_name: str) -> Vec<u64> {
+    let p: Vec<u64> = [0, 1, 2, 3]
+    let rng = vm_derive_u64(seed, fn_name, "sperm")
+    let i: u64 = 3
+    while i > 0 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let j = (rng >> 33) % (i + 1)
+        let tmp = p[i]
+        p[i] = p[j]
+        p[j] = tmp
+        i -= 1
+    }
+    p
+}
+
+priv fn vm_shuffle_strs(mut xs: Vec<str>, seed: str, fn_name: str, tag: str) {
+    let k = xs.len()
+    while k > 1 {
+        k -= 1
+        let r = vm_derive_u64(seed, fn_name, "${tag}:${k}") % (k + 1)
+        let tmp = xs[k].clone()
+        xs[k] = xs[r].clone()
+        xs[r] = tmp
+    }
+}
+
+priv fn vm_ensure_noinline_header(hdr: str, rp: u64) -> str {
+    let out = hdr.replace(" inlinehint", "").replace(" alwaysinline", "")
+    if out.contains(" noinline") {
+        return out
+    }
+    if rp > 0 && rp + 1 <= out.len() {
+        let pos = rp + 1
+        let progressed = true
+        while progressed && pos < out.len() {
+            progressed = false
+            while pos < out.len() && out.byte(pos) == ' ' {
+                pos += 1
+            }
+            let rest = out[pos..out.len()]
+            if rest.starts_with("local_unnamed_addr") && (rest.len() == 18 || rest.byte(18) == ' ' || rest.byte(18) == '{') {
+                pos += 18
+                progressed = true
+            } else if rest.starts_with("unnamed_addr") && (rest.len() == 12 || rest.byte(12) == ' ' || rest.byte(12) == '{') {
+                pos += 12
+                progressed = true
+            } else if rest.starts_with("addrspace(") {
+                let end_as = rest.find(")") catch { NotFound => 0 }
+                if end_as > 0 {
+                    pos += end_as + 1
+                    progressed = true
+                }
+            }
+        }
+        let insert_at = pos
+        while insert_at > rp + 1 && out.byte(insert_at - 1) == ' ' {
+            insert_at -= 1
+        }
+        return "${out[0..insert_at]} noinline${out[insert_at..out.len()]}"
+    }
+    let bp = out.find(" {") catch { NotFound => 0 }
+    if bp > 0 {
+        return "${out[0..bp]} noinline${out[bp..out.len()]}"
+    }
+    out
+}
+
+priv fn emit_vm_slot_load(
+    mut out: Vec<str>,
+    arr_sym: str,
+    arr_len: u64,
+    idx_expr: str,
+    dst: str,
+    pfx: str,
+) {
+    out.push("  %${pfx}_p = getelementptr inbounds [${arr_len} x i64], ptr ${arr_sym}, i64 0, i64 ${idx_expr}")
+    out.push("  %${pfx}_raw = load i64, ptr %${pfx}_p, align 8")
+    out.push("  %${pfx}_ms = mul i64 ${idx_expr}, %vm_rms")
+    out.push("  %${pfx}_mk = xor i64 %vm_rm, %${pfx}_ms")
+    out.push("  ${dst} = xor i64 %${pfx}_raw, %${pfx}_mk")
+}
+
+priv fn emit_vm_slot_store(
+    mut out: Vec<str>,
+    arr_sym: str,
+    arr_len: u64,
+    idx_expr: str,
+    val_expr: str,
+    pfx: str,
+) {
+    out.push("  %${pfx}_ms = mul i64 ${idx_expr}, %vm_rms")
+    out.push("  %${pfx}_mk = xor i64 %vm_rm, %${pfx}_ms")
+    out.push("  %${pfx}_mv = xor i64 ${val_expr}, %${pfx}_mk")
+    out.push("  %${pfx}_p = getelementptr inbounds [${arr_len} x i64], ptr ${arr_sym}, i64 0, i64 ${idx_expr}")
+    out.push("  store i64 %${pfx}_mv, ptr %${pfx}_p, align 8")
+}
+
+priv fn emit_vm_from_i64(mut out: Vec<str>, ty: str, v64: str, pfx: str) -> str {
+    if ty == "i64" {
+        return v64.clone()
+    }
+    if ty == "ptr" {
+        out.push("  %${pfx}_v = inttoptr i64 ${v64} to ptr")
+        return "%${pfx}_v"
+    }
+    if ty == "double" {
+        out.push("  %${pfx}_v = bitcast i64 ${v64} to double")
+        return "%${pfx}_v"
+    }
+    if ty == "float" {
+        out.push("  %${pfx}_t = trunc i64 ${v64} to i32")
+        out.push("  %${pfx}_v = bitcast i32 %${pfx}_t to float")
+        return "%${pfx}_v"
+    }
+    out.push("  %${pfx}_v = trunc i64 ${v64} to ${ty}")
+    "%${pfx}_v"
+}
+
+priv fn emit_vm_to_i64(mut out: Vec<str>, ty: str, val: str, pfx: str) -> str {
+    if ty == "i64" {
+        return val.clone()
+    }
+    if ty == "ptr" {
+        out.push("  %${pfx}_64 = ptrtoint ptr ${val} to i64")
+        return "%${pfx}_64"
+    }
+    if ty == "double" {
+        out.push("  %${pfx}_64 = bitcast double ${val} to i64")
+        return "%${pfx}_64"
+    }
+    if ty == "float" {
+        out.push("  %${pfx}_32 = bitcast float ${val} to i32")
+        out.push("  %${pfx}_64 = zext i32 %${pfx}_32 to i64")
+        return "%${pfx}_64"
+    }
+    out.push("  %${pfx}_64 = zext ${ty} ${val} to i64")
+    "%${pfx}_64"
+}
+
+priv fn vm_rk_advance(
+    rk_cur: u64,
+    op_val: u64,
+    k_step: u64,
+    k_seed: u64,
+    rsh_rk: u64,
+    rk_mode: u64,
+) -> u64 {
+    if rk_mode == 1 {
+        let t = rk_cur ^ (rk_cur >> rsh_rk)
+        return t.wrapping_mul(k_step).wrapping_add(op_val)
+    }
+    if rk_mode == 2 {
+        let t = rk_cur.wrapping_add(k_seed).wrapping_mul(k_step)
+        return (t ^ (t >> rsh_rk)) ^ op_val
+    }
+    if rk_mode == 3 {
+        let t = rk_cur ^ op_val
+        return t.wrapping_mul(k_step) ^ (t >> rsh_rk)
+    }
+    rk_cur.wrapping_mul(k_step) ^ op_val
+}
+
+priv fn emit_vm_rk_advance(
+    mut out: Vec<str>,
+    pfx: str,
+    rk_cur: str,
+    op_reg: str,
+    rk_mode: u64,
+) -> str {
+    let dst = "%${pfx}_rkn"
+    if rk_mode == 1 {
+        out.push("  %${pfx}_rks = lshr i64 ${rk_cur}, %vm_rshrk")
+        out.push("  %${pfx}_rkt = xor i64 ${rk_cur}, %${pfx}_rks")
+        out.push("  %${pfx}_rkm = mul i64 %${pfx}_rkt, %vm_kst")
+        out.push("  ${dst} = add i64 %${pfx}_rkm, ${op_reg}")
+        return dst
+    }
+    if rk_mode == 2 {
+        out.push("  %${pfx}_rka = add i64 ${rk_cur}, %vm_ks")
+        out.push("  %${pfx}_rkt = mul i64 %${pfx}_rka, %vm_kst")
+        out.push("  %${pfx}_rks = lshr i64 %${pfx}_rkt, %vm_rshrk")
+        out.push("  %${pfx}_rku = xor i64 %${pfx}_rkt, %${pfx}_rks")
+        out.push("  ${dst} = xor i64 %${pfx}_rku, ${op_reg}")
+        return dst
+    }
+    if rk_mode == 3 {
+        out.push("  %${pfx}_rkt = xor i64 ${rk_cur}, ${op_reg}")
+        out.push("  %${pfx}_rkm = mul i64 %${pfx}_rkt, %vm_kst")
+        out.push("  %${pfx}_rks = lshr i64 %${pfx}_rkt, %vm_rshrk")
+        out.push("  ${dst} = xor i64 %${pfx}_rkm, %${pfx}_rks")
+        return dst
+    }
+    out.push("  %${pfx}_rkm = mul i64 ${rk_cur}, %vm_kst")
+    out.push("  ${dst} = xor i64 %${pfx}_rkm, ${op_reg}")
+    dst
+}
+
+priv fn emit_vm_threaded_dispatch(
+    mut out: Vec<str>,
+    t: str,
+    site_id: u64,
+    num_words: u64,
+    bc_sym: str,
+    ht_sym: str,
+    slot_perm: Vec<u64>,
+    rk_mode: u64,
+    indbr_targets_csv: str,
+    seed: str,
+    fn_name: str,
+) {
+    let site_salt = (vm_derive_u64(seed, fn_name, "dt:${site_id}") | 1).to_i64()
+    out.push("  %${t}_pcr = load i64, ptr %vm_pc, align 8")
+    out.push("  %${t}_pc = call i64 asm sideeffect \"\", \"=r,0\"(i64 %${t}_pcr)")
+    out.push("  %${t}_pcn = add i64 %${t}_pc, 1")
+    out.push("  store i64 %${t}_pcn, ptr %vm_pc, align 8")
+    out.push("  %${t}_base = shl i64 %${t}_pc, 2")
+
+    let order_mode = site_id % 4
+    let load_order: Vec<u64> = if order_mode == 1 {
+        [3, 2, 1, 0]
+    } else if order_mode == 2 {
+        [1, 3, 0, 2]
+    } else if order_mode == 3 {
+        [2, 0, 3, 1]
+    } else {
+        [0, 1, 2, 3]
+    }
+    for lane in load_order {
+        if lane == 0 {
+            out.push("  %${t}_p0 = getelementptr inbounds [${num_words} x i64], ptr ${bc_sym}, i64 0, i64 %${t}_base")
+            out.push("  %${t}_ew0 = load i64, ptr %${t}_p0, align 8")
+        } else {
+            out.push("  %${t}_b${lane} = or i64 %${t}_base, ${lane}")
+            out.push("  %${t}_p${lane} = getelementptr inbounds [${num_words} x i64], ptr ${bc_sym}, i64 0, i64 %${t}_b${lane}")
+            out.push("  %${t}_ew${lane} = load i64, ptr %${t}_p${lane}, align 8")
+        }
+    }
+
+    let ew_op = "%${t}_ew${slot_perm[0]}"
+    let ew_w1 = "%${t}_ew${slot_perm[1]}"
+    let ew_w2 = "%${t}_ew${slot_perm[2]}"
+    let ew_w3 = "%${t}_ew${slot_perm[3]}"
+
+    out.push("  %${t}_rkc = load i64, ptr %vm_rk, align 8")
+    out.push("  %${t}_pm = mul i64 %${t}_pc, %vm_km")
+    out.push("  %${t}_x0a = add i64 %${t}_pm, %vm_ks")
+    out.push("  %${t}_x0 = xor i64 %${t}_x0a, %${t}_rkc")
+    out.push("  %${t}_s0 = lshr i64 %${t}_x0, %vm_rsh")
+    out.push("  %${t}_y0 = xor i64 %${t}_x0, %${t}_s0")
+    out.push("  %${t}_k0 = mul i64 %${t}_y0, %vm_kx")
+    out.push("  %${t}_opr = xor i64 ${ew_op}, %${t}_k0")
+    out.push("  %${t}_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %${t}_opr)")
+
+    let rkn = emit_vm_rk_advance(mut out, t, "%${t}_rkc", "%${t}_op", rk_mode)
+    out.push("  store i64 ${rkn}, ptr %vm_rk, align 8")
+
+    out.push("  %${t}_x1a = add i64 %${t}_x0, %vm_kl")
+    out.push("  %${t}_x1 = xor i64 %${t}_x1a, %${t}_op")
+    out.push("  %${t}_s1 = lshr i64 %${t}_x1, %vm_rsh")
+    out.push("  %${t}_y1 = xor i64 %${t}_x1, %${t}_s1")
+    out.push("  %${t}_k1 = mul i64 %${t}_y1, %vm_kx")
+    out.push("  %${t}_w1 = xor i64 ${ew_w1}, %${t}_k1")
+    out.push("  store i64 %${t}_w1, ptr %vm_w1, align 8")
+
+    out.push("  %${t}_x2a = add i64 %${t}_x1, %vm_kl")
+    out.push("  %${t}_x2 = xor i64 %${t}_x2a, %${t}_op")
+    out.push("  %${t}_s2 = lshr i64 %${t}_x2, %vm_rsh")
+    out.push("  %${t}_y2 = xor i64 %${t}_x2, %${t}_s2")
+    out.push("  %${t}_k2 = mul i64 %${t}_y2, %vm_kx")
+    out.push("  %${t}_w2 = xor i64 ${ew_w2}, %${t}_k2")
+    out.push("  store i64 %${t}_w2, ptr %vm_w2, align 8")
+
+    out.push("  %${t}_x3a = add i64 %${t}_x2, %vm_kl")
+    out.push("  %${t}_x3 = xor i64 %${t}_x3a, %${t}_op")
+    out.push("  %${t}_s3 = lshr i64 %${t}_x3, %vm_rsh")
+    out.push("  %${t}_y3 = xor i64 %${t}_x3, %${t}_s3")
+    out.push("  %${t}_k3 = mul i64 %${t}_y3, %vm_kx")
+    out.push("  %${t}_w3 = xor i64 ${ew_w3}, %${t}_k3")
+    out.push("  store i64 %${t}_w3, ptr %vm_w3, align 8")
+
+    out.push("  %${t}_oob = icmp uge i64 %${t}_op, 63")
+    out.push("  %${t}_idx = select i1 %${t}_oob, i64 63, i64 %${t}_op")
+    out.push("  %${t}_htp = getelementptr inbounds [64 x i64], ptr ${ht_sym}, i64 0, i64 %${t}_idx")
+    out.push("  %${t}_hte = load i64, ptr %${t}_htp, align 8")
+    out.push("  %${t}_htm = mul i64 %${t}_idx, %vm_hts")
+    out.push("  %${t}_sz = mul i64 %vm_zp, ${site_salt}")
+    if (site_id & 1) == 0 {
+        out.push("  %${t}_htk = xor i64 %vm_htk, %${t}_htm")
+        out.push("  %${t}_htd0 = xor i64 %${t}_hte, %${t}_htk")
+        out.push("  %${t}_htd = xor i64 %${t}_htd0, %${t}_sz")
+    } else {
+        out.push("  %${t}_htd0 = xor i64 %${t}_hte, %vm_htk")
+        out.push("  %${t}_htd1 = xor i64 %${t}_htd0, %${t}_htm")
+        out.push("  %${t}_htd = add i64 %${t}_htd1, %${t}_sz")
+    }
+    out.push("  %${t}_ptr = inttoptr i64 %${t}_htd to ptr")
+    out.push("  indirectbr ptr %${t}_ptr, [ ${indbr_targets_csv} ]")
+}
