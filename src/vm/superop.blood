@@ -295,7 +295,7 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s56_dst = lshr i64 %s56_w1, 32")
     out.push("  %s56_src = and i64 %s56_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s56_src", "%s56_va", "s56_l")
-    let v56 = vm_derive_u64(seed, fn_name, "sup_v56") % 3
+    let v56 = vm_derive_u64(seed, fn_name, "sup_v56") % 2
     emit_mba_op(mut out, "%s56_r", "i64", "%s56_va", "%s56_c", 3, v56, 9204, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s56_dst", "%s56_r", "s56_s")
     emit_vm_threaded_dispatch(mut out, "dt_s56", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)

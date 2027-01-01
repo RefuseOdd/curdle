@@ -406,6 +406,12 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         rm_rf(tmp)
         return 1
     }
+    let indbr_before: u64 = 0
+    for sl in stripped_txt.lines() {
+        if sl.trim().starts_with("indirectbr ptr ") {
+            indbr_before += 1
+        }
+    }
     let o2_txt = std.sys.Fs.read_text(ir_o2) catch { _ => "" }
     let sw_cases = count_switch_i32_cases(o2_txt)
     let indbr_count: u64 = 0
@@ -414,8 +420,8 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             indbr_count += 1
         }
     }
-    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || sw_cases < 6 || indbr_count < 16 || o2_txt.contains("vm_loop:") || !o2_txt.contains("@_curdle_vmht_") || !o2_txt.contains("@_curdle_vm_chk_") || !o2_txt.contains("@_curdle_icall_") || !o2_txt.contains("@_curdle_at_chk_") {
-        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away RTK, CFF switch i32 (cases=${sw_cases}), direct-threaded VM indirectbr (sites=${indbr_count}), handler table, checksum, icall table, or anti-tamper")
+    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || sw_cases < 6 || indbr_before < 70 || indbr_count < indbr_before || o2_txt.contains("vm_loop:") || !o2_txt.contains("@_curdle_vmht_") || !o2_txt.contains("@_curdle_vm_chk_") || !o2_txt.contains("@_curdle_icall_") || !o2_txt.contains("@_curdle_at_chk_") {
+        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away RTK, CFF switch i32 (cases=${sw_cases}), direct-threaded VM indirectbr (before=${indbr_before}, after=${indbr_count}), handler table, checksum, icall table, or anti-tamper")
         rm_rf(tmp)
         return 1
     }

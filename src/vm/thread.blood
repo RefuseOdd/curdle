@@ -56,8 +56,9 @@ priv fn vm_shuffle_strs(mut xs: Vec<str>, seed: str, fn_name: str, tag: str) {
 }
 
 priv fn vm_ensure_noinline_header(hdr: str, rp: u64) -> str {
-    let out = hdr.replace(" inlinehint", "").replace(" alwaysinline", "")
-    if out.contains(" noinline") {
+    let out = strip_word_attr_outside_quotes(hdr, "inlinehint")
+    out = strip_word_attr_outside_quotes(out, "alwaysinline")
+    if line_contains_word_outside_quotes(out, "noinline") {
         return out
     }
     if rp > 0 && rp + 1 <= out.len() {
@@ -65,14 +66,14 @@ priv fn vm_ensure_noinline_header(hdr: str, rp: u64) -> str {
         let progressed = true
         while progressed && pos < out.len() {
             progressed = false
-            while pos < out.len() && out.byte(pos) == ' ' {
+            while pos < out.len() && (out.byte(pos) == ' ' || out.byte(pos) == '\t') {
                 pos += 1
             }
             let rest = out[pos..out.len()]
-            if rest.starts_with("local_unnamed_addr") && (rest.len() == 18 || rest.byte(18) == ' ' || rest.byte(18) == '{') {
+            if rest.starts_with("local_unnamed_addr") && (rest.len() == 18 || rest.byte(18) == ' ' || rest.byte(18) == '\t' || rest.byte(18) == '{') {
                 pos += 18
                 progressed = true
-            } else if rest.starts_with("unnamed_addr") && (rest.len() == 12 || rest.byte(12) == ' ' || rest.byte(12) == '{') {
+            } else if rest.starts_with("unnamed_addr") && (rest.len() == 12 || rest.byte(12) == ' ' || rest.byte(12) == '\t' || rest.byte(12) == '{') {
                 pos += 12
                 progressed = true
             } else if rest.starts_with("addrspace(") {
@@ -84,7 +85,7 @@ priv fn vm_ensure_noinline_header(hdr: str, rp: u64) -> str {
             }
         }
         let insert_at = pos
-        while insert_at > rp + 1 && out.byte(insert_at - 1) == ' ' {
+        while insert_at > rp + 1 && (out.byte(insert_at - 1) == ' ' || out.byte(insert_at - 1) == '\t') {
             insert_at -= 1
         }
         return "${out[0..insert_at]} noinline${out[insert_at..out.len()]}"
@@ -246,7 +247,7 @@ priv fn emit_vm_threaded_dispatch(
     out.push("  store i64 %${t}_pcn, ptr %vm_pc, align 8")
     out.push("  %${t}_base = shl i64 %${t}_pc, 2")
 
-    let order_mode = site_id % 4
+    let order_mode = vm_derive_u64(seed, fn_name, "dtord:${site_id}") % 4
     let load_order: Vec<u64> = if order_mode == 1 {
         [3, 2, 1, 0]
     } else if order_mode == 2 {
