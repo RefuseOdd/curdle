@@ -74,10 +74,12 @@ priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
     let i: u64 = 0
     let n = line.len()
     let in_str = false
+    let prev_hash_end = false
     while i < n {
         let b = line.byte(i)
         if b == '"' {
             in_str = !in_str
+            prev_hash_end = false
             out.push_byte(b)
             i += 1
             continue
@@ -93,38 +95,53 @@ priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
             i += 1
             continue
         }
-        if (b == ' ' || b == '\t') && i + 2 < n && line.byte(i + 1) == '#' {
-            let ds = i + 2
+        if b == '#' && (prev_hash_end || (i > 0 && (line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' || line.byte(i - 1) == ')'))) {
+            let ds = i + 1
             let de = ds
             while de < n && line.byte(de) >= '0' && line.byte(de) <= '9' {
                 de += 1
             }
-            let after_ok = de == n || line.byte(de) == ' ' || line.byte(de) == '\t' || line.byte(de) == '\r' || line.byte(de) == '{' || line.byte(de) == ',' || line.byte(de) == ';'
+            let after_ok = de == n || line.byte(de) == ' ' || line.byte(de) == '\t' || line.byte(de) == '\r' || line.byte(de) == '{' || line.byte(de) == ',' || line.byte(de) == ';' || line.byte(de) == '#'
             if de > ds && after_ok {
                 let aid = std.num.parse_u64(line[ds..de]) catch { _ => std.u64.MAX }
                 if empty_ids.contains(aid) {
+                    let cur_s = out.to_str() catch { std.Malformed { .. } => "" }
+                    if !prev_hash_end && !cur_s.is_empty() && (cur_s.byte(cur_s.len() - 1) == ' ' || cur_s.byte(cur_s.len() - 1) == '\t') {
+                        let trimmed_out = std.bytes.Bytes.new()
+                        trimmed_out.push_str(cur_s[0..(cur_s.len() - 1)])
+                        out = trimmed_out
+                    }
+                    prev_hash_end = true
                     i = de
                     continue
                 }
+                prev_hash_end = true
+                out.push_str(line[i..de])
+                i = de
+                continue
             }
         }
+        prev_hash_end = false
         out.push_byte(b)
         i += 1
     }
     out.to_str() catch { std.Malformed { .. } => line.clone() }
 }
 
-priv fn find_header_attr_group_id(hdr: str) -> Option<(u64, u64, u64)> {
-    let at_pos = hdr.find("@") catch { NotFound => return .None }
-    let lp = hdr.find_from("(", at_pos) catch { NotFound => return .None }
-    let .Some(rp) = vm_find_matching_paren(hdr, lp) else { return .None }
+priv fn find_header_attr_group_ids(hdr: str) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let at_pos = hdr.find("@") catch { NotFound => return out }
+    let lp = hdr.find_from("(", at_pos) catch { NotFound => return out }
+    let .Some(rp) = vm_find_matching_paren(hdr, lp) else { return out }
     let n = hdr.len()
     let i = rp + 1
     let in_str = false
+    let prev_hash_end = false
     while i < n {
         let b = hdr.byte(i)
         if b == '"' {
             in_str = !in_str
+            prev_hash_end = false
             i += 1
             continue
         }
@@ -136,25 +153,116 @@ priv fn find_header_attr_group_id(hdr: str) -> Option<(u64, u64, u64)> {
             i += 1
             continue
         }
-        if (b == ' ' || b == '\t') && i + 2 < n && hdr.byte(i + 1) == '#' {
-            let start = i + 2
+        if b == '#' && (prev_hash_end || i == rp + 1 || hdr.byte(i - 1) == ' ' || hdr.byte(i - 1) == '\t' || hdr.byte(i - 1) == ')') {
+            let start = i + 1
             let end = start
             while end < n && hdr.byte(end) >= '0' && hdr.byte(end) <= '9' {
                 end += 1
             }
-            let after_ok = end == n || hdr.byte(end) == ' ' || hdr.byte(end) == '\t' || hdr.byte(end) == '\r' || hdr.byte(end) == '{'
+            let after_ok = end == n || hdr.byte(end) == ' ' || hdr.byte(end) == '\t' || hdr.byte(end) == '\r' || hdr.byte(end) == '{' || hdr.byte(end) == '#'
             if end > start && after_ok {
-                let id = std.num.parse_u64(hdr[start..end]) catch { _ => return .None }
-                return .Some((id, i + 1, end))
+                let id = std.num.parse_u64(hdr[start..end]) catch { _ => std.u64.MAX }
+                if id != std.u64.MAX {
+                    out.push((id, i, end))
+                    prev_hash_end = true
+                    i = end
+                    continue
+                }
             }
         }
+        prev_hash_end = false
         i += 1
     }
-    .None
+    out
+}
+
+priv fn fix_noinline_attr_group_header(
+    line: str,
+    attr_ids: Vec<u64>,
+    attr_lines: Vec<str>,
+    mut cloned_src_ids: Vec<u64>,
+    mut cloned_dst_ids: Vec<u64>,
+    mut max_attr_id: u64,
+    mut extra_attr_lines: Vec<str>,
+) -> str {
+    let cur_fl = line.clone()
+    let refs = find_header_attr_group_ids(cur_fl)
+    if refs.is_empty() {
+        return cur_fl
+    }
+    let ri = refs.len()
+    while ri > 0 {
+        ri -= 1
+        let (aid, h_start, h_end) = refs[ri]
+        let aidx: u64 = 0
+        while aidx < attr_ids.len() {
+            if attr_ids[aidx] == aid {
+                let aline = attr_lines[aidx]
+                if aline.contains("alwaysinline") || aline.contains("inlinehint") {
+                    let probe = strip_inline_attrs_from_group(aline, aid, aid)
+                    if is_empty_attr_group(probe) {
+                        let cut_start = if h_start > 0 && (cur_fl.byte(h_start - 1) == ' ' || cur_fl.byte(h_start - 1) == '\t') { h_start - 1 } else { h_start }
+                        cur_fl = "${cur_fl[0..cut_start]}${cur_fl[h_end..cur_fl.len()]}"
+                    } else {
+                        let new_id: u64 = 0
+                        let found_clone = false
+                        let ci_cl: u64 = 0
+                        while ci_cl < cloned_src_ids.len() {
+                            if cloned_src_ids[ci_cl] == aid {
+                                new_id = cloned_dst_ids[ci_cl]
+                                found_clone = true
+                                break
+                            }
+                            ci_cl += 1
+                        }
+                        if !found_clone {
+                            new_id = max_attr_id
+                            max_attr_id += 1
+                            cloned_src_ids.push(aid)
+                            cloned_dst_ids.push(new_id)
+                            extra_attr_lines.push(strip_inline_attrs_from_group(aline, aid, new_id))
+                        }
+                        cur_fl = "${cur_fl[0..h_start]}#${new_id}${cur_fl[h_end..cur_fl.len()]}"
+                    }
+                }
+                break
+            }
+            aidx += 1
+        }
+    }
+    cur_fl
+}
+
+priv fn join_multiline_attr_groups(raw_lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < raw_lines.len() {
+        let cur = raw_lines[i]
+        let cur_code = strip_ir_line_comment(cur).trim()
+        if is_attr_group_line(cur_code) && cur_code.contains("{") && !cur_code.contains("}") {
+            let acc = cur_code.clone()
+            i += 1
+            while i < raw_lines.len() {
+                let nxt = strip_ir_line_comment(raw_lines[i]).trim()
+                if !nxt.is_empty() {
+                    acc = "${acc} ${nxt}"
+                }
+                i += 1
+                if nxt.contains("}") {
+                    break
+                }
+            }
+            out.push(acc)
+            continue
+        }
+        out.push(cur.clone())
+        i += 1
+    }
+    out
 }
 
 pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
-    let lines = ir.lines()
+    let lines = join_multiline_attr_groups(ir.lines())
     let rename_list: Vec<SymbolEntry> = []
     let seen: Vec<str> = []
 
@@ -235,8 +343,10 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let total_mba: u64 = 0
     let total_const: u64 = 0
     let total_icalls: u64 = 0
+    let total_indbr_cff: u64 = 0
     let vm_matched_list: Vec<str> = []
     let vm_init_syms: Vec<str> = []
+    let cff_extra_lines: Vec<str> = []
     let tamper_tables: Vec<TamperTable> = []
     let used_icall_callees: Vec<str> = []
     let protect_matched_list: Vec<str> = []
@@ -333,43 +443,15 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                         for fl in vres.lines {
                             let cur_fl = fl.clone()
                             if cur_fl.starts_with("define ") && cur_fl.contains(vm_fn_marker) {
-                                if find_header_attr_group_id(cur_fl) is .Some((aid, h_start, h_end)) {
-                                    let aidx: u64 = 0
-                                    while aidx < attr_ids.len() {
-                                        if attr_ids[aidx] == aid {
-                                            let aline = attr_lines[aidx]
-                                            if aline.contains("alwaysinline") || aline.contains("inlinehint") {
-                                                let probe = strip_inline_attrs_from_group(aline, aid, aid)
-                                                if is_empty_attr_group(probe) {
-                                                    let cut_start = if h_start > 0 && (cur_fl.byte(h_start - 1) == ' ' || cur_fl.byte(h_start - 1) == '\t') { h_start - 1 } else { h_start }
-                                                    cur_fl = "${cur_fl[0..cut_start]}${cur_fl[h_end..cur_fl.len()]}"
-                                                } else {
-                                                    let new_id: u64 = 0
-                                                    let found_clone = false
-                                                    let ci_cl: u64 = 0
-                                                    while ci_cl < cloned_src_ids.len() {
-                                                        if cloned_src_ids[ci_cl] == aid {
-                                                            new_id = cloned_dst_ids[ci_cl]
-                                                            found_clone = true
-                                                            break
-                                                        }
-                                                        ci_cl += 1
-                                                    }
-                                                    if !found_clone {
-                                                        new_id = max_attr_id
-                                                        max_attr_id += 1
-                                                        cloned_src_ids.push(aid)
-                                                        cloned_dst_ids.push(new_id)
-                                                        extra_attr_lines.push(strip_inline_attrs_from_group(aline, aid, new_id))
-                                                    }
-                                                    cur_fl = "${cur_fl[0..h_start]}#${new_id}${cur_fl[h_end..cur_fl.len()]}"
-                                                }
-                                            }
-                                            break
-                                        }
-                                        aidx += 1
-                                    }
-                                }
+                                cur_fl = fix_noinline_attr_group_header(
+                                    cur_fl,
+                                    attr_ids,
+                                    attr_lines,
+                                    mut cloned_src_ids,
+                                    mut cloned_dst_ids,
+                                    mut max_attr_id,
+                                    mut extra_attr_lines,
+                                )
                             }
                             final_lines.push(cur_fl)
                         }
@@ -390,10 +472,32 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                 if should_harden {
                     total_user += 1
                     let is_rt = line_has_attr_token(fn_block[0], "returns_twice", rt_group_ids)
-                    let (f_lines, outcome) = if is_rt {
-                        (fn_block, FlattenOutcome.SkippedOther)
+                    let f_res = if is_rt {
+                        make_skip_flatten(move fn_block, .SkippedOther)
                     } else {
                         flatten_ir_function(fn_name, move fn_block, seed)
+                    }
+                    let outcome = f_res.outcome
+                    let f_lines = f_res.lines
+                    if f_res.used_indbr {
+                        total_indbr_cff += 1
+                        if !f_res.init_sym.is_empty() {
+                            vm_init_syms.push(f_res.init_sym.clone())
+                        }
+                        for cel in f_res.extra_lines {
+                            cff_extra_lines.push(cel.clone())
+                        }
+                        if !f_lines.is_empty() {
+                            f_lines[0] = fix_noinline_attr_group_header(
+                                f_lines[0],
+                                attr_ids,
+                                attr_lines,
+                                mut cloned_src_ids,
+                                mut cloned_dst_ids,
+                                mut max_attr_id,
+                                mut extra_attr_lines,
+                            )
+                        }
                     }
                     match outcome {
                         .Flattened => { total_flat += 1 },
@@ -437,6 +541,10 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         final_lines.push(eal.clone())
     }
 
+    for cel in cff_extra_lines {
+        final_lines.push(cel.clone())
+    }
+
     if !used_icall_callees.is_empty() {
         let (ic_emit_lines, ic_init_sym) = emit_icall_table_and_helpers(seed, rtk_info, used_icall_callees)
         for icl in ic_emit_lines {
@@ -461,7 +569,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         }
     }
 
-    if total_vm > 0 || !used_icall_callees.is_empty() || (!ad_check_sym.is_empty() && ad_trap_on_detect) {
+    if total_vm > 0 || total_indbr_cff > 0 || !used_icall_callees.is_empty() || (!ad_check_sym.is_empty() && ad_trap_on_detect) {
         if ir_find_sym_line(final_lines, "llvm.trap") is .None {
             final_lines.push("declare void @llvm.trap()")
         }
@@ -660,10 +768,10 @@ test "hardened flattens switch and intra-unit phi with encoded state transitions
     cfg.preset = .Hardened
     let res = obfuscate_llvm_ir(cfg, "seed-v4", sample)
     assert res.functions_flattened == 1
-    assert res.ir.contains("curdle_disp:")
+    assert res.ir.contains("@_curdle_cffht_")
     assert res.ir.contains("curdle_sw_0_0:")
-    assert res.ir.contains("add i32 %curdle_st, %curdle_drz")
-    assert res.ir.contains("xor i32 %curdle_swcs_0_0,")
+    assert res.ir.contains("indirectbr ptr %curdle_d_hp_sw_0_0, [")
+    assert res.ir.contains("xor i32 %curdle_cs_sw_0_0,")
 }
 
 test "hardened preserves single-line switch cases and orders consecutive phi spills cleanly" {
@@ -767,8 +875,8 @@ test "hardened flattens eligible blood llvm ir functions and applies mba and con
     assert res.functions_flattened == 1
     assert res.mba_ops_rewritten >= 1
     assert res.constants_hidden == 2
-    assert res.ir.contains("curdle_disp:")
-    assert res.ir.contains("asm sideeffect")
+    assert res.ir.contains("@_curdle_cffht_")
+    assert res.ir.contains("indirectbr ptr %curdle_d_hp_")
     assert res.ir.contains("%curdle_mh_")
     assert !res.ir.contains("918273645")
 }
@@ -1193,4 +1301,84 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_ta.ir.contains("attributes #1 = {")
     assert !res_ta.ir.contains("attributes #1 = {\talwaysinline")
     assert !res_ta.ir.contains("attributes #1 = { alwaysinline")
+
+    let ir_brace_attr = "define internal fastcc i64 @blood$$app_app.bracevm$$1(i64 %x) #0 {\nentry:\n  %r = add i64 %x, 9\n  ret i64 %r\n}\nattributes #0 = {alwaysinline nounwind}\n"
+    let cfg_ba = default_config()
+    cfg_ba.preset = .Standard
+    cfg_ba.vm_functions.push("bracevm")
+    let res_ba = obfuscate_llvm_ir(cfg_ba, "brace-attr-seed", ir_brace_attr)
+    assert res_ba.vm_error.is_empty()
+    assert res_ba.ir.contains("noinline #1 {")
+    assert res_ba.ir.contains("attributes #1 = { nounwind}")
+    assert !res_ba.ir.contains("attributes #1 = {alwaysinline")
+
+    let ir_cff_nl = """
+        define internal fastcc i64 @blood$$app_app.cffnl$$1(i64 %a, i64 %b) #0 {
+        entry_alloca:
+          %s = alloca i64, align 8
+          br label %bb_0
+        bb_0:
+          %x = xor i64 %a, %b
+          %m = mul i64 %x, %a
+          store i64 %m, ptr %s, align 8
+          %c = icmp sgt i64 %b, 0
+          br i1 %c, label %bb_1, label %bb_2
+        bb_1:
+          %v1 = load i64, ptr %s, align 8
+          %r1 = add i64 %v1, %a
+          store i64 %r1, ptr %s, align 8
+          br label %bb_3
+        bb_2:
+          %v2 = load i64, ptr %s, align 8
+          %r2 = sub i64 %v2, %a
+          store i64 %r2, ptr %s, align 8
+          br label %bb_3
+        bb_3:
+          %res = load i64, ptr %s, align 8
+          ret i64 %res
+        }
+        attributes #0 = { alwaysinline nounwind }
+        """
+    let cfg_cn = default_config()
+    cfg_cn.preset = .Hardened
+    let res_cn = obfuscate_llvm_ir(cfg_cn, "cff-nl-seed", ir_cff_nl)
+    assert res_cn.vm_error.is_empty()
+    assert res_cn.functions_flattened == 1
+    assert res_cn.ir.contains("@_curdle_cffht_")
+    assert res_cn.ir.contains("@_curdle_cff_init_")
+    assert res_cn.ir.contains("%curdle_st_a = alloca i32")
+    assert res_cn.ir.contains("%curdle_st_b = alloca i32")
+    assert res_cn.ir.contains("indirectbr ptr %curdle_d_hp_")
+    assert !res_cn.ir.contains("curdle_disp:")
+    assert res_cn.ir.contains("noinline #1 {")
+    assert res_cn.ir.contains("declare void @llvm.trap()")
+
+    let ir_multi_attr = "define internal fastcc i64 @blood$$app_app.mattr$$1(i64 %x) local_unnamed_addr#1#0 {\nentry_alloca:\n  %s = alloca i64, align 8\n  %e = add i64 %x, 5\n  store i64 %e, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v = load i64, ptr %s, align 8\n  %c = icmp sgt i64 %v, 0\n  br i1 %c, label %bb_1, label %bb_2\nbb_1:\n  ret i64 %v\nbb_2:\n  ret i64 0\n}\nattributes #1 = { nounwind }\nattributes #0 = { ; group start\n  alwaysinline ; inline attr\n  uwtable\n}\n"
+    let cfg_ma = default_config()
+    cfg_ma.preset = .Hardened
+    let res_ma = obfuscate_llvm_ir(cfg_ma, "multi-attr-seed", ir_multi_attr)
+    assert res_ma.vm_error.is_empty()
+    assert res_ma.functions_flattened == 1
+    assert res_ma.ir.contains("local_unnamed_addr noinline #1#2 {")
+    assert res_ma.ir.contains("attributes #2 = { uwtable }")
+    let rdy_pos = res_ma.ir.find("curdle_ready:") catch { NotFound => 0 }
+    let ent_st_pos = res_ma.ir.find("store i64 %e, ptr %s") catch { NotFound => 0 }
+    assert rdy_pos > 0
+    assert ent_st_pos > rdy_pos
+
+    let ir_comdat_fb = "define internal fastcc i64 @blood$$app_app.cmdfb$$1(i64 %a) comdat {\nentry_alloca:\n  %s = alloca i64, align 8\n  br label %bb_0\nbb_0:\n  %c = icmp sgt i64 %a, 0\n  br i1 %c, label %bb_1, label %bb_2\nbb_1:\n  ret i64 1\nbb_2:\n  ret i64 2\n}\n"
+    let res_cf = obfuscate_llvm_ir(cfg_ma, "cmd-fb-seed", ir_comdat_fb)
+    assert res_cf.vm_error.is_empty()
+    assert res_cf.functions_flattened == 1
+    assert res_cf.ir.contains("curdle_disp:")
+    assert res_cf.ir.contains("switch i32 %curdle_st")
+    assert !res_cf.ir.contains("indirectbr ptr")
+
+    let b13 = "define internal fastcc i64 @blood$$app_app.big13$$1(i64 %a) {\nentry_alloca:\n  %s = alloca i64, align 8\n  br label %bb_0\nbb_0:\n  br label %bb_1\nbb_1:\n  br label %bb_2\nbb_2:\n  br label %bb_3\nbb_3:\n  br label %bb_4\nbb_4:\n  br label %bb_5\nbb_5:\n  br label %bb_6\nbb_6:\n  br label %bb_7\nbb_7:\n  br label %bb_8\nbb_8:\n  br label %bb_9\nbb_9:\n  br label %bb_10\nbb_10:\n  br label %bb_11\nbb_11:\n  br label %bb_12\nbb_12:\n  ret i64 %a\n}\n"
+    let res_b13 = obfuscate_llvm_ir(cfg_ma, "big13-seed", b13)
+    assert res_b13.vm_error.is_empty()
+    assert res_b13.functions_flattened == 1
+    assert res_b13.ir.contains("curdle_disp:")
+    assert res_b13.ir.contains("switch i32 %curdle_st")
+    assert !res_b13.ir.contains("indirectbr ptr")
 }

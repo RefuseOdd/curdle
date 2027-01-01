@@ -190,6 +190,15 @@ priv fn strip_word_attr_outside_quotes(line: str, word: str) -> str {
                 continue
             }
         }
+        if b == '{' && i + 1 + wl <= n && line[(i + 1)..(i + 1 + wl)] == word {
+            let after = i + 1 + wl
+            let after_ok = after == n || line.byte(after) == ' ' || line.byte(after) == '\t' || line.byte(after) == '\r' || line.byte(after) == '}' || line.byte(after) == '{' || line.byte(after) == ')' || line.byte(after) == ',' || line.byte(after) == ';'
+            if after_ok {
+                out.push_byte(b)
+                i = after
+                continue
+            }
+        }
         out.push_byte(b)
         i += 1
     }

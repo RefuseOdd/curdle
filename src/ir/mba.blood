@@ -179,6 +179,45 @@ priv fn mod_inv_u64(a: u64) -> u64 {
     x
 }
 
+priv fn emit_nonlinear_poly_wrap(
+    mut out: Vec<str>,
+    dst: str,
+    ty: str,
+    src_reg: str,
+    z_reg: str,
+    uid: u64,
+    seed: str,
+    fn_name: str,
+) {
+    let pc = derive_u64_mask(seed, fn_name, uid + 0x7063) | 1
+    let pah = derive_u64_mask(seed, fn_name, uid + 0x7061) | 1
+    let a_s = if ty == "i32" {
+        let a32 = ((pah & 0xffff) << 16).to_i32()
+        "${a32}"
+    } else {
+        let a64 = (pah << 32).to_i64()
+        "${a64}"
+    }
+    let c_s = if ty == "i32" { "${(pc & 0xffffffff).to_i32()}" } else { "${pc.to_i64()}" }
+    let neg_c_s = if ty == "i32" {
+        let c32 = (pc & 0xffffffff).to_i32()
+        "${0i32.wrapping_sub(c32)}"
+    } else {
+        "${0u64.wrapping_sub(pc).to_i64()}"
+    }
+    out.push("  %curdle_pa_${uid} = add ${ty} ${z_reg}, ${a_s}")
+    out.push("  %curdle_px2_${uid} = mul ${ty} ${src_reg}, ${src_reg}")
+    out.push("  %curdle_pt1_${uid} = mul ${ty} %curdle_pa_${uid}, %curdle_px2_${uid}")
+    out.push("  %curdle_pt2_${uid} = add ${ty} ${src_reg}, %curdle_pt1_${uid}")
+    out.push("  %curdle_pcf_${uid} = add ${ty} ${z_reg}, ${c_s}")
+    out.push("  %curdle_py_${uid} = add ${ty} %curdle_pt2_${uid}, %curdle_pcf_${uid}")
+    out.push("  %curdle_pcb_${uid} = xor ${ty} ${z_reg}, ${neg_c_s}")
+    out.push("  %curdle_pu_${uid} = add ${ty} %curdle_py_${uid}, %curdle_pcb_${uid}")
+    out.push("  %curdle_pu2_${uid} = mul ${ty} %curdle_pu_${uid}, %curdle_pu_${uid}")
+    out.push("  %curdle_pq_${uid} = mul ${ty} %curdle_pa_${uid}, %curdle_pu2_${uid}")
+    out.push("  ${dst} = sub ${ty} %curdle_pu_${uid}, %curdle_pq_${uid}")
+}
+
 priv fn emit_mba_op(
     mut out: Vec<str>,
     dst: str,
@@ -214,6 +253,7 @@ priv fn emit_mba_op(
         let aff_m = derive_u64_mask(seed, fn_name, uid + 0x6166) | 1
         let aff_inv = mod_inv_u64(aff_m)
         let aff_k = derive_u64_mask(seed, fn_name, uid + 0x616b) | 1
+        let mul_out = if variant == 1 { "%curdle_mm_r_${uid}" } else { dst.clone() }
         if ty == "i32" {
             let m32 = (aff_m & 0xffffffff).to_i32()
             let inv32 = (aff_inv & 0xffffffff).to_i32()
@@ -224,7 +264,7 @@ priv fn emit_mba_op(
             out.push("  %curdle_mm3_${uid} = mul i32 %curdle_mm1_${uid}, %curdle_mm2_${uid}")
             out.push("  %curdle_mm4_${uid} = mul i32 ${b}, ${mk32}")
             out.push("  %curdle_mm5_${uid} = sub i32 %curdle_mm3_${uid}, %curdle_mm4_${uid}")
-            out.push("  ${dst} = mul i32 %curdle_mm5_${uid}, ${inv32}")
+            out.push("  ${mul_out} = mul i32 %curdle_mm5_${uid}, ${inv32}")
         } else {
             let m64 = aff_m.to_i64()
             let inv64 = aff_inv.to_i64()
@@ -235,8 +275,33 @@ priv fn emit_mba_op(
             out.push("  %curdle_mm3_${uid} = mul i64 %curdle_mm1_${uid}, %curdle_mm2_${uid}")
             out.push("  %curdle_mm4_${uid} = mul i64 ${b}, ${mk64}")
             out.push("  %curdle_mm5_${uid} = sub i64 %curdle_mm3_${uid}, %curdle_mm4_${uid}")
-            out.push("  ${dst} = mul i64 %curdle_mm5_${uid}, ${inv64}")
+            out.push("  ${mul_out} = mul i64 %curdle_mm5_${uid}, ${inv64}")
         }
+        if variant == 1 {
+            emit_nonlinear_poly_wrap(mut out, dst, ty, mul_out, z_reg, uid, seed, fn_name)
+        }
+        return
+    }
+    if variant == 5 && op_kind <= 2 {
+        let nl_mid = "%curdle_nl0_${uid}"
+        if op_kind == 0 {
+            out.push("  %curdle_nla_${uid} = add ${ty} ${h}, ${b}")
+            out.push("  %curdle_nln_${uid} = and ${ty} ${h}, ${b}")
+            out.push("  %curdle_nls_${uid} = shl ${ty} %curdle_nln_${uid}, 1")
+            out.push("  ${nl_mid} = sub ${ty} %curdle_nla_${uid}, %curdle_nls_${uid}")
+        } else if op_kind == 1 {
+            out.push("  %curdle_nlx_${uid} = xor ${ty} ${h}, ${b}")
+            out.push("  %curdle_nln_${uid} = and ${ty} ${h}, ${b}")
+            out.push("  %curdle_nls_${uid} = shl ${ty} %curdle_nln_${uid}, 1")
+            out.push("  ${nl_mid} = add ${ty} %curdle_nlx_${uid}, %curdle_nls_${uid}")
+        } else {
+            out.push("  %curdle_nlx_${uid} = xor ${ty} ${h}, ${b}")
+            out.push("  %curdle_nlna_${uid} = xor ${ty} ${h}, -1")
+            out.push("  %curdle_nln_${uid} = and ${ty} %curdle_nlna_${uid}, ${b}")
+            out.push("  %curdle_nls_${uid} = shl ${ty} %curdle_nln_${uid}, 1")
+            out.push("  ${nl_mid} = sub ${ty} %curdle_nlx_${uid}, %curdle_nls_${uid}")
+        }
+        emit_nonlinear_poly_wrap(mut out, dst, ty, nl_mid, z_reg, uid, seed, fn_name)
         return
     }
     if variant == 4 && op_kind <= 2 {
@@ -705,7 +770,7 @@ priv fn apply_mba_and_const_hiding(
                     while oi < ov_regs.len() {
                         let pat = " ${ov_regs[oi]}, 0"
                         if rhs.ends_with(pat) {
-                            let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 5
+                            let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 6
                             emit_mba_op(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, seed, fn_name, rtk)
                             uid += 1
                             mba_count += 1
@@ -740,7 +805,7 @@ priv fn apply_mba_and_const_hiding(
                             } else {
                                 5
                             }
-                            let mod_n: u64 = if op_kind == 5 { 1 } else if op_kind >= 3 { 2 } else { 5 }
+                            let mod_n: u64 = if op_kind == 5 { 2 } else if op_kind >= 3 { 2 } else { 6 }
                             let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
                             emit_mba_op(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, seed, fn_name, rtk)
                             uid += 1
@@ -981,4 +1046,45 @@ test "modular inverse mod 2^64 and 2^32 is exact for odd multipliers" {
         let inv32 = (inv & 0xffffffff).to_u32()
         assert a32.wrapping_mul(inv32) == 1
     }
+}
+
+test "non-linear degree-2 permutation polynomial MBA inverts exactly mod 2^64 and 2^32" {
+    let pm: u64 = 0x9e3779b97f4a7c15
+    let pinv = mod_inv_u64(pm)
+    let pc: u64 = 0xbf58476d1ce4e5b9
+    let pa64: u64 = (0x12345679u64) << 32
+    let neg_ic64 = 0u64.wrapping_sub(pinv.wrapping_mul(pc))
+    let xs64: Vec<u64> = [0, 1, 2, 0x7fffffff, 0x80000000, 0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff, 0xdeadbeefcafebabe]
+    for x in xs64 {
+        let ym = x.wrapping_add(pa64.wrapping_mul(x.wrapping_mul(x))).wrapping_add(pc)
+        let um = ym.wrapping_add(0u64.wrapping_sub(pc))
+        assert um.wrapping_sub(pa64.wrapping_mul(um.wrapping_mul(um))) == x
+        let y = pa64.wrapping_mul(x.wrapping_mul(x)).wrapping_add(pm.wrapping_mul(x)).wrapping_add(pc)
+        let u = y.wrapping_mul(pinv).wrapping_add(neg_ic64)
+        let pma = pa64.wrapping_mul(pinv)
+        let r = u.wrapping_sub(pma.wrapping_mul(u.wrapping_mul(u)))
+        assert r == x
+    }
+    let pm32 = (pm & 0xffffffff).to_u32()
+    let pinv32 = (pinv & 0xffffffff).to_u32()
+    let pc32 = (pc & 0xffffffff).to_u32()
+    let pa32: u32 = (0x5679u32) << 16
+    let neg_ic32 = 0u32.wrapping_sub(pinv32.wrapping_mul(pc32))
+    let xs32: Vec<u32> = [0, 1, 2, 0xffff, 0x10000, 0x7fffffff, 0x80000000, 0xffffffff, 0xdeadbeef]
+    for x in xs32 {
+        let y = pa32.wrapping_mul(x.wrapping_mul(x)).wrapping_add(pm32.wrapping_mul(x)).wrapping_add(pc32)
+        let u = y.wrapping_mul(pinv32).wrapping_add(neg_ic32)
+        let pma = pa32.wrapping_mul(pinv32)
+        let r = u.wrapping_sub(pma.wrapping_mul(u.wrapping_mul(u)))
+        assert r == x
+    }
+    let rtk = make_rtk_table("nl-mba-seed")
+    let out: Vec<str> = []
+    emit_mba_op(mut out, "%r0", "i64", "%a", "%b", 0, 5, 10, "nl-mba-seed", "fn", rtk)
+    emit_mba_op(mut out, "%r1", "i32", "%a", "%b", 5, 1, 11, "nl-mba-seed", "fn", rtk)
+    let txt = std.text.join(out, "\n")
+    assert txt.contains("%curdle_px2_10 = mul i64")
+    assert txt.contains("%curdle_pu2_10 = mul i64")
+    assert txt.contains("%curdle_px2_11 = mul i32")
+    assert txt.contains("%curdle_pu2_11 = mul i32")
 }
