@@ -27,6 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           blood --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check
           blood test
           blood build --release -o curdle-linux-x86_64
@@ -35,6 +36,7 @@ jobs:
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --count 2 --curdle-seeds 1
           ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --check-budgets
+          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64"
           sha256sum curdle-linux-x86_64 > curdle-linux-x86_64.sha256
 
       - name: Stage Linux release artifact
@@ -57,6 +59,7 @@ jobs:
         shell: pwsh
         run: |
           blood --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood test
@@ -76,6 +79,8 @@ jobs:
           .\curdle-harness.exe fuzz --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --count 2 --curdle-seeds 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\curdle-harness.exe bench --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $h = (Get-FileHash curdle-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
           [System.IO.File]::WriteAllText((Join-Path $PWD "curdle-windows-x86_64.exe.sha256"), "$h  curdle-windows-x86_64.exe`n")
@@ -100,6 +105,7 @@ jobs:
         run: |
           set -euo pipefail
           blood --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check
           blood test
           blood build --release -o curdle-macos-arm64
@@ -108,6 +114,7 @@ jobs:
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --count 2 --curdle-seeds 1
           ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --check-budgets
+          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64"
           shasum -a 256 curdle-macos-arm64 > curdle-macos-arm64.sha256
 
       - name: Stage macOS release artifact

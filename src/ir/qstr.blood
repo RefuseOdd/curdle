@@ -168,9 +168,10 @@ priv fn emit_qstr_cmp_helper(helper_name: str, seed: str, k1: u64, k2: u64, sh1:
         "entry:",
         "  %kh = call i64 asm sideeffect \"\", \"=r,0\"(i64 %k)",
     ]
-    emit_hidden_const(mut lines, "%qk1", "i64", k1.to_i64(), seed, helper_name, 701)
-    emit_hidden_const(mut lines, "%qk2", "i64", k2.to_i64(), seed, helper_name, 702)
-    emit_hidden_const(mut lines, "%qsh1", "i64", sh1.to_i64(), seed, helper_name, 703)
+    let rtk = make_rtk_table(seed)
+    emit_hidden_const(mut lines, "%qk1", "i64", k1.to_i64(), seed, helper_name, 701, rtk)
+    emit_hidden_const(mut lines, "%qk2", "i64", k2.to_i64(), seed, helper_name, 702, rtk)
+    emit_hidden_const(mut lines, "%qsh1", "i64", sh1.to_i64(), seed, helper_name, 703, rtk)
     lines.push("  br label %loop")
     lines.push("loop:")
     lines.push("  %i = phi i64 [ 0, %entry ], [ %ni, %next ]")

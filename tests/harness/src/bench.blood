@@ -9,6 +9,7 @@ priv struct BenchJson {
     pub checked_hard_bytes: u64,
     pub checked_vm_bytes: u64,
     pub compute_plain_4m_ns: u64,
+    pub compute_plain_40k_ns: u64,
     pub compute_std_4m_ns: u64,
     pub compute_hard_4m_ns: u64,
     pub compute_vm_40k_ns: u64,
@@ -184,7 +185,7 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         rm_rf(tmp)
         return 1
     }
-    let .Some((_, out_plain_vm)) = measure_median_ns(c_plain, ["vm"], 1) else {
+    let .Some((rt_plain_vm_ns, out_plain_vm)) = measure_median_ns(c_plain, ["vm"], 5) else {
         rm_rf(tmp)
         return 1
     }
@@ -225,7 +226,7 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     let std_rt_limit = max_u64(rt_plain_ns * 4, 150000000)
     let hard_rt_limit = max_u64(rt_plain_ns * 12, 300000000)
-    let vm_rt_limit = max_u64(rt_plain_ns * 12, 300000000)
+    let vm_rt_limit = max_u64(rt_plain_vm_ns * 30, 300000000)
 
     if sz_std * 10 > sz_plain * 15 {
         let lim = (sz_plain * 15) / 10
@@ -268,7 +269,7 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     std.sys.Stdio.write_out("Curdle Benchmark Report:\n")?
     std.sys.Stdio.write_out("  checked_math: plain=${sz_plain}B | std=${sz_std}B (${format_ratio_x1000(sz_std, sz_plain)}x) | hard=${sz_hard}B (${format_ratio_x1000(sz_hard, sz_plain)}x) | vm=${sz_vm}B (${format_ratio_x1000(sz_vm, sz_plain)}x)\n")?
-    std.sys.Stdio.write_out("  compute_loop: plain_4m=${format_ms_x100(rt_plain_ns)}ms | std_4m=${format_ms_x100(rt_std_ns)}ms | hard_4m=${format_ms_x100(rt_hard_ns)}ms | vm_40k=${format_ms_x100(rt_vm_ns)}ms\n")?
+    std.sys.Stdio.write_out("  compute_loop: plain_4m=${format_ms_x100(rt_plain_ns)}ms | std_4m=${format_ms_x100(rt_std_ns)}ms | hard_4m=${format_ms_x100(rt_hard_ns)}ms | plain_40k=${format_ms_x100(rt_plain_vm_ns)}ms | vm_40k=${format_ms_x100(rt_vm_ns)}ms\n")?
     std.sys.Stdio.write_out("  curdle_self:  plain=${self_plain}B | hard=${sz_self_hard}B (${format_ratio_x1000(sz_self_hard, self_plain)}x, build=${b_self_ms}ms)\n")?
 
     if !out_json.is_empty() {
@@ -280,6 +281,7 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             checked_hard_bytes: sz_hard,
             checked_vm_bytes: sz_vm,
             compute_plain_4m_ns: rt_plain_ns,
+            compute_plain_40k_ns: rt_plain_vm_ns,
             compute_std_4m_ns: rt_std_ns,
             compute_hard_4m_ns: rt_hard_ns,
             compute_vm_40k_ns: rt_vm_ns,

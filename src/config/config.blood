@@ -1,6 +1,6 @@
 namespace curdle
 
-pub const CURDLE_VERSION: str = "0.3.6"
+pub const CURDLE_VERSION: str = "0.3.7"
 
 @derive(std.Eq, Copy)
 pub enum Preset {

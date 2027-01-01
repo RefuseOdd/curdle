@@ -1,5 +1,30 @@
 namespace curdle
 
+priv struct RtkTable {
+    pub sym: str,
+    pub vals: Vec<u64>,
+}
+
+priv fn make_rtk_table(seed: str) -> RtkTable {
+    let tag = std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(seed), std.bytes.of_str("rtk:sym")))[0..16].clone()
+    let vals: Vec<u64> = [
+        derive_u64_mask(seed, "rtk", 0) | 1,
+        derive_u64_mask(seed, "rtk", 1) | 1,
+        derive_u64_mask(seed, "rtk", 2) | 1,
+        derive_u64_mask(seed, "rtk", 3) | 1,
+    ]
+    RtkTable { sym: "@_curdle_rtk_${tag}", vals: vals }
+}
+
+priv fn format_rtk_global(rtk: RtkTable) -> str {
+    "${rtk.sym} = internal global [4 x i64] [ i64 ${rtk.vals[0].to_i64()}, i64 ${rtk.vals[1].to_i64()}, i64 ${rtk.vals[2].to_i64()}, i64 ${rtk.vals[3].to_i64()} ], align 8"
+}
+
+priv fn emit_rtk_load(mut out: Vec<str>, rtk: RtkTable, slot: u64, dst: str, pfx: str) {
+    out.push("  %${pfx}_rp = getelementptr inbounds [4 x i64], ptr ${rtk.sym}, i64 0, i64 ${slot}")
+    out.push("  ${dst} = load volatile i64, ptr %${pfx}_rp, align 8")
+}
+
 priv fn emit_mba_op(
     mut out: Vec<str>,
     dst: str,
@@ -9,9 +34,22 @@ priv fn emit_mba_op(
     op_kind: u64,
     variant: u64,
     uid: u64,
+    rtk: RtkTable,
 ) {
+    let slot = uid % 4
+    let k_raw = rtk.vals[slot]
+    emit_rtk_load(mut out, rtk, slot, "%curdle_mrk_${uid}", "curdle_mrk_${uid}")
     let h = "%curdle_mh_${uid}"
-    out.push("  ${h} = call ${ty} asm sideeffect \"\", \"=r,0\"(${ty} ${a})")
+    if ty == "i32" {
+        let k32 = (k_raw & 0xffffffff).to_i32()
+        out.push("  %curdle_mrkt_${uid} = trunc i64 %curdle_mrk_${uid} to i32")
+        out.push("  %curdle_mrz_${uid} = xor i32 %curdle_mrkt_${uid}, ${k32}")
+        out.push("  ${h} = xor i32 ${a}, %curdle_mrz_${uid}")
+    } else {
+        let k64 = k_raw.to_i64()
+        out.push("  %curdle_mrz_${uid} = xor i64 %curdle_mrk_${uid}, ${k64}")
+        out.push("  ${h} = xor i64 ${a}, %curdle_mrz_${uid}")
+    }
     if op_kind == 0 {
         if variant == 0 {
             out.push("  %curdle_mo_${uid} = or ${ty} ${h}, ${b}")
@@ -153,86 +191,53 @@ priv fn emit_hidden_const(
     seed: str,
     fn_name: str,
     uid: u64,
+    rtk: RtkTable,
 ) {
-    let raw_m1 = derive_u64_mask(seed, fn_name, uid)
-    let raw_m2 = derive_u64_mask(seed, fn_name, uid + 0x6368)
-    let style = raw_m2 & 1
+    let slot = uid % 4
+    let k_raw = rtk.vals[slot]
+    let style = derive_u64_mask(seed, fn_name, uid + 0x6368) & 1
+    emit_rtk_load(mut out, rtk, slot, "%curdle_ck_${uid}", "curdle_ck_${uid}")
     if ty == "i8" {
         let cv8 = cval.to_i8()
-        let m1_8 = ((raw_m1 & 0x7f) | 1).to_i8()
-        let m2_8 = ((raw_m2 & 0x7f) | 1).to_i8()
-        if m2_8 == m1_8 {
-            m2_8 = m2_8 ^ 2
-        }
+        let k8 = (k_raw & 0xff).to_i8()
+        out.push("  %curdle_ckt_${uid} = trunc i64 %curdle_ck_${uid} to i8")
         if style == 0 {
-            let part1 = (cv8 ^ m1_8) ^ m2_8
-            out.push("  %curdle_ch_${uid} = call i8 asm sideeffect \"\", \"=r,0\"(i8 ${part1})")
-            out.push("  %curdle_cm_${uid} = xor i8 %curdle_ch_${uid}, ${m1_8}")
-            out.push("  %curdle_cmh_${uid} = call i8 asm sideeffect \"\", \"=r,0\"(i8 %curdle_cm_${uid})")
-            out.push("  ${dst} = xor i8 %curdle_cmh_${uid}, ${m2_8}")
+            let enc = cv8 ^ k8
+            out.push("  ${dst} = xor i8 %curdle_ckt_${uid}, ${enc}")
         } else {
-            let part1 = cv8.wrapping_sub(m1_8)
-            let masked_m1 = m1_8 ^ m2_8
-            out.push("  %curdle_ch_${uid} = call i8 asm sideeffect \"\", \"=r,0\"(i8 ${part1})")
-            out.push("  %curdle_cm_${uid} = call i8 asm sideeffect \"\", \"=r,0\"(i8 ${masked_m1})")
-            out.push("  %curdle_ck_${uid} = xor i8 %curdle_cm_${uid}, ${m2_8}")
-            out.push("  ${dst} = add i8 %curdle_ch_${uid}, %curdle_ck_${uid}")
+            let enc = cv8.wrapping_sub(k8)
+            out.push("  ${dst} = add i8 %curdle_ckt_${uid}, ${enc}")
         }
     } else if ty == "i16" {
         let cv16 = cval.to_i16()
-        let m1_16 = ((raw_m1 & 0x7fff) | 1).to_i16()
-        let m2_16 = ((raw_m2 & 0x7fff) | 1).to_i16()
-        if m2_16 == m1_16 {
-            m2_16 = m2_16 ^ 2
-        }
+        let k16 = (k_raw & 0xffff).to_i16()
+        out.push("  %curdle_ckt_${uid} = trunc i64 %curdle_ck_${uid} to i16")
         if style == 0 {
-            let part1 = (cv16 ^ m1_16) ^ m2_16
-            out.push("  %curdle_ch_${uid} = call i16 asm sideeffect \"\", \"=r,0\"(i16 ${part1})")
-            out.push("  %curdle_cm_${uid} = xor i16 %curdle_ch_${uid}, ${m1_16}")
-            out.push("  %curdle_cmh_${uid} = call i16 asm sideeffect \"\", \"=r,0\"(i16 %curdle_cm_${uid})")
-            out.push("  ${dst} = xor i16 %curdle_cmh_${uid}, ${m2_16}")
+            let enc = cv16 ^ k16
+            out.push("  ${dst} = xor i16 %curdle_ckt_${uid}, ${enc}")
         } else {
-            let part1 = cv16.wrapping_sub(m1_16)
-            let masked_m1 = m1_16 ^ m2_16
-            out.push("  %curdle_ch_${uid} = call i16 asm sideeffect \"\", \"=r,0\"(i16 ${part1})")
-            out.push("  %curdle_cm_${uid} = call i16 asm sideeffect \"\", \"=r,0\"(i16 ${masked_m1})")
-            out.push("  %curdle_ck_${uid} = xor i16 %curdle_cm_${uid}, ${m2_16}")
-            out.push("  ${dst} = add i16 %curdle_ch_${uid}, %curdle_ck_${uid}")
+            let enc = cv16.wrapping_sub(k16)
+            out.push("  ${dst} = add i16 %curdle_ckt_${uid}, ${enc}")
         }
     } else if ty == "i32" {
         let cv32 = cval.to_i32()
-        let m1_32 = (raw_m1 & 0x3fffffff).to_i32()
-        let m2_32 = (raw_m2 & 0x3fffffff).to_i32()
+        let k32 = (k_raw & 0xffffffff).to_i32()
+        out.push("  %curdle_ckt_${uid} = trunc i64 %curdle_ck_${uid} to i32")
         if style == 0 {
-            let part1 = (cv32 ^ m1_32) ^ m2_32
-            out.push("  %curdle_ch_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${part1})")
-            out.push("  %curdle_cm_${uid} = xor i32 %curdle_ch_${uid}, ${m1_32}")
-            out.push("  %curdle_cmh_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_cm_${uid})")
-            out.push("  ${dst} = xor i32 %curdle_cmh_${uid}, ${m2_32}")
+            let enc = cv32 ^ k32
+            out.push("  ${dst} = xor i32 %curdle_ckt_${uid}, ${enc}")
         } else {
-            let part1 = cv32.wrapping_sub(m1_32)
-            let masked_m1 = m1_32 ^ m2_32
-            out.push("  %curdle_ch_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${part1})")
-            out.push("  %curdle_cm_${uid} = call i32 asm sideeffect \"\", \"=r,0\"(i32 ${masked_m1})")
-            out.push("  %curdle_ck_${uid} = xor i32 %curdle_cm_${uid}, ${m2_32}")
-            out.push("  ${dst} = add i32 %curdle_ch_${uid}, %curdle_ck_${uid}")
+            let enc = cv32.wrapping_sub(k32)
+            out.push("  ${dst} = add i32 %curdle_ckt_${uid}, ${enc}")
         }
     } else {
-        let m1 = raw_m1.to_i64()
-        let m2 = raw_m2.to_i64()
+        let k64 = k_raw.to_i64()
         if style == 0 {
-            let part1 = (cval ^ m1) ^ m2
-            out.push("  %curdle_ch_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${part1})")
-            out.push("  %curdle_cm_${uid} = xor i64 %curdle_ch_${uid}, ${m1}")
-            out.push("  %curdle_cmh_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 %curdle_cm_${uid})")
-            out.push("  ${dst} = xor i64 %curdle_cmh_${uid}, ${m2}")
+            let enc = cval ^ k64
+            out.push("  ${dst} = xor i64 %curdle_ck_${uid}, ${enc}")
         } else {
-            let part1 = cval.wrapping_sub(m1)
-            let masked_m1 = m1 ^ m2
-            out.push("  %curdle_ch_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${part1})")
-            out.push("  %curdle_cm_${uid} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${masked_m1})")
-            out.push("  %curdle_ck_${uid} = xor i64 %curdle_cm_${uid}, ${m2}")
-            out.push("  ${dst} = add i64 %curdle_ch_${uid}, %curdle_ck_${uid}")
+            let enc = cval.wrapping_sub(k64)
+            out.push("  ${dst} = add i64 %curdle_ck_${uid}, ${enc}")
         }
     }
 }
@@ -247,6 +252,7 @@ priv fn maybe_hide_const(
     mut const_count: u64,
     is_shift: bool,
     min_abs: i64,
+    rtk: RtkTable,
 ) -> (str, bool) {
     if parse_i64_literal(op_s) is .Some(cval) {
         let max_sh: i64 = if ty == "i64" {
@@ -265,7 +271,7 @@ priv fn maybe_hide_const(
         }
         if allow {
             let reg = "%curdle_cv_${uid}"
-            emit_hidden_const(mut out, reg, ty, cval, seed, fn_name, uid)
+            emit_hidden_const(mut out, reg, ty, cval, seed, fn_name, uid, rtk)
             uid += 1
             const_count += 1
             return (reg, true)
@@ -339,6 +345,7 @@ priv fn try_hide_call_const_args(
     fn_name: str,
     mut uid: u64,
     mut const_count: u64,
+    rtk: RtkTable,
 ) -> Option<str> {
     let t = line.trim()
     if !t.contains("call ") || t.contains("@llvm.") || t.contains("asm ") || t.contains("musttail ") {
@@ -370,7 +377,7 @@ priv fn try_hide_call_const_args(
         if clean.len() >= 2 && is_hideable_int_ty(clean[0]) {
             let ty = clean[0]
             let lit = clean[clean.len() - 1]
-            let (hval, hid) = maybe_hide_const(mut out, lit, ty, seed, fn_name, mut uid, mut const_count, false, 16)
+            let (hval, hid) = maybe_hide_const(mut out, lit, ty, seed, fn_name, mut uid, mut const_count, false, 16, rtk)
             if hid {
                 changed = true
                 let rebuilt: Vec<str> = []
@@ -408,6 +415,7 @@ priv fn apply_mba_and_const_hiding(
         return fn_lines
     }
 
+    let rtk = make_rtk_table(seed)
     let out: Vec<str> = []
     out.push(strip_pure_mem_attrs(header))
 
@@ -433,8 +441,8 @@ priv fn apply_mba_and_const_hiding(
                     if parse_ir_overflow_call(rhs) is .Some(ov) {
                         if is_hideable_int_ty(ov.ty) {
                             let ma: i64 = if ov.ty == "i8" || ov.ty == "i16" { 16 } else { 2 }
-                            let (ha, hid_a) = maybe_hide_const(mut out, ov.lhs, ov.ty, seed, fn_name, mut uid, mut const_count, false, ma)
-                            let (hb, hid_b) = maybe_hide_const(mut out, ov.rhs, ov.ty, seed, fn_name, mut uid, mut const_count, false, ma)
+                            let (ha, hid_a) = maybe_hide_const(mut out, ov.lhs, ov.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
+                            let (hb, hid_b) = maybe_hide_const(mut out, ov.rhs, ov.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                             if hid_a || hid_b {
                                 out.push("  ${dst} = ${rhs[0..ov.arg_start]}${ov.ty} ${ha}, ${ov.ty} ${hb}${rhs[ov.arg_end..rhs.len()]}")
                             } else {
@@ -463,7 +471,7 @@ priv fn apply_mba_and_const_hiding(
                         let pat = " ${ov_regs[oi]}, 0"
                         if rhs.ends_with(pat) {
                             let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 4
-                            emit_mba_op(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid)
+                            emit_mba_op(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, rtk)
                             uid += 1
                             mba_count += 1
                             matched_ov = true
@@ -481,8 +489,8 @@ priv fn apply_mba_and_const_hiding(
                     if is_hideable_int_ty(bop.ty) {
                         let is_shift = bop.op == "shl" || bop.op == "lshr" || bop.op == "ashr"
                         let ma: i64 = if bop.ty == "i8" || bop.ty == "i16" { 16 } else { 2 }
-                        let (ha, hid_a) = maybe_hide_const(mut out, bop.lhs, bop.ty, seed, fn_name, mut uid, mut const_count, false, ma)
-                        let (hb, hid_b) = maybe_hide_const(mut out, bop.rhs, bop.ty, seed, fn_name, mut uid, mut const_count, is_shift, ma)
+                        let (ha, hid_a) = maybe_hide_const(mut out, bop.lhs, bop.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
+                        let (hb, hid_b) = maybe_hide_const(mut out, bop.rhs, bop.ty, seed, fn_name, mut uid, mut const_count, is_shift, ma, rtk)
                         if (bop.ty == "i32" || bop.ty == "i64") && (bop.op == "xor" || bop.op == "add" || bop.op == "sub" || bop.op == "and" || bop.op == "or") && (ha.starts_with("%") || hb.starts_with("%")) {
                             let op_kind: u64 = if bop.op == "xor" {
                                 0
@@ -497,7 +505,7 @@ priv fn apply_mba_and_const_hiding(
                             }
                             let mod_n: u64 = if op_kind >= 3 { 2 } else { 4 }
                             let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
-                            emit_mba_op(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid)
+                            emit_mba_op(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, rtk)
                             uid += 1
                             mba_count += 1
                             i += 1
@@ -512,8 +520,8 @@ priv fn apply_mba_and_const_hiding(
                 } else if parse_ir_icmp(rhs) is .Some(ic) {
                     if is_hideable_int_ty(ic.ty) {
                         let ma: i64 = if ic.ty == "i8" || ic.ty == "i16" { 16 } else { 2 }
-                        let (ha, hid_a) = maybe_hide_const(mut out, ic.lhs, ic.ty, seed, fn_name, mut uid, mut const_count, false, ma)
-                        let (hb, hid_b) = maybe_hide_const(mut out, ic.rhs, ic.ty, seed, fn_name, mut uid, mut const_count, false, ma)
+                        let (ha, hid_a) = maybe_hide_const(mut out, ic.lhs, ic.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
+                        let (hb, hid_b) = maybe_hide_const(mut out, ic.rhs, ic.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                         if hid_a || hid_b {
                             out.push("  ${dst} = ${ic.prefix} ${ic.ty} ${ha}, ${hb}${ic.meta_tail}")
                             i += 1
@@ -523,8 +531,8 @@ priv fn apply_mba_and_const_hiding(
                 } else if parse_ir_select(rhs) is .Some(sel) {
                     if is_hideable_int_ty(sel.ty) {
                         let ma: i64 = if sel.ty == "i8" || sel.ty == "i16" { 16 } else { 2 }
-                        let (ht, hid_t) = maybe_hide_const(mut out, sel.tval, sel.ty, seed, fn_name, mut uid, mut const_count, false, ma)
-                        let (hf, hid_f) = maybe_hide_const(mut out, sel.fval, sel.ty, seed, fn_name, mut uid, mut const_count, false, ma)
+                        let (ht, hid_t) = maybe_hide_const(mut out, sel.tval, sel.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
+                        let (hf, hid_f) = maybe_hide_const(mut out, sel.fval, sel.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                         if hid_t || hid_f {
                             out.push("  ${dst} = select i1 ${sel.cond}, ${sel.ty} ${ht}, ${sel.ty} ${hf}${sel.meta_tail}")
                             i += 1
@@ -536,7 +544,7 @@ priv fn apply_mba_and_const_hiding(
         }
 
         if !t.contains("%curdle_") {
-            if try_hide_call_const_args(mut out, line, seed, fn_name, mut uid, mut const_count) is .Some(rewritten_call) {
+            if try_hide_call_const_args(mut out, line, seed, fn_name, mut uid, mut const_count, rtk) is .Some(rewritten_call) {
                 out.push(rewritten_call)
                 i += 1
                 continue
@@ -544,7 +552,7 @@ priv fn apply_mba_and_const_hiding(
             if parse_ir_store(t) is .Some(st) {
                 if is_hideable_int_ty(st.ty) {
                     let ma: i64 = if st.ty == "i8" || st.ty == "i16" { 16 } else { 2 }
-                    let (hv, hid_v) = maybe_hide_const(mut out, st.val, st.ty, seed, fn_name, mut uid, mut const_count, false, ma)
+                    let (hv, hid_v) = maybe_hide_const(mut out, st.val, st.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                     if hid_v {
                         out.push("  store ${st.ty} ${hv}${st.tail}")
                         i += 1
@@ -557,7 +565,7 @@ priv fn apply_mba_and_const_hiding(
         if parse_ir_ret(t) is .Some(rt) {
             if is_hideable_int_ty(rt.ty) {
                 let ma: i64 = if rt.ty == "i8" || rt.ty == "i16" { 16 } else { 2 }
-                let (hv, hid_v) = maybe_hide_const(mut out, rt.val, rt.ty, seed, fn_name, mut uid, mut const_count, false, ma)
+                let (hv, hid_v) = maybe_hide_const(mut out, rt.val, rt.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                 if hid_v {
                     out.push("  ret ${rt.ty} ${hv}${rt.meta_tail}")
                     i += 1
@@ -616,7 +624,7 @@ priv fn apply_mba_and_const_hiding(
                         if mask == 0 {
                             mask = 0x13572468
                         }
-                        out.push("  %curdle_swm_${uid} = call ${sw_ty} asm sideeffect \"\", \"=r,0\"(${sw_ty} ${mask})")
+                        emit_hidden_const(mut out, "%curdle_swm_${uid}", sw_ty, mask, seed, fn_name, uid, rtk)
                         out.push("  %curdle_swv_${uid} = xor ${sw_ty} ${sw_val}, %curdle_swm_${uid}")
                         out.push("  switch ${sw_ty} %curdle_swv_${uid}${tail_after_val}")
                         let ci = i + 1

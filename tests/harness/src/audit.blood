@@ -33,6 +33,66 @@ priv fn ir_contains_int_token(hay: str, tok: str) -> bool {
     false
 }
 
+priv fn find_clang_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    let env_cc = std.os.env("CURDLE_CLANG") catch { std.NotFound { .. } => "" }
+    if !env_cc.is_empty() && is_file_path(env_cc) {
+        return env_cc
+    }
+    if is_windows() {
+        let p1 = "C:\\Program Files\\LLVM\\bin\\clang.exe"
+        if is_file_path(p1) {
+            return p1
+        }
+        let p2 = "C:\\Program Files (x86)\\LLVM\\bin\\clang.exe"
+        if is_file_path(p2) {
+            return p2
+        }
+    }
+    "clang"
+}
+
+priv fn strip_asm_barriers_ir(ir: str) -> str {
+    let out: Vec<str> = []
+    for line in ir.lines() {
+        let t = line.trim()
+        if t.contains("call ") && t.contains("asm sideeffect \"\"") {
+            let eq = t.find(" = call ") catch {
+                NotFound => {
+                    out.push(line.clone())
+                    continue
+                },
+            }
+            let dst = t[0..eq].trim()
+            let lp = t.find("(") catch {
+                NotFound => {
+                    out.push(line.clone())
+                    continue
+                },
+            }
+            let rp = t.find_from(")", lp) catch {
+                NotFound => {
+                    out.push(line.clone())
+                    continue
+                },
+            }
+            let inner = t[(lp + 1)..rp].trim()
+            let sp = inner.find(" ") catch {
+                NotFound => {
+                    out.push(line.clone())
+                    continue
+                },
+            }
+            let ty = inner[0..sp].trim()
+            let val = inner[(sp + 1)..inner.len()].trim()
+            out.push("  ${dst} = add ${ty} ${val}, 0")
+            continue
+        }
+        out.push(line.clone())
+    }
+    let joined = std.text.join(out, "\n")
+    "${joined}\n"
+}
+
 priv fn bytes_contains(hay: [u8], needle: [u8]) -> bool {
     let hl = hay.len()
     let nl = needle.len()
@@ -193,7 +253,9 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     let ir_in = path_join(tmp, "audit_in.ll")
     let ir_out = path_join(tmp, "audit_out.ll")
-    let sample_ir = "define internal fastcc i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %r = add i64 %a, %z\n  ret i64 %r\n}\n\ndefine internal fastcc i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine internal fastcc i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call fastcc i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  ret i64 %v\n}\n"
+    let ir_stripped = path_join(tmp, "audit_stripped.ll")
+    let ir_o2 = path_join(tmp, "audit_o2.ll")
+    let sample_ir = "define i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %r = add i64 %a, %z\n  ret i64 %r\n}\n\ndefine i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  %sum = add i64 %v, %n\n  ret i64 %sum\n}\n"
     std.sys.Fs.write(ir_in, std.bytes.of_str(sample_ir))?
     let r_ir = run_cmd(curdle, ["ir", ir_in, "--preset", "hardened", "--vm", "vmfn", "--seed", seed.clone(), "-o", ir_out.clone()], tmp, 60)
     if r_ir.timed_out || r_ir.launch_err || r_ir.exit_code != 0 {
@@ -223,8 +285,36 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         rm_rf(tmp)
         return 1
     }
+    if !out_ir_txt.contains("load volatile i64") || !out_ir_txt.contains("@_curdle_rtk_") {
+        std.sys.Stdio.eprintln("audit: expected runtime-rooted key table (@_curdle_rtk_ + load volatile i64) in hardened+vm IR")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let stripped_txt = strip_asm_barriers_ir(out_ir_txt)
+    std.sys.Fs.write(ir_stripped, std.bytes.of_str(stripped_txt))?
+    let clang_bin = find_clang_bin()
+    let r_o2 = run_cmd(clang_bin, ["-x", "ir", "-S", "-O2", "-emit-llvm", ir_stripped, "-o", ir_o2.clone()], tmp, 60)
+    if r_o2.timed_out || r_o2.launch_err || r_o2.exit_code != 0 {
+        std.sys.Stdio.eprintln("audit: clang -O2 attack test failed (${r_o2.exit_code})\n${r_o2.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let o2_txt = std.sys.Fs.read_text(ir_o2) catch { _ => "" }
+    if !o2_txt.contains("define ") || !o2_txt.contains("load volatile i64") {
+        std.sys.Stdio.eprintln("audit: clang -O2 attack output missing expected functions or volatile key loads")
+        rm_rf(tmp)
+        return 1
+    }
+    for f in forbidden_ir {
+        if ir_contains_int_token(o2_txt, f) {
+            std.sys.Stdio.eprintln("audit: ATTACK FAILED — token '${f}' reappeared after stripping asm barriers + clang -O2")
+            rm_rf(tmp)
+            return 1
+        }
+    }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, ir_leaks=0, vm_mask=per-index, vm_key=rolling)\n")?
+    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, ir_leaks=0, o2_attack_leaks=0, vm_mask=per-index, vm_key=rolling)\n")?
     0
 }
