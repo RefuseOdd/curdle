@@ -35,11 +35,12 @@ jobs:
           ./curdle build --preset hardened --rename-pub -o curdle-hardened
           ./curdle inspect curdle-hardened --max-paths 4 --max-markers 4 --json > /dev/null
 
-      - name: Run Blood compatibility, differential fuzzer, and benchmark suites (Linux)
+      - name: Run Blood compatibility, differential fuzzer, benchmark, and audit suites (Linux)
         run: |
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 4 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-linux"
           ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle"
 
       - name: Upload fuzz failure fixtures (Linux)
         if: failure()
@@ -76,7 +77,7 @@ jobs:
           .\curdle.exe verify --preset hardened -- --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run Blood compatibility, differential fuzzer, and benchmark suites (Windows)
+      - name: Run Blood compatibility, differential fuzzer, benchmark, and audit suites (Windows)
         shell: pwsh
         run: |
           .\curdle-harness.exe compat --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --seeds 2
@@ -84,6 +85,8 @@ jobs:
           .\curdle-harness.exe fuzz --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --count 3 --curdle-seeds 2 --keep-failures "$env:GITHUB_WORKSPACE\fuzz-failures-windows"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\curdle-harness.exe bench --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload fuzz failure fixtures (Windows)
@@ -114,6 +117,7 @@ jobs:
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-macos"
           ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle"
 
       - name: Upload fuzz failure fixtures (macOS)
         if: failure()

@@ -1,0 +1,194 @@
+namespace curdle_harness
+
+priv fn bytes_contains(hay: [u8], needle: [u8]) -> bool {
+    let hl = hay.len()
+    let nl = needle.len()
+    if nl == 0 || nl > hl {
+        return false
+    }
+    let i: u64 = 0
+    while i + nl <= hl {
+        let ok = true
+        let j: u64 = 0
+        while j < nl {
+            if hay[i + j] != needle[j] {
+                ok = false
+                break
+            }
+            j += 1
+        }
+        if ok {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn u32_le_bytes(v: u64) -> Vec<u8> {
+    [
+        (v & 255).to_u8(),
+        ((v >> 8) & 255).to_u8(),
+        ((v >> 16) & 255).to_u8(),
+        ((v >> 24) & 255).to_u8(),
+    ]
+}
+
+priv fn u64_le_bytes(v: u64) -> Vec<u8> {
+    [
+        (v & 255).to_u8(),
+        ((v >> 8) & 255).to_u8(),
+        ((v >> 16) & 255).to_u8(),
+        ((v >> 24) & 255).to_u8(),
+        ((v >> 32) & 255).to_u8(),
+        ((v >> 40) & 255).to_u8(),
+        ((v >> 48) & 255).to_u8(),
+        ((v >> 56) & 255).to_u8(),
+    ]
+}
+
+pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let curdle = ""
+    let seed = "a1b2c3d4e5f60718"
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--curdle" && i + 1 < args.len() {
+            i += 1
+            curdle = args[i].clone()
+        } else if a == "--seed" && i + 1 < args.len() {
+            i += 1
+            seed = args[i].clone()
+        } else {
+            std.sys.Stdio.eprintln("audit: unknown or incomplete option '${a}'")
+            return 1
+        }
+        i += 1
+    }
+
+    if curdle.is_empty() || !is_file_path(curdle) {
+        std.sys.Stdio.eprintln("audit: curdle binary not found: ${curdle}")
+        return 1
+    }
+    curdle = resolve_existing_path(curdle)
+
+    let ext = if is_windows() { ".exe" } else { "" }
+    let tmp = make_temp_dir("curdle-audit")?
+    let pkg_dir = path_join(tmp, "sentinel_app")
+    let src_dir = path_join(pkg_dir, "src")
+    std.sys.Fs.make_dir_all(src_dir)?
+
+    let pkg_blood = "Package {\n    name: \"sentinel_app\"\n    version: \"0.1.0\"\n    entry: \"sentinel_app.main\"\n    src: \"src\"\n    ffi: Ffi {}\n}\n"
+    let d = "$"
+    let main_blood = "namespace sentinel_app\n\npriv fn helper_mix(a: i64, b: i32, c: i16, dyn_v: i64) -> i64 {\n    let x: i64 = (a ^ dyn_v) ^ 0x4a5b6c7d1e2f3a4b\n    let y: i32 = (b ^ dyn_v.to_i32()).wrapping_add(0x2b3c4d5e)\n    let z: i16 = (c ^ dyn_v.to_i16()) ^ 23456\n    x.wrapping_add(y.to_i64()).wrapping_add(z.to_i64())\n}\n\npriv fn sentinel_vm(n: i64) -> i64 {\n    let acc: i64 = n ^ 0x3141592653589793\n    let i: i64 = 0\n    while i < 6 {\n        if (acc & 1) == 0 {\n            acc = acc.wrapping_add(0x19283746)\n        } else {\n            acc = acc ^ 0x27182818\n        }\n        i = i + 1\n    }\n    acc\n}\n\npriv fn check_tok(s: str) -> u64 {\n    match s {\n        \"AUDIT-SENTINEL-KEY-8841\" => 1,\n        \"AUDIT-BACKUP-TOK-9927\" => 2,\n        _ => 0,\n    }\n}\n\npub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {\n    let args = std.os.args()\n    let key = if args.len() > 0 { args[0] } else { \"DEFAULT\" }\n    let dyn_v = key.len().to_i64()\n    let h = helper_mix(0x5f6e7d8c9b0a1c2d, 0x3e4d5c6b, 19876, dyn_v)\n    let v = sentinel_vm(h ^ dyn_v)\n    let k = check_tok(key)\n    std.sys.Stdio.write_out(\"h=${d}{h} v=${d}{v} k=${d}{k}\\n\")?\n    0\n}\n"
+
+    std.sys.Fs.write(path_join(pkg_dir, "package.blood"), std.bytes.of_str(pkg_blood))?
+    std.sys.Fs.write(path_join(src_dir, "main.blood"), std.bytes.of_str(main_blood))?
+
+    let plain_bin = path_join(tmp, "sentinel_plain${ext}")
+    let hard_bin = path_join(tmp, "sentinel_hard${ext}")
+
+    let b_plain = run_cmd("blood", ["build", "--release", "-o", plain_bin.clone()], pkg_dir, 180)
+    if b_plain.timed_out || b_plain.launch_err || b_plain.exit_code != 0 {
+        std.sys.Stdio.eprintln("audit: plain build failed (${b_plain.exit_code})")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let b_hard = run_cmd(curdle, ["build", "--preset", "hardened", "--vm", "sentinel_vm", "--seed", seed.clone(), "-o", hard_bin.clone()], pkg_dir, 180)
+    if b_hard.timed_out || b_hard.launch_err || b_hard.exit_code != 0 {
+        std.sys.Stdio.eprintln("audit: hardened+vm build failed (${b_hard.exit_code})\n${b_hard.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let r_plain = run_cmd(plain_bin, ["AUDIT-SENTINEL-KEY-8841"], "", 30)
+    let r_hard = run_cmd(hard_bin, ["AUDIT-SENTINEL-KEY-8841"], "", 30)
+    if r_plain.exit_code != 0 || r_hard.exit_code != 0 || r_plain.stdout != r_hard.stdout {
+        std.sys.Stdio.eprintln("audit: runtime parity mismatch plain='${r_plain.stdout}' hard='${r_hard.stdout}'")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let insp = run_cmd(curdle, [
+        "inspect", hard_bin.clone(), "--fail-on-leak", "--max-paths", "0",
+        "--deny", "AUDIT-SENTINEL-KEY-8841", "--deny", "AUDIT-BACKUP-TOK-9927",
+    ], pkg_dir, 60)
+    if insp.timed_out || insp.launch_err || insp.exit_code != 0 {
+        std.sys.Stdio.eprintln("audit: inspect leak check failed:\n${insp.stdout}\n${insp.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let plain_bytes = std.sys.Fs.read(plain_bin)?
+    let hard_bytes = std.sys.Fs.read(hard_bin)?
+
+    let c64s: Vec<u64> = [0x4a5b6c7d1e2f3a4b, 0x3141592653589793, 0x5f6e7d8c9b0a1c2d]
+    let c32s: Vec<u64> = [0x2b3c4d5e, 0x19283746, 0x27182818, 0x3e4d5c6b]
+
+    let plain_exposed: u64 = 0
+    let hard_leaked: u64 = 0
+
+    for v in c64s {
+        let pat = u64_le_bytes(v)
+        let neg = u64_le_bytes(0u64.wrapping_sub(v))
+        if bytes_contains(plain_bytes.view_of(), pat.view_of()) || bytes_contains(plain_bytes.view_of(), neg.view_of()) {
+            plain_exposed += 1
+        }
+        if bytes_contains(hard_bytes.view_of(), pat.view_of()) || bytes_contains(hard_bytes.view_of(), neg.view_of()) {
+            std.sys.Stdio.eprintln("audit: LEAKED 64-bit constant ${format_hex_u64(v)} in hardened binary")
+            hard_leaked += 1
+        }
+    }
+    for v in c32s {
+        let pat = u32_le_bytes(v)
+        let neg = u32_le_bytes((0u64.wrapping_sub(v)) & 0xffffffff)
+        if bytes_contains(plain_bytes.view_of(), pat.view_of()) || bytes_contains(plain_bytes.view_of(), neg.view_of()) {
+            plain_exposed += 1
+        }
+        if bytes_contains(hard_bytes.view_of(), pat.view_of()) || bytes_contains(hard_bytes.view_of(), neg.view_of()) {
+            std.sys.Stdio.eprintln("audit: LEAKED 32-bit constant ${format_hex_u64(v)} in hardened binary")
+            hard_leaked += 1
+        }
+    }
+
+    if plain_exposed == 0 {
+        std.sys.Stdio.eprintln("audit: positive control failed (0 sentinel constants found in plain binary)")
+        rm_rf(tmp)
+        return 1
+    }
+    if hard_leaked > 0 {
+        rm_rf(tmp)
+        return 1
+    }
+
+    let ir_in = path_join(tmp, "audit_in.ll")
+    let ir_out = path_join(tmp, "audit_out.ll")
+    let sample_ir = "define internal fastcc i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %r = add i64 %a, %z\n  ret i64 %r\n}\n\ndefine internal fastcc i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine internal fastcc i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call fastcc i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  ret i64 %v\n}\n"
+    std.sys.Fs.write(ir_in, std.bytes.of_str(sample_ir))?
+    let r_ir = run_cmd(curdle, ["ir", ir_in, "--preset", "hardened", "--vm", "vmfn", "--seed", seed.clone(), "-o", ir_out.clone()], tmp, 60)
+    if r_ir.timed_out || r_ir.launch_err || r_ir.exit_code != 0 {
+        std.sys.Stdio.eprintln("audit: curdle ir failed (${r_ir.exit_code})\n${r_ir.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let out_ir_txt = std.sys.Fs.read_text(ir_out) catch { _ => "" }
+    let forbidden_ir: Vec<str> = ["23456", "664466", "553355", "19876", "77665544", "88776655", "-7046029254386353131"]
+    for f in forbidden_ir {
+        if out_ir_txt.contains(f) {
+            std.sys.Stdio.eprintln("audit: LEAKED IR token '${f}' in hardened+vm IR")
+            rm_rf(tmp)
+            return 1
+        }
+    }
+    if !out_ir_txt.contains("%vm_rms") || !out_ir_txt.contains("%vm_rk") {
+        std.sys.Stdio.eprintln("audit: expected per-index VM masking (%vm_rms) and rolling key (%vm_rk) in hardened+vm IR")
+        rm_rf(tmp)
+        return 1
+    }
+
+    rm_rf(tmp)
+    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, ir_leaks=0, vm_mask=per-index, vm_key=rolling)\n")?
+    0
+}

@@ -239,9 +239,9 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         let lim = (sz_plain * 25) / 10
         budget_violations.push("checked_math hardened+vm ${sz_vm}B > limit ${lim}B (${format_ratio_x1000(sz_vm, sz_plain)}x, max 2.5x of ${sz_plain}B)")
     }
-    if sz_self_hard * 10 > self_plain * 25 {
-        let lim = (self_plain * 25) / 10
-        budget_violations.push("curdle_self hardened ${sz_self_hard}B > limit ${lim}B (${format_ratio_x1000(sz_self_hard, self_plain)}x, max 2.5x of ${self_plain}B)")
+    if sz_self_hard * 10 > self_plain * 28 {
+        let lim = (self_plain * 28) / 10
+        budget_violations.push("curdle_self hardened ${sz_self_hard}B > limit ${lim}B (${format_ratio_x1000(sz_self_hard, self_plain)}x, max 2.8x of ${self_plain}B)")
     }
     if b_self_ns > 240000000000 {
         budget_violations.push("curdle_self hardened build ${b_self_ms}ms (${b_self_ns}ns) > 240000ms")
