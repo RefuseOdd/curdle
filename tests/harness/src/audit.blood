@@ -282,7 +282,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     let pkg_blood = "Package {\n    name: \"sentinel_app\"\n    version: \"0.1.0\"\n    entry: \"sentinel_app.main\"\n    src: \"src\"\n    ffi: Ffi {}\n}\n"
     let d = "$"
-    let main_blood = "namespace sentinel_app\n\npriv fn helper_mix(a: i64, b: i32, c: i16, dyn_v: i64) -> i64 {\n    let secret_k: [u8; 16] = [201u8, 17u8, 143u8, 55u8, 229u8, 91u8, 164u8, 73u8, 188u8, 117u8, 241u8, 43u8, 134u8, 69u8, 212u8, 97u8]\n    let k_acc: i64 = 0\n    let ki: u64 = 0\n    while ki < 16 {\n        let idx = (ki + dyn_v.to_u64()) & 15\n        k_acc = k_acc.wrapping_mul(31).wrapping_add(secret_k[idx].to_i64())\n        ki += 1\n    }\n    let x: i64 = ((a ^ dyn_v) ^ 0x4a5b6c7d1e2f3a4b).wrapping_add(k_acc)\n    let y: i32 = (b ^ dyn_v.to_i32()).wrapping_add(0x2b3c4d5e)\n    let z: i16 = (c ^ dyn_v.to_i16()) ^ 23456\n    x.wrapping_add(y.to_i64()).wrapping_add(z.to_i64())\n}\n\npriv fn sentinel_vm(n: i64) -> i64 {\n    let acc: i64 = n ^ 0x3141592653589793\n    let i: i64 = 0\n    while i < 6 {\n        if (acc & 1) == 0 {\n            acc = acc.wrapping_add(0x19283746)\n        } else {\n            acc = acc ^ 0x27182818\n        }\n        i = i + 1\n    }\n    acc\n}\n\npriv fn sentinel_fp(a: f64, b: f32, n: i64, mut out: i64) -> i64 {\n    let x: f64 = (a + b.to_f64() * 2.5) - (n.to_f64() * 0.25)\n    let y: f32 = (x.to_f32() + b) * 0.5f32\n    let res: f64 = if x > 5.0 && y != 0.0f32 { x + y.to_f64() } else { -x + y.to_f64() }\n    let r = (res * 1000.0).to_i64()\n    out = r ^ n\n    r\n}\n\npriv fn check_tok(s: str) -> u64 {\n    match s {\n        \"AUDIT-SENTINEL-KEY-8841\" => 1,\n        \"AUDIT-BACKUP-TOK-9927\" => 2,\n        _ => 0,\n    }\n}\n\npub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {\n    let args = std.os.args()\n    let key = if args.len() > 0 { args[0] } else { \"DEFAULT\" }\n    let dyn_v = key.len().to_i64()\n    let h = helper_mix(0x5f6e7d8c9b0a1c2d, 0x3e4d5c6b, 19876, dyn_v)\n    let v = sentinel_vm(h ^ dyn_v)\n    let out_slot: i64 = 0\n    let f = sentinel_fp(3.5, 1.5f32, dyn_v, mut out_slot)\n    let k = check_tok(key)\n    std.sys.Stdio.write_out(\"h=${d}{h} v=${d}{v} f=${d}{f} s=${d}{out_slot} k=${d}{k}\\n\")?\n    0\n}\n"
+    let main_blood = "namespace sentinel_app\n\npriv fn helper_mix(a: i64, b: i32, c: i16, dyn_v: i64) -> i64 {\n    let secret_k: [u8; 16] = [201u8, 17u8, 143u8, 55u8, 229u8, 91u8, 164u8, 73u8, 188u8, 117u8, 241u8, 43u8, 134u8, 69u8, 212u8, 97u8]\n    let k_acc: i64 = 0\n    let ki: u64 = 0\n    while ki < 16 {\n        let idx = (ki + dyn_v.to_u64()) & 15\n        k_acc = k_acc.wrapping_mul(31).wrapping_add(secret_k[idx].to_i64())\n        ki += 1\n    }\n    let x: i64 = ((a ^ dyn_v) ^ 0x4a5b6c7d1e2f3a4b).wrapping_add(k_acc)\n    let y: i32 = (b ^ dyn_v.to_i32()).wrapping_add(0x2b3c4d5e)\n    let z: i16 = (c ^ dyn_v.to_i16()) ^ 23456\n    x.wrapping_add(y.to_i64()).wrapping_add(z.to_i64())\n}\n\npriv fn sentinel_vm(n: i64) -> i64 {\n    let acc: i64 = n ^ 0x3141592653589793\n    let i: i64 = 0\n    while i < 6 {\n        if (acc & 1) == 0 {\n            acc = acc.wrapping_add(0x19283746)\n        } else {\n            acc = acc ^ 0x27182818\n        }\n        i = i + 1\n    }\n    acc\n}\n\npriv fn sentinel_fp(a: f64, b: f32, n: i64, mut out: i64) -> i64 {\n    let x: f64 = (a + b.to_f64() * 2.5) - (n.to_f64() * 0.25)\n    let y: f32 = (x.to_f32() + b) * 0.5f32\n    let res: f64 = if x > 5.0 && y != 0.0f32 { x + y.to_f64() } else { -x + y.to_f64() }\n    let r = (res * 1000.0).to_i64()\n    out = r ^ n\n    r\n}\n\npriv fn sentinel_agg(s: str, n: i64) -> (i64, i64) {\n    let acc: i64 = s.len().to_i64() ^ n\n    let tag: i64 = 0\n    let i: u64 = 0\n    while i < s.len() {\n        let b = s.byte(i).to_i64()\n        acc = acc.wrapping_mul(31).wrapping_add(b)\n        tag = tag ^ (b << (i & 7).to_i64())\n        i += 1\n    }\n    (acc, tag)\n}\n\npriv fn sentinel_opt(n: i64) -> Option<i64> {\n    if n < 0 {\n        .None\n    } else {\n        .Some(n.wrapping_mul(7).wrapping_add(13))\n    }\n}\n\npriv fn sentinel_slice(xs: [u8]) -> i64 {\n    let acc: i64 = xs.len().to_i64()\n    let i: u64 = 0\n    while i < xs.len() {\n        acc = acc.wrapping_mul(17).wrapping_add(xs[i].to_i64())\n        i += 1\n    }\n    acc\n}\n\npriv fn check_tok(s: str) -> u64 {\n    match s {\n        \"AUDIT-SENTINEL-KEY-8841\" => 1,\n        \"AUDIT-BACKUP-TOK-9927\" => 2,\n        _ => 0,\n    }\n}\n\npub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {\n    let args = std.os.args()\n    let key = if args.len() > 0 { args[0] } else { \"DEFAULT\" }\n    let dyn_v = key.len().to_i64()\n    let h = helper_mix(0x5f6e7d8c9b0a1c2d, 0x3e4d5c6b, 19876, dyn_v)\n    let v = sentinel_vm(h ^ dyn_v)\n    let out_slot: i64 = 0\n    let f = sentinel_fp(3.5, 1.5f32, dyn_v, mut out_slot)\n    let (ag1, ag2) = sentinel_agg(key, dyn_v)\n    let ov = match sentinel_opt(dyn_v) { .Some(x) => x, .None => -1 }\n    let sl_vec: Vec<u8> = [11u8, 29u8, 47u8, 83u8]\n    let sl = sentinel_slice(sl_vec.view_of())\n    let k = check_tok(key)\n    std.sys.Stdio.write_out(\"h=${d}{h} v=${d}{v} f=${d}{f} s=${d}{out_slot} a=${d}{ag1}:${d}{ag2} o=${d}{ov} sl=${d}{sl} k=${d}{k}\\n\")?\n    0\n}\n"
 
     std.sys.Fs.write(path_join(pkg_dir, "package.blood"), std.bytes.of_str(pkg_blood))?
     std.sys.Fs.write(path_join(src_dir, "main.blood"), std.bytes.of_str(main_blood))?
@@ -297,7 +297,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         return 1
     }
 
-    let b_hard = run_cmd(curdle, ["build", "--preset", "hardened", "--anti-debug", "--vm", "sentinel_vm", "--vm", "sentinel_fp", "--seed", seed.clone(), "-o", hard_bin.clone()], pkg_dir, 180)
+    let b_hard = run_cmd(curdle, ["build", "--preset", "hardened", "--anti-debug", "--vm", "sentinel_vm", "--vm", "sentinel_fp", "--vm", "sentinel_agg", "--vm", "sentinel_opt", "--vm", "sentinel_slice", "--seed", seed.clone(), "-o", hard_bin.clone()], pkg_dir, 180)
     if b_hard.timed_out || b_hard.launch_err || b_hard.exit_code != 0 {
         std.sys.Stdio.eprintln("audit: hardened+vm build failed (${b_hard.exit_code})\n${b_hard.stderr}")
         rm_rf(tmp)
@@ -416,8 +416,8 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             return 1
         }
     }
-    if !out_ir_txt.contains(", %vm_rms") || !out_ir_txt.contains("%vm_rk") || !out_ir_txt.contains(", %svm_rms") || !out_ir_txt.contains("%svm_rk") || !out_ir_txt.contains("%svm_stk = alloca [8 x i64]") || !out_ir_txt.contains("@_curdle_vmht_") || !out_ir_txt.contains("@_curdle_svmht_") {
-        std.sys.Stdio.eprintln("audit: expected multi-ISA VM (both 4-word Register VM @_curdle_vmht_ and 3-word Stack+Accumulator VM @_curdle_svmht_) in hardened+vm IR")
+    if !out_ir_txt.contains(", %vm_rms") || !out_ir_txt.contains("%vm_rk") || !out_ir_txt.contains(", %svm_rms") || !out_ir_txt.contains("%svm_rk") || !out_ir_txt.contains("%svm_stk = alloca [8 x i64]") || !out_ir_txt.contains("@_curdle_vmht_") || !out_ir_txt.contains("@_curdle_svmht_") || !out_ir_txt.contains("%vm_om1") || !out_ir_txt.contains("%svm_om1") || !out_ir_txt.contains("%vm_expchk") || !out_ir_txt.contains("%svm_expchk") {
+        std.sys.Stdio.eprintln("audit: expected multi-ISA VM with masked operands and full-sweep checksums in hardened+vm IR")
         rm_rf(tmp)
         return 1
     }
@@ -639,6 +639,16 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                     return 1
                 }
                 let vmbc_sym = vif_txt[vmbc_pos..(vmbc_pos + 30)]
+                let vmbc_eol = vif_txt.find_from("\n", vmbc_pos) catch { NotFound => vif_txt.len() }
+                let vmbc_line = vif_txt[vmbc_pos..vmbc_eol]
+                let lb_pos = vmbc_line.find("[") catch { NotFound => 0 }
+                let x_pos = vmbc_line.find_from(" x i64]", lb_pos) catch { NotFound => 0 }
+                let nwords_opt: Option<u64> = if lb_pos > 0 && x_pos > lb_pos + 1 { try std.num.parse_u64(vmbc_line[(lb_pos + 1)..x_pos].trim()) } else { .None }
+                let .Some(nwords) = nwords_opt else {
+                    std.sys.Stdio.eprintln("audit: could not parse @_curdle_vmbc_ word count for (${isa_m})")
+                    rm_rf(tmp)
+                    return 1
+                }
                 let j_eol = vif_txt.find_from("\n", jidx_pos) catch { NotFound => vif_txt.len() }
                 let b_eol = vif_txt.find_from("\n", bidx_pos) catch { NotFound => vif_txt.len() }
                 let j_idx_s = vif_txt[(jidx_pos + j_pat.len())..j_eol].trim()
@@ -647,6 +657,16 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                     std.sys.Stdio.eprintln("audit: expected distinct VM (${isa_m}) in-flight jmp/br indices (both=${j_idx_s})")
                     rm_rf(tmp)
                     return 1
+                }
+                let ji_u = std.num.parse_u64(j_idx_s) catch { _ => 0 }
+                let bi_u = std.num.parse_u64(b_idx_s) catch { _ => 0 }
+                let mid_u = nwords / 2
+                while mid_u == ji_u || mid_u == bi_u {
+                    mid_u = (mid_u + 1) % nwords
+                }
+                let tail_u = nwords - 1
+                while tail_u == ji_u || tail_u == bi_u || tail_u == mid_u {
+                    tail_u = if tail_u == 0 { nwords - 1 } else { tail_u - 1 }
                 }
                 let vif_o2 = path_join(tmp, "vm_if_${isa_m}_o2.ll")
                 let c_vif_o2 = run_cmd(clang_bin, ["-x", "ir", "-S", "-O2", "-emit-llvm", vm_if_out, "-o", vif_o2.clone()], tmp, 60)
@@ -663,19 +683,30 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                         vmbc_o2_vol_refs += 1
                     }
                 }
-                if vmbc_o2_vol_refs < 2 || !vif_o2_txt.contains("load volatile i64") {
-                    std.sys.Stdio.eprintln("audit: VM (${isa_m}) in-flight @_curdle_vmbc_ loads folded at -O2 (refs=${vmbc_o2_vol_refs})")
+                if vmbc_o2_vol_refs < 2 || !vif_o2_txt.contains("load volatile i64") || !vif_o2_txt.contains("@_curdle_vm_chk_") {
+                    std.sys.Stdio.eprintln("audit: VM (${isa_m}) in-flight @_curdle_vmbc_ or @_curdle_vm_chk_ loads folded at -O2 (refs=${vmbc_o2_vol_refs})")
                     rm_rf(tmp)
                     return 1
                 }
                 let vif_clean = vif_txt.replace("declare void @mid_patch()\n", "")
-                let flip_names: Vec<str> = ["jmp", "br"]
-                let flip_idxs: Vec<str> = [j_idx_s.clone(), b_idx_s.clone()]
+                let vmd_pos = vif_txt.find("@_curdle_vmd_") catch { NotFound => 0 }
+                if vmd_pos == 0 || vmd_pos + 29 > vif_txt.len() {
+                    std.sys.Stdio.eprintln("audit: missing @_curdle_vmd_ branch-delta table in VM (${isa_m}) in-flight probe")
+                    rm_rf(tmp)
+                    return 1
+                }
+                let vmd_sym = vif_txt[vmd_pos..(vmd_pos + 29)]
+                let flip_names: Vec<str> = ["jmp", "br", "mid", "tail", "brd"]
+                let flip_syms: Vec<str> = [vmbc_sym.clone(), vmbc_sym.clone(), vmbc_sym.clone(), vmbc_sym.clone(), vmd_sym.clone()]
+                let flip_idxs: Vec<str> = [j_idx_s.clone(), b_idx_s.clone(), "${mid_u}", "${tail_u}", "0"]
+                let flip_iters: Vec<str> = ["5", "5", "5", "80", "5"]
                 let fi_p: u64 = 0
-                while fi_p < 2 {
+                while fi_p < 5 {
                     let f_tag = flip_names[fi_p]
+                    let f_sym = flip_syms[fi_p]
                     let f_idx = flip_idxs[fi_p]
-                    let vm_if_harness = "\ndeclare i32 @mprotect(ptr, i64, i32)\n@mid_once = internal global i64 0, align 8\n@mid_mp_err = internal global i32 0, align 4\ndefine void @mid_patch() noinline {\nentry:\n  %c = load i64, ptr @mid_once, align 8\n  %is0 = icmp eq i64 %c, 0\n  br i1 %is0, label %do_p, label %done\ndo_p:\n  store i64 1, ptr @mid_once, align 8\n  %p_int = ptrtoint ptr ${vmbc_sym} to i64\n  %p_aln = and i64 %p_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 8192, i32 3)\n  %mp_ok = icmp eq i32 %mp, 0\n  br i1 %mp_ok, label %do_flip, label %mp_fail\nmp_fail:\n  store i32 1, ptr @mid_mp_err, align 4\n  br label %done\ndo_flip:\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %fp = getelementptr inbounds i64, ptr %p_mut, i64 ${f_idx}\n  %fv = load volatile i64, ptr %fp, align 8\n  %ff = xor i64 %fv, 1\n  store volatile i64 %ff, ptr %fp, align 8\n  br label %done\ndone:\n  ret void\n}\ndefine i32 @main() {\nentry:\n  %r = call i64 @blood$$audit_audit.vmloop$$5(i64 5)\n  %me = load i32, ptr @mid_mp_err, align 4\n  %mfail = icmp ne i32 %me, 0\n  br i1 %mfail, label %ret_mp, label %chk_r\nret_mp:\n  ret i32 92\nchk_r:\n  %ok = icmp eq i64 %r, 61731\n  %rc = select i1 %ok, i32 0, i32 42\n  ret i32 %rc\n}\n"
+                    let f_n = flip_iters[fi_p]
+                    let vm_if_harness = "\ndeclare i32 @mprotect(ptr, i64, i32)\n@mid_once = internal global i64 0, align 8\n@mid_mp_err = internal global i32 0, align 4\ndefine void @mid_patch() noinline {\nentry:\n  %c = load i64, ptr @mid_once, align 8\n  %is0 = icmp eq i64 %c, 0\n  br i1 %is0, label %do_p, label %done\ndo_p:\n  store i64 1, ptr @mid_once, align 8\n  %p_int = ptrtoint ptr ${f_sym} to i64\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %fp = getelementptr inbounds i64, ptr %p_mut, i64 ${f_idx}\n  %fp_int = ptrtoint ptr %fp to i64\n  %p_aln = and i64 %fp_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 4096, i32 3)\n  %mp_ok = icmp eq i32 %mp, 0\n  br i1 %mp_ok, label %do_flip, label %mp_fail\nmp_fail:\n  store i32 1, ptr @mid_mp_err, align 4\n  br label %done\ndo_flip:\n  %fv = load volatile i64, ptr %fp, align 8\n  %ff = xor i64 %fv, 1\n  store volatile i64 %ff, ptr %fp, align 8\n  br label %done\ndone:\n  ret void\n}\ndefine i32 @main() {\nentry:\n  %r = call i64 @blood$$audit_audit.vmloop$$5(i64 ${f_n})\n  %me = load i32, ptr @mid_mp_err, align 4\n  %mfail = icmp ne i32 %me, 0\n  br i1 %mfail, label %ret_mp, label %chk_r\nret_mp:\n  ret i32 92\nchk_r:\n  %ok = icmp eq i64 %r, 61731\n  %rc = select i1 %ok, i32 0, i32 42\n  ret i32 %rc\n}\n"
                     let vm_if_ll = path_join(tmp, "vm_${isa_m}_${f_tag}_inflight.ll")
                     let vm_if_bin = path_join(tmp, "vm_${isa_m}_${f_tag}_inflight")
                     std.sys.Fs.write(vm_if_ll, std.bytes.of_str("${vif_clean}${vm_if_harness}"))?
@@ -686,7 +717,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                         return 1
                     }
                     let r_vif = run_cmd(vm_if_bin, [], tmp, 5)
-                    if r_vif.timed_out || r_vif.launch_err || r_vif.exit_code == 92 || r_vif.exit_code == 0 {
+                    if r_vif.timed_out || r_vif.launch_err || r_vif.exit_code == 92 || r_vif.exit_code >= 0 {
                         std.sys.Stdio.eprintln("audit: VM (${isa_m}/${f_tag}) IN-FLIGHT TAMPER FAILED at -O2 (exit=${r_vif.exit_code}, timeout=${r_vif.timed_out})")
                         rm_rf(tmp)
                         return 1
@@ -694,7 +725,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                     fi_p += 1
                 }
             }
-            tamper_status = "1bit-trapped-i64+i1+cross-at+inflight-o2(reg+stack)"
+            tamper_status = "1bit-trapped-i64+i1+cross-at+full-inflight-o2(reg+stack)"
         }
     }
 
