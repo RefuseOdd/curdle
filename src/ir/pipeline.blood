@@ -216,6 +216,26 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                         merged_ctor = true
                         break
                     }
+                    let li = ci + 1
+                    while li < final_lines.len() {
+                        let nl = final_lines[li].clone()
+                        if nl.contains("[") {
+                            let nlb = nl.find("[") catch { NotFound => 0 }
+                            let ntail = nl[(nlb + 1)..nl.len()]
+                            let nsep = if ntail.trim().starts_with("]") { " " } else { ", " }
+                            final_lines[ci] = "${fl[0..(lb + 1)]}${new_n}${fl[xp..fl.len()]}"
+                            final_lines[li] = "${nl[0..(nlb + 1)]} ${ctor_entry}${nsep}${ntail}"
+                            merged_ctor = true
+                            break
+                        }
+                        if !nl.trim().is_empty() {
+                            break
+                        }
+                        li += 1
+                    }
+                    if merged_ctor {
+                        break
+                    }
                 }
             }
             ci += 1
@@ -707,4 +727,12 @@ test "merges RTK constructor at priority 101 across empty, single-line, and mult
     let r3 = obfuscate_llvm_ir(cfg, "ctor-seed", ir_multi)
     assert r3.ir.contains("[2 x { i32, ptr, ptr }] [ { i32, ptr, ptr } { i32 101, ptr @_curdle_rtk_init_")
     assert r3.ir.contains("@user_ctor2")
+
+    let ir_next = "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }]\n[\n  { i32, ptr, ptr } { i32 200, ptr @user_ctor3, ptr null }\n]\n${base_fn}"
+    let r4 = obfuscate_llvm_ir(cfg, "ctor-seed", ir_next)
+    assert r4.ir.contains("[2 x { i32, ptr, ptr }]")
+    assert r4.ir.contains("{ i32 101, ptr @_curdle_rtk_init_")
+    assert r4.ir.contains("@user_ctor3")
+    let ctor_hits = r4.ir.split("@llvm.global_ctors = ").len()
+    assert ctor_hits == 2
 }
