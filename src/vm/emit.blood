@@ -1319,6 +1319,41 @@ test "virtualizes integer function with direct-threaded dispatch, superoperators
     let gp_res = virtualize_ir_function("blood$$vmp_vmp.gptr$$1", "gptr", gep_ptr_ir.lines(), "vm-seed-1")
     assert gp_res.ok
 
+    let adj_attr_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.adj$$1(ptr %p) {
+        entry:
+          %r = call i64 @ext_adj(ptr dereferenceable(8)byval(i64) %p)
+          ret i64 %r
+        }
+        """
+    let adj_res = virtualize_ir_function("blood$$vmp_vmp.adj$$1", "adj", adj_attr_ir.lines(), "vm-seed-1")
+    assert !adj_res.ok
+
+    let sw_name_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.swiftself_ok$$1(i64 %x) {
+        entry:
+          switch i64 %x, label %d [
+            i64 18446744073709551615, label %t
+          ]
+        t:
+          ret i64 1
+        d:
+          ret i64 0
+        }
+        """
+    let swn_res = virtualize_ir_function("blood$$vmp_vmp.swiftself_ok$$1", "swiftself_ok", sw_name_ir.lines(), "vm-seed-1")
+    assert swn_res.ok
+
+    let byval_sp_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.bvsp$$1(ptr byval (i64) %p) {
+        entry:
+          %v = load i64, ptr %p, align 8
+          ret i64 %v
+        }
+        """
+    let bvsp_res = virtualize_ir_function("blood$$vmp_vmp.bvsp$$1", "bvsp", byval_sp_ir.lines(), "vm-seed-1")
+    assert !bvsp_res.ok
+
     let collision_ir = """
         define internal fastcc i64 @blood$$vmp_vmp.col$$1(i64 %pc, i64 %_cvm_arg_0) {
         entry_alloca:

@@ -933,7 +933,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 let c_part = ct[0..cp].trim()
                 let c_sp = c_part.find(" ") catch { NotFound => 0 }
                 let c_imm_s = c_part[(c_sp + 1)..c_part.len()].trim()
-                let .Some(c_imm) = parse_i64_literal(c_imm_s) else {
+                let .Some(c_imm) = vm_parse_i64_imm(c_imm_s) else {
                     return vm_lower_err("vm_functions '${orig_name}': bad switch case '${c_imm_s}'")
                 }
                 let c_lbl = ct[(cp + 9)..ct.len()].trim().clone()

@@ -272,7 +272,7 @@ priv fn vm_is_ascii_digits(s: str) -> bool {
     true
 }
 
-priv fn vm_is_safe_call_attr_str(attr_str: str) -> bool {
+priv fn vm_is_safe_attr_str(attr_str: str, allow_ext: bool) -> bool {
     let s = attr_str.trim()
     if s.is_empty() {
         return true
@@ -302,6 +302,10 @@ priv fn vm_is_safe_call_attr_str(attr_str: str) -> bool {
                         return false
                     }
                     pd -= 1
+                    if pd == 0 {
+                        i += 1
+                        break
+                    }
                 } else if pd == 0 && (b == ' ' || b == '\t') {
                     break
                 }
@@ -334,6 +338,7 @@ priv fn vm_is_safe_call_attr_str(attr_str: str) -> bool {
             || tk == "dead_on_unwind"
             || tk == "dead_on_return"
             || tk == "nofree"
+            || (allow_ext && (tk == "signext" || tk == "zeroext" || tk == "inreg" || tk == "returned"))
         {
             ti += 1
             continue
@@ -353,6 +358,10 @@ priv fn vm_is_safe_call_attr_str(attr_str: str) -> bool {
         return false
     }
     true
+}
+
+priv fn vm_is_safe_call_attr_str(attr_str: str) -> bool {
+    vm_is_safe_attr_str(attr_str, false)
 }
 
 priv fn vm_parse_call_ret_type(rest_before: str) -> Option<(str, Vec<str>)> {
@@ -594,17 +603,6 @@ priv fn vm_extract_ret_type(before_at: str) -> Option<(str, Vec<str>)> {
 }
 
 priv fn vm_parse_header(header: str) -> Option<(str, Vec<str>, Vec<VmParam>)> {
-    if header.contains("returns_twice")
-        || header.contains("sret(")
-        || header.contains("byval(")
-        || header.contains("inalloca(")
-        || header.contains("preallocated(")
-        || header.contains("swifterror")
-        || header.contains("swiftself")
-        || header.contains("...")
-    {
-        return .None
-    }
     let at_pos = header.find("@") catch { NotFound => return .None }
     let before_at = header[0..at_pos].trim()
     if before_at.contains("available_externally") {
@@ -616,7 +614,8 @@ priv fn vm_parse_header(header: str) -> Option<(str, Vec<str>, Vec<VmParam>)> {
 
     let lp = header.find_from("(", at_pos) catch { NotFound => return .None }
     let .Some(rp) = vm_find_matching_paren(header, lp) else { return .None }
-    if header[rp..header.len()].contains(" comdat") {
+    let after_rp = header[rp..header.len()]
+    if after_rp.contains(" comdat") || line_contains_word_outside_quotes(after_rp, "returns_twice") {
         return .None
     }
     let p_str = header[(lp + 1)..rp].trim()
@@ -626,6 +625,9 @@ priv fn vm_parse_header(header: str) -> Option<(str, Vec<str>, Vec<VmParam>)> {
         let p_items = vm_split_top_level_commas(p_str)
         for item in p_items {
             let t = item.trim()
+            if t == "..." {
+                return .None
+            }
             if t.starts_with("{") {
                 let rb = t.find("}") catch { NotFound => return .None }
                 let agg_ty = t[0..(rb + 1)].trim()
@@ -633,7 +635,10 @@ priv fn vm_parse_header(header: str) -> Option<(str, Vec<str>, Vec<VmParam>)> {
                     return .None
                 }
                 let rest = t[(rb + 1)..t.len()].trim()
-                let .Some((p_reg, _)) = vm_extract_param_reg(rest) else {
+                let .Some((p_reg, reg_pos)) = vm_extract_param_reg(rest) else {
+                    return .None
+                }
+                if !vm_is_safe_attr_str(rest[0..reg_pos].trim(), true) {
                     return .None
                 }
                 total_param_regs += ftys.len()
@@ -644,7 +649,11 @@ priv fn vm_parse_header(header: str) -> Option<(str, Vec<str>, Vec<VmParam>)> {
                 if vm_val_bits(p_ty) is .None {
                     return .None
                 }
-                let .Some((p_reg, _)) = vm_extract_param_reg(t[(sp + 1)..t.len()].trim()) else {
+                let rest = t[(sp + 1)..t.len()].trim()
+                let .Some((p_reg, reg_pos)) = vm_extract_param_reg(rest) else {
+                    return .None
+                }
+                if !vm_is_safe_attr_str(rest[0..reg_pos].trim(), true) {
                     return .None
                 }
                 total_param_regs += 1
