@@ -12,16 +12,20 @@ priv fn make_rtk_table(seed: str) -> RtkTable {
         derive_u64_mask(seed, "rtk", 1) | 1,
         derive_u64_mask(seed, "rtk", 2) | 1,
         derive_u64_mask(seed, "rtk", 3) | 1,
+        derive_u64_mask(seed, "rtk", 4) | 1,
+        derive_u64_mask(seed, "rtk", 5) | 1,
+        derive_u64_mask(seed, "rtk", 6) | 1,
+        derive_u64_mask(seed, "rtk", 7) | 1,
     ]
     RtkTable { sym: "@_curdle_rtk_${tag}", vals: vals }
 }
 
 priv fn format_rtk_global(rtk: RtkTable) -> str {
-    "${rtk.sym} = internal global [4 x i64] [ i64 ${rtk.vals[0].to_i64()}, i64 ${rtk.vals[1].to_i64()}, i64 ${rtk.vals[2].to_i64()}, i64 ${rtk.vals[3].to_i64()} ], align 8"
+    "${rtk.sym} = internal global [8 x i64] [ i64 ${rtk.vals[0].to_i64()}, i64 ${rtk.vals[1].to_i64()}, i64 ${rtk.vals[2].to_i64()}, i64 ${rtk.vals[3].to_i64()}, i64 ${rtk.vals[4].to_i64()}, i64 ${rtk.vals[5].to_i64()}, i64 ${rtk.vals[6].to_i64()}, i64 ${rtk.vals[7].to_i64()} ], align 8"
 }
 
 priv fn emit_rtk_load(mut out: Vec<str>, rtk: RtkTable, slot: u64, dst: str, pfx: str) {
-    out.push("  %${pfx}_rp = getelementptr inbounds [4 x i64], ptr ${rtk.sym}, i64 0, i64 ${slot}")
+    out.push("  %${pfx}_rp = getelementptr inbounds [8 x i64], ptr ${rtk.sym}, i64 0, i64 ${slot}")
     out.push("  ${dst} = load volatile i64, ptr %${pfx}_rp, align 8")
 }
 
@@ -36,19 +40,19 @@ priv fn emit_mba_op(
     uid: u64,
     rtk: RtkTable,
 ) {
-    let slot = uid % 4
+    let slot = 4 + (uid % 4)
     let k_raw = rtk.vals[slot]
     emit_rtk_load(mut out, rtk, slot, "%curdle_mrk_${uid}", "curdle_mrk_${uid}")
     let h = "%curdle_mh_${uid}"
     if ty == "i32" {
         let k32 = (k_raw & 0xffffffff).to_i32()
         out.push("  %curdle_mrkt_${uid} = trunc i64 %curdle_mrk_${uid} to i32")
-        out.push("  %curdle_mrz_${uid} = xor i32 %curdle_mrkt_${uid}, ${k32}")
-        out.push("  ${h} = xor i32 ${a}, %curdle_mrz_${uid}")
+        out.push("  %curdle_mrz_${uid} = sub i32 %curdle_mrkt_${uid}, ${k32}")
+        out.push("  ${h} = add i32 ${a}, %curdle_mrz_${uid}")
     } else {
         let k64 = k_raw.to_i64()
-        out.push("  %curdle_mrz_${uid} = xor i64 %curdle_mrk_${uid}, ${k64}")
-        out.push("  ${h} = xor i64 ${a}, %curdle_mrz_${uid}")
+        out.push("  %curdle_mrz_${uid} = sub i64 %curdle_mrk_${uid}, ${k64}")
+        out.push("  ${h} = add i64 ${a}, %curdle_mrz_${uid}")
     }
     if op_kind == 0 {
         if variant == 0 {
