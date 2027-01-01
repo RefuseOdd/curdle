@@ -138,7 +138,8 @@ pub fn explain_llvm_ir(
             } else if excluded {
                 "excluded"
             } else {
-                let (_, outcome) = flatten_ir_function(fn_name, move fn_block, "explain-seed")
+                let f_res = flatten_ir_function(fn_name, move fn_block, "explain-seed")
+                let outcome = f_res.outcome
                 cff_outcome_label(outcome)
             }
 

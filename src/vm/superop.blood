@@ -259,7 +259,7 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s53_dst = lshr i64 %s53_w1, 32")
     out.push("  %s53_src = and i64 %s53_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s53_src", "%s53_va", "s53_l")
-    let v53 = vm_derive_u64(seed, fn_name, "sup_v53") % 5
+    let v53 = vm_derive_u64(seed, fn_name, "sup_v53") % 6
     emit_mba_op(mut out, "%s53_r", "i64", "%s53_va", "%s53_c", 0, v53, 9201, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s53_dst", "%s53_r", "s53_s")
     emit_vm_threaded_dispatch(mut out, "dt_s53", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -271,7 +271,7 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s54_dst = lshr i64 %s54_w1, 32")
     out.push("  %s54_src = and i64 %s54_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s54_src", "%s54_va", "s54_l")
-    let v54 = vm_derive_u64(seed, fn_name, "sup_v54") % 5
+    let v54 = vm_derive_u64(seed, fn_name, "sup_v54") % 6
     emit_mba_op(mut out, "%s54_r", "i64", "%s54_va", "%s54_c", 1, v54, 9202, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s54_dst", "%s54_r", "s54_s")
     emit_vm_threaded_dispatch(mut out, "dt_s54", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -283,7 +283,7 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s55_dst = lshr i64 %s55_w1, 32")
     out.push("  %s55_src = and i64 %s55_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s55_src", "%s55_va", "s55_l")
-    let v55 = vm_derive_u64(seed, fn_name, "sup_v55") % 5
+    let v55 = vm_derive_u64(seed, fn_name, "sup_v55") % 6
     emit_mba_op(mut out, "%s55_r", "i64", "%s55_va", "%s55_c", 2, v55, 9203, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s55_dst", "%s55_r", "s55_s")
     emit_vm_threaded_dispatch(mut out, "dt_s55", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -307,7 +307,8 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s57_dst = lshr i64 %s57_w1, 32")
     out.push("  %s57_src = and i64 %s57_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s57_src", "%s57_va", "s57_l")
-    emit_mba_op(mut out, "%s57_r", "i64", "%s57_va", "%s57_c", 5, 0, 9205, seed, fn_name, rtk)
+    let v57 = vm_derive_u64(seed, fn_name, "sup_v57") % 2
+    emit_mba_op(mut out, "%s57_r", "i64", "%s57_va", "%s57_c", 5, v57, 9205, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s57_dst", "%s57_r", "s57_s")
     emit_vm_threaded_dispatch(mut out, "dt_s57", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
