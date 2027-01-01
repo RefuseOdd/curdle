@@ -480,11 +480,12 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             rm_rf(tmp)
             return 1
         }
-        let .Some(vmbc_at_ir) = flip_first_vmbc_bit(out_ir_txt) else {
-            std.sys.Stdio.eprintln("audit: could not locate @_curdle_vmbc_ for cross-table anti-tamper probe")
+        let .Some(vmbc_at_raw) = flip_nth_vmbc_bit(out_ir_txt, 1) else {
+            std.sys.Stdio.eprintln("audit: could not locate second @_curdle_vmbc_ for cross-table anti-tamper probe")
             rm_rf(tmp)
             return 1
         }
+        let vmbc_at_ir = vmbc_at_raw.replace("%ev = call i64 @blood$$audit_audit.vmfn$$1(i64 42)", "%ev = add i64 0, 0")
         let caller_only_main = "\ndefine i32 @main() {\nentry:\n  %c = call i64 @blood$$audit_audit.caller$$3(i64 42)\n  %ok = icmp eq i64 %c, 3745594884\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
         let at_ll = path_join(tmp, "vmbc_at_tamper.ll")
         let at_bin = path_join(tmp, "vmbc_at_tamper")
@@ -536,7 +537,12 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             return 1
         }
         let tr_hard = run_cmd(tracer_bin, [hard_bin, "AUDIT-SENTINEL-KEY-8841"], "", 5)
-        if !tr_hard.timed_out && !tr_hard.launch_err && tr_hard.exit_code == 0 && tr_hard.stdout == r_plain.stdout {
+        if tr_hard.launch_err || tr_hard.exit_code == 126 || tr_hard.exit_code == 127 {
+            std.sys.Stdio.eprintln("audit: ptrace runner failed to launch hardened binary (exit=${tr_hard.exit_code})")
+            rm_rf(tmp)
+            return 1
+        }
+        if !tr_hard.timed_out && tr_hard.exit_code == 0 && tr_hard.stdout == r_plain.stdout {
             std.sys.Stdio.eprintln("audit: ANTI-DEBUG FAILED — hardened --anti-debug produced intact output under ptrace")
             rm_rf(tmp)
             return 1

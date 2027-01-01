@@ -127,14 +127,15 @@ priv fn line_contains_word_outside_quotes(line: str, word: str) -> bool {
 priv fn collect_attr_groups_with_token(lines: Vec<str>, tok: str) -> Vec<u64> {
     let ids: Vec<u64> = []
     for line in lines {
-        if !line.starts_with("attributes #") {
+        let t = strip_ir_line_comment(line).trim()
+        if !t.starts_with("attributes ") && !t.starts_with("attributes\t") {
             continue
         }
-        let lb = line.find("{") catch { NotFound => continue }
-        let rb = line.find_from("}", lb + 1) catch { NotFound => continue }
-        let inner = line[(lb + 1)..rb]
+        let lb = t.find("{") catch { NotFound => continue }
+        let rb = t.find_from("}", lb + 1) catch { NotFound => continue }
+        let inner = t[(lb + 1)..rb]
         if line_contains_word_outside_quotes(inner, tok) {
-            if parse_attr_group_id(line) is .Some(aid) {
+            if parse_attr_group_id(t) is .Some(aid) {
                 if !ids.contains(aid) {
                     ids.push(aid)
                 }
@@ -214,14 +215,29 @@ priv fn detect_ir_target_os(lines: Vec<str>) -> str {
     ""
 }
 
-priv fn find_global_sym_pos(code: str, sym: str) -> Option<u64> {
-    let needle = "@${sym}"
-    let nlen = needle.len()
+priv fn find_global_sym_pos(code: str, sym: str) -> Option<(u64, u64)> {
+    let unq = "@${sym}"
+    let qut = "@\"${sym}\""
+    let ulen = unq.len()
+    let qlen = qut.len()
     let n = code.len()
     let i: u64 = 0
     let in_str = false
     while i < n {
         let b = code.byte(i)
+        if !in_str && i + qlen <= n && code[i..(i + qlen)] == qut {
+            let before_ok = i == 0 || code.byte(i - 1) == ' ' || code.byte(i - 1) == '\t'
+            let after = i + qlen
+            let after_ok = after == n
+                || code.byte(after) == '('
+                || code.byte(after) == ' '
+                || code.byte(after) == '\t'
+                || code.byte(after) == '\r'
+                || code.byte(after) == '='
+            if before_ok && after_ok {
+                return .Some((i, after))
+            }
+        }
         if b == '"' {
             in_str = !in_str
             i += 1
@@ -235,16 +251,17 @@ priv fn find_global_sym_pos(code: str, sym: str) -> Option<u64> {
             i += 1
             continue
         }
-        if i + nlen <= n && code[i..(i + nlen)] == needle {
+        if i + ulen <= n && code[i..(i + ulen)] == unq {
             let before_ok = i == 0 || code.byte(i - 1) == ' ' || code.byte(i - 1) == '\t'
-            let after = i + nlen
+            let after = i + ulen
             let after_ok = after == n
                 || code.byte(after) == '('
                 || code.byte(after) == ' '
                 || code.byte(after) == '\t'
                 || code.byte(after) == '\r'
+                || code.byte(after) == '='
             if before_ok && after_ok {
-                return .Some(i)
+                return .Some((i, after))
             }
         }
         i += 1
@@ -257,11 +274,21 @@ priv fn ir_find_sym_line(lines: Vec<str>, sym: str) -> Option<(bool, str)> {
         let code = strip_ir_line_comment(line).trim()
         let is_def = code.starts_with("define ") || code.starts_with("define\t")
         let is_decl = code.starts_with("declare ") || code.starts_with("declare\t")
-        if !is_def && !is_decl {
+        if is_def || is_decl {
+            if find_global_sym_pos(code, sym) is .Some(_) {
+                return .Some((is_def, code.clone()))
+            }
             continue
         }
-        if find_global_sym_pos(code, sym) is .Some(_) {
-            return .Some((is_def, code.clone()))
+        if code.starts_with("@") {
+            if find_global_sym_pos(code, sym) is .Some((sp, se)) {
+                if sp == 0 {
+                    let rest = code[se..code.len()].trim()
+                    if rest.starts_with("=") {
+                        return .Some((true, code.clone()))
+                    }
+                }
+            }
         }
     }
     .None
@@ -297,12 +324,12 @@ priv fn last_ws_token(s: str) -> str {
 }
 
 priv fn decl_matches_sig(decl_line: str, sym: str, want_ret: str, want_params: Vec<str>) -> bool {
-    let .Some(at_pos) = find_global_sym_pos(decl_line, sym) else { return false }
+    let .Some((at_pos, sym_end)) = find_global_sym_pos(decl_line, sym) else { return false }
     let ret_tok = last_ws_token(decl_line[0..at_pos])
     if ret_tok != want_ret {
         return false
     }
-    let p = at_pos + 1 + sym.len()
+    let p = sym_end
     while p < decl_line.len() && (decl_line.byte(p) == ' ' || decl_line.byte(p) == '\t') {
         p += 1
     }
@@ -673,18 +700,20 @@ priv fn icall_lookup_or_add(mut used: Vec<str>, sym: str) -> u64 {
     idx
 }
 
-priv fn fn_uses_ssa_name(fn_lines: Vec<str>, ssa: str) -> bool {
-    let slen = ssa.len()
+priv fn fn_uses_ssa_ident(fn_lines: Vec<str>, ident: str) -> bool {
+    let ilen = ident.len()
     for line in fn_lines {
-        if !line.contains(ssa) {
+        if !line.contains(ident) {
             continue
         }
         let n = line.len()
         let pos: u64 = 0
-        while pos + slen <= n {
-            let found = line.find_from(ssa, pos) catch { NotFound => break }
-            let after = found + slen
-            if after == n || !is_ir_ident_byte(line.byte(after)) {
+        while pos + ilen <= n {
+            let found = line.find_from(ident, pos) catch { NotFound => break }
+            let before_ok = found == 0 || !is_ir_ident_byte(line.byte(found - 1))
+            let after = found + ilen
+            let after_ok = after == n || !is_ir_ident_byte(line.byte(after))
+            if before_ok && after_ok {
                 return true
             }
             pos = found + 1
@@ -850,11 +879,12 @@ priv fn rewrite_fn_indirect_calls(
             if candidates.contains(callee) {
                 let idx = icall_lookup_or_add(mut used_callees, callee)
                 let enc_idx = (idx ^ idx_mask).to_i64()
-                let fp_reg = "%curdle_icf_${uid}"
-                while fn_uses_ssa_name(fn_lines, fp_reg) {
+                let ident = "curdle_icf_${uid}"
+                while fn_uses_ssa_ident(fn_lines, ident) {
                     uid += 1
-                    fp_reg = "%curdle_icf_${uid}"
+                    ident = "curdle_icf_${uid}"
                 }
+                let fp_reg = "%${ident}"
                 out.push("  ${fp_reg} = call fastcc ptr ${get_sym}(i64 ${enc_idx})")
                 out.push("${line[0..at_pos]}${fp_reg}${line[lp..line.len()]}")
                 uid += 1

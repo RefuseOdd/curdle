@@ -19,13 +19,26 @@ pub struct IrObfResult {
     pub vm_error: str,
 }
 priv fn parse_attr_group_id(line: str) -> Option<u64> {
-    if !line.starts_with("attributes #") {
+    let t = line.trim()
+    if !t.starts_with("attributes ") && !t.starts_with("attributes\t") {
         return .None
     }
-    let rest = line[12..line.len()]
-    let sp = rest.find(" ") catch { NotFound => return .None }
-    let id_s = rest[0..sp].trim()
-    let id = std.num.parse_u64(id_s) catch { _ => return .None }
+    let p: u64 = 10
+    while p < t.len() && (t.byte(p) == ' ' || t.byte(p) == '\t') {
+        p += 1
+    }
+    if p >= t.len() || t.byte(p) != '#' {
+        return .None
+    }
+    let ds = p + 1
+    let de = ds
+    while de < t.len() && t.byte(de) >= '0' && t.byte(de) <= '9' {
+        de += 1
+    }
+    if de <= ds {
+        return .None
+    }
+    let id = std.num.parse_u64(t[ds..de]) catch { _ => return .None }
     .Some(id)
 }
 
@@ -350,7 +363,12 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                 let should_harden = (cfg.preset == .Hardened || !matched_prot.is_empty()) && !fn_name.is_empty() && is_user_app_fn(cfg, seed, orig_name)
                 if should_harden {
                     total_user += 1
-                    let (f_lines, outcome) = flatten_ir_function(fn_name, move fn_block, seed)
+                    let is_rt = line_has_attr_token(fn_block[0], "returns_twice", rt_group_ids)
+                    let (f_lines, outcome) = if is_rt {
+                        (fn_block, FlattenOutcome.SkippedOther)
+                    } else {
+                        flatten_ir_function(fn_name, move fn_block, seed)
+                    }
                     match outcome {
                         .Flattened => { total_flat += 1 },
                         .SkippedSmall => { total_skip_small += 1 },
@@ -358,7 +376,11 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                         .SkippedSsa => { total_skip_ssa += 1 },
                         .SkippedOther => { total_skip_other += 1 },
                     }
-                    let m_lines = apply_mba_and_const_hiding(fn_name, move f_lines, seed, mut total_mba, mut total_const)
+                    let m_lines = if is_rt {
+                        f_lines
+                    } else {
+                        apply_mba_and_const_hiding(fn_name, move f_lines, seed, mut total_mba, mut total_const)
+                    }
                     let ic_lines = rewrite_fn_indirect_calls(move m_lines, icall_candidates, rt_group_ids, rtk_info.tag, seed, mut used_icall_callees, mut total_icalls)
                     for fl in ic_lines {
                         final_lines.push(fl.clone())
@@ -414,15 +436,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     }
 
     if total_vm > 0 || !used_icall_callees.is_empty() || (!ad_check_sym.is_empty() && ad_trap_on_detect) {
-        let has_trap_decl = false
-        for fl in final_lines {
-            let ft = fl.trim()
-            if ft.starts_with("declare ") && ft.contains("@llvm.trap(") {
-                has_trap_decl = true
-                break
-            }
-        }
-        if !has_trap_decl {
+        if ir_find_sym_line(final_lines, "llvm.trap") is .None {
             final_lines.push("declare void @llvm.trap()")
         }
     }
@@ -1116,18 +1130,28 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     let res_bf = obfuscate_llvm_ir(cfg_std_ad, "bf-seed", ir_bad_fopen)
     assert !res_bf.vm_error.is_empty()
 
-    let ir_ws_fopen = "target triple = \"x86_64-unknown-linux-gnu\"\ndeclare ptr @fopen (ptr, ptr)\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let ir_ws_fopen = "target triple = \"x86_64-unknown-linux-gnu\"\ndeclare ptr @fopen (ptr, ptr)\ndeclare void @llvm.trap ()\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
     let res_wf = obfuscate_llvm_ir(cfg_std_ad, "wf-seed", ir_ws_fopen)
     assert res_wf.vm_error.is_empty()
     assert !res_wf.ir.contains("declare ptr @fopen(ptr, ptr)")
+    assert !res_wf.ir.contains("declare void @llvm.trap()")
 
-    let ir_edge_icall = "target triple = \"x86_64-unknown-linux-gnu\"\ndefine internal fastcc i64 @blood$$app_app.good$$1(i64 %x) {\nentry:\n  %r = add i64 %x, 1\n  ret i64 %r\n}\ndefine internal fastcc i64 @blood$$app_app.rtcallee$$2(i64 %x) #7 {\nentry:\n  ret i64 %x\n}\ndefine internal fastcc i64 @blood$$app_app.rtcaller$$4(i64 %x) #7 {\nentry:\n  %z = call fastcc i64 @blood$$app_app.good$$1(i64 %x)\n  ret i64 %z\n}\ndefine internal fastcc i64 @blood$$app_app.caller$$3(i64 %x) {\nentry:\n  %curdle_icf_0 = add i64 %x, 2\n  br label %next\nnext:\n  %p = phi i64 [ %curdle_icf_0, %entry ] ; call fastcc i64 @blood$$app_app.good$$1(i64 %x)\n  %a = call fastcc i64 @blood$$app_app.good$$1(i64 %p)\n  %b = call fastcc i64 @blood$$app_app.rtcallee$$2(i64 %a)\n  %c = call fastcc i64 @blood$$app_app.good$$1(i64 %b) #7\n  musttail\tcall fastcc i64 @blood$$app_app.good$$1(i64 %c)\n  ret i64 %c\n}\nattributes #7 = { returns_twice }\n"
+    let ir_qfopen = "target triple = \"x86_64-unknown-linux-gnu\"\ndeclare ptr @\"fopen\"(ptr, ptr)\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let res_qf = obfuscate_llvm_ir(cfg_std_ad, "qf-seed", ir_qfopen)
+    assert res_qf.vm_error.is_empty()
+    assert !res_qf.ir.contains("declare ptr @fopen(ptr, ptr)")
+
+    let ir_gfopen = "target triple = \"x86_64-unknown-linux-gnu\"\n@fopen = global i64 0\n"
+    let res_gf = obfuscate_llvm_ir(cfg_std_ad, "gf-seed", ir_gfopen)
+    assert !res_gf.vm_error.is_empty()
+
+    let ir_edge_icall = "target triple = \"x86_64-unknown-linux-gnu\"\ndefine internal fastcc i64 @blood$$app_app.good$$1(i64 %x) {\nentry:\n  %r = add i64 %x, 1\n  ret i64 %r\n}\ndefine internal fastcc i64 @blood$$app_app.rtcallee$$2(i64 %x) #7 {\nentry:\n  ret i64 %x\n}\ndefine internal fastcc i64 @blood$$app_app.rtcaller$$4(i64 %x) #7 {\nentry:\n  %z = call fastcc i64 @blood$$app_app.good$$1(i64 %x)\n  ret i64 %z\n}\ndefine internal fastcc i64 @blood$$app_app.caller$$3(i64 %x) {\nentry:\n  %\"curdle_icf_0\" = add i64 %x, 2\n  br label %curdle_icf_1\ncurdle_icf_1:\n  %p = phi i64 [ %\"curdle_icf_0\", %entry ] ; call fastcc i64 @blood$$app_app.good$$1(i64 %x)\n  %a = call fastcc i64 @blood$$app_app.good$$1(i64 %p)\n  %b = call fastcc i64 @blood$$app_app.rtcallee$$2(i64 %a)\n  %c = call fastcc i64 @blood$$app_app.good$$1(i64 %b) #7\n  %m = musttail\tcall fastcc i64 @blood$$app_app.good$$1(i64 %c)\n  ret i64 %m\n}\n  attributes\t#7 = { returns_twice }\n"
     let cfg_ec = default_config()
     cfg_ec.preset = .Hardened
     let res_ec = obfuscate_llvm_ir(cfg_ec, "ec-icall-seed", ir_edge_icall)
     assert res_ec.vm_error.is_empty()
-    assert res_ec.ir.contains("%curdle_icf_1 = call fastcc ptr @_curdle_icall_get_")
-    assert !res_ec.ir.contains("%curdle_icf_2 =")
+    assert res_ec.ir.contains("%curdle_icf_2 = call fastcc ptr @_curdle_icall_get_")
+    assert !res_ec.ir.contains("%curdle_icf_3 =")
     assert res_ec.ir.contains("musttail\tcall fastcc i64 @_c")
     assert res_ec.ir.contains("call fastcc i64 @blood$$app_app.rtcallee$$2")
     assert res_ec.ir.contains("call fastcc i64 @_c")
