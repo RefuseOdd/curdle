@@ -88,7 +88,8 @@ priv fn vm_ensure_noinline_header(hdr: str, rp: u64) -> str {
         while insert_at > rp + 1 && (out.byte(insert_at - 1) == ' ' || out.byte(insert_at - 1) == '\t') {
             insert_at -= 1
         }
-        return "${out[0..insert_at]} noinline${out[insert_at..out.len()]}"
+        let sp_after = if insert_at < out.len() && out.byte(insert_at) != ' ' && out.byte(insert_at) != '\t' { " " } else { "" }
+        return "${out[0..insert_at]} noinline${sp_after}${out[insert_at..out.len()]}"
     }
     let bp = out.find(" {") catch { NotFound => 0 }
     if bp > 0 {

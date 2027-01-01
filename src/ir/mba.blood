@@ -1056,6 +1056,9 @@ test "non-linear degree-2 permutation polynomial MBA inverts exactly mod 2^64 an
     let neg_ic64 = 0u64.wrapping_sub(pinv.wrapping_mul(pc))
     let xs64: Vec<u64> = [0, 1, 2, 0x7fffffff, 0x80000000, 0x7fffffffffffffff, 0x8000000000000000, 0xffffffffffffffff, 0xdeadbeefcafebabe]
     for x in xs64 {
+        let ym = x.wrapping_add(pa64.wrapping_mul(x.wrapping_mul(x))).wrapping_add(pc)
+        let um = ym.wrapping_add(0u64.wrapping_sub(pc))
+        assert um.wrapping_sub(pa64.wrapping_mul(um.wrapping_mul(um))) == x
         let y = pa64.wrapping_mul(x.wrapping_mul(x)).wrapping_add(pm.wrapping_mul(x)).wrapping_add(pc)
         let u = y.wrapping_mul(pinv).wrapping_add(neg_ic64)
         let pma = pa64.wrapping_mul(pinv)

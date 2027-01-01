@@ -456,26 +456,38 @@ priv fn flatten_ir_function(
         out.push("  %curdle_sp_${si} = alloca ${spill_types[si]}")
         si += 1
     }
+    let entry_body: Vec<str> = []
+    let saw_non_alloca = false
     ei = 2
     while ei < entry_end - 1 {
-        out.push(strip_pure_mem_attrs(fn_lines[ei]))
+        let el = strip_pure_mem_attrs(fn_lines[ei])
+        let et = el.trim()
+        if !saw_non_alloca && (et.is_empty() || et.contains(" = alloca ")) {
+            out.push(el)
+        } else {
+            saw_non_alloca = true
+            entry_body.push(el)
+        }
         ei += 1
     }
     let disp_salt = derive_u64_mask(seed, fn_name, 0x6473) | 1
     let disp_exp64 = rtk.vals[5].wrapping_mul(disp_salt)
     let disp_exp32 = (disp_exp64 & 0xffffffff).to_i32()
     let cff_site: u64 = 0
+    out.push("  %curdle_rdy = load i8, ptr @_curdle_rtk_ready_${rtk.tag}, align 1")
+    out.push("  %curdle_need = icmp eq i8 %curdle_rdy, 0")
+    out.push("  br i1 %curdle_need, label %curdle_lazy_init, label %curdle_ready")
+    out.push("curdle_lazy_init:")
+    out.push("  call void @_curdle_rtk_init_${rtk.tag}()")
+    out.push("  br label %curdle_ready")
+    out.push("curdle_ready:")
+    for ebl in entry_body {
+        out.push(ebl.clone())
+    }
     if can_indbr {
         let init_mask = derive_u64_mask(seed, fn_name, 0x696e) & 0xffffffff
         let init_a = (bb0_id ^ init_mask).to_i32()
         let init_b = init_mask.to_i32()
-        out.push("  %curdle_rdy = load i8, ptr @_curdle_rtk_ready_${rtk.tag}, align 1")
-        out.push("  %curdle_need = icmp eq i8 %curdle_rdy, 0")
-        out.push("  br i1 %curdle_need, label %curdle_lazy_init, label %curdle_ready")
-        out.push("curdle_lazy_init:")
-        out.push("  call void @_curdle_rtk_init_${rtk.tag}()")
-        out.push("  br label %curdle_ready")
-        out.push("curdle_ready:")
         emit_cff_hidden_i64(mut out, "%curdle_chtk", cht_k, seed, fn_name, 0, "curdle_ck", rtk)
         emit_cff_hidden_i64(mut out, "%curdle_chts", cht_s, seed, fn_name, 1, "curdle_cs", rtk)
         emit_rtk_load(mut out, rtk, 5, "%curdle_drk", "curdle_drk")
