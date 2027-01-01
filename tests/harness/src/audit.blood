@@ -662,22 +662,30 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                     rm_rf(tmp)
                     return 1
                 }
-                let vm_if_harness = "\ndeclare i32 @mprotect(ptr, i64, i32)\n@mid_once = internal global i64 0, align 8\n@mid_mp_err = internal global i32 0, align 4\ndefine void @mid_patch() noinline {\nentry:\n  %c = load i64, ptr @mid_once, align 8\n  %is0 = icmp eq i64 %c, 0\n  br i1 %is0, label %do_p, label %done\ndo_p:\n  store i64 1, ptr @mid_once, align 8\n  %p_int = ptrtoint ptr ${vmbc_sym} to i64\n  %p_aln = and i64 %p_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 8192, i32 3)\n  %mp_ok = icmp eq i32 %mp, 0\n  br i1 %mp_ok, label %do_flip, label %mp_fail\nmp_fail:\n  store i32 1, ptr @mid_mp_err, align 4\n  br label %done\ndo_flip:\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %jp = getelementptr inbounds i64, ptr %p_mut, i64 ${j_idx_s}\n  %jv = load volatile i64, ptr %jp, align 8\n  %jf = xor i64 %jv, 1\n  store volatile i64 %jf, ptr %jp, align 8\n  %bp = getelementptr inbounds i64, ptr %p_mut, i64 ${b_idx_s}\n  %bv = load volatile i64, ptr %bp, align 8\n  %bf = xor i64 %bv, 2\n  store volatile i64 %bf, ptr %bp, align 8\n  br label %done\ndone:\n  ret void\n}\ndefine i32 @main() {\nentry:\n  %r = call i64 @blood$$audit_audit.vmloop$$5(i64 5)\n  %me = load i32, ptr @mid_mp_err, align 4\n  %mfail = icmp ne i32 %me, 0\n  br i1 %mfail, label %ret_mp, label %chk_r\nret_mp:\n  ret i32 92\nchk_r:\n  %ok = icmp eq i64 %r, 61731\n  %rc = select i1 %ok, i32 0, i32 42\n  ret i32 %rc\n}\n"
-                let vm_if_ll = path_join(tmp, "vm_${isa_m}_inflight.ll")
-                let vm_if_bin = path_join(tmp, "vm_${isa_m}_inflight")
                 let vif_clean = vif_txt.replace("declare void @mid_patch()\n", "")
-                std.sys.Fs.write(vm_if_ll, std.bytes.of_str("${vif_clean}${vm_if_harness}"))?
-                let c_vif = run_cmd(clang_bin, ["-x", "ir", "-O2", vm_if_ll, "-o", vm_if_bin.clone()], tmp, 60)
-                if c_vif.timed_out || c_vif.launch_err || c_vif.exit_code != 0 {
-                    std.sys.Stdio.eprintln("audit: failed compiling VM (${isa_m}) in-flight tamper probe (${c_vif.exit_code})\n${c_vif.stderr}")
-                    rm_rf(tmp)
-                    return 1
-                }
-                let r_vif = run_cmd(vm_if_bin, [], tmp, 5)
-                if r_vif.launch_err || r_vif.exit_code == 92 || (!r_vif.timed_out && r_vif.exit_code == 0) {
-                    std.sys.Stdio.eprintln("audit: VM (${isa_m}) IN-FLIGHT TAMPER FAILED at -O2 (exit=${r_vif.exit_code})")
-                    rm_rf(tmp)
-                    return 1
+                let flip_names: Vec<str> = ["jmp", "br"]
+                let flip_idxs: Vec<str> = [j_idx_s.clone(), b_idx_s.clone()]
+                let fi_p: u64 = 0
+                while fi_p < 2 {
+                    let f_tag = flip_names[fi_p]
+                    let f_idx = flip_idxs[fi_p]
+                    let vm_if_harness = "\ndeclare i32 @mprotect(ptr, i64, i32)\n@mid_once = internal global i64 0, align 8\n@mid_mp_err = internal global i32 0, align 4\ndefine void @mid_patch() noinline {\nentry:\n  %c = load i64, ptr @mid_once, align 8\n  %is0 = icmp eq i64 %c, 0\n  br i1 %is0, label %do_p, label %done\ndo_p:\n  store i64 1, ptr @mid_once, align 8\n  %p_int = ptrtoint ptr ${vmbc_sym} to i64\n  %p_aln = and i64 %p_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 8192, i32 3)\n  %mp_ok = icmp eq i32 %mp, 0\n  br i1 %mp_ok, label %do_flip, label %mp_fail\nmp_fail:\n  store i32 1, ptr @mid_mp_err, align 4\n  br label %done\ndo_flip:\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %fp = getelementptr inbounds i64, ptr %p_mut, i64 ${f_idx}\n  %fv = load volatile i64, ptr %fp, align 8\n  %ff = xor i64 %fv, 1\n  store volatile i64 %ff, ptr %fp, align 8\n  br label %done\ndone:\n  ret void\n}\ndefine i32 @main() {\nentry:\n  %r = call i64 @blood$$audit_audit.vmloop$$5(i64 5)\n  %me = load i32, ptr @mid_mp_err, align 4\n  %mfail = icmp ne i32 %me, 0\n  br i1 %mfail, label %ret_mp, label %chk_r\nret_mp:\n  ret i32 92\nchk_r:\n  %ok = icmp eq i64 %r, 61731\n  %rc = select i1 %ok, i32 0, i32 42\n  ret i32 %rc\n}\n"
+                    let vm_if_ll = path_join(tmp, "vm_${isa_m}_${f_tag}_inflight.ll")
+                    let vm_if_bin = path_join(tmp, "vm_${isa_m}_${f_tag}_inflight")
+                    std.sys.Fs.write(vm_if_ll, std.bytes.of_str("${vif_clean}${vm_if_harness}"))?
+                    let c_vif = run_cmd(clang_bin, ["-x", "ir", "-O2", vm_if_ll, "-o", vm_if_bin.clone()], tmp, 60)
+                    if c_vif.timed_out || c_vif.launch_err || c_vif.exit_code != 0 {
+                        std.sys.Stdio.eprintln("audit: failed compiling VM (${isa_m}/${f_tag}) in-flight tamper probe (${c_vif.exit_code})\n${c_vif.stderr}")
+                        rm_rf(tmp)
+                        return 1
+                    }
+                    let r_vif = run_cmd(vm_if_bin, [], tmp, 5)
+                    if r_vif.timed_out || r_vif.launch_err || r_vif.exit_code == 92 || r_vif.exit_code == 0 {
+                        std.sys.Stdio.eprintln("audit: VM (${isa_m}/${f_tag}) IN-FLIGHT TAMPER FAILED at -O2 (exit=${r_vif.exit_code}, timeout=${r_vif.timed_out})")
+                        rm_rf(tmp)
+                        return 1
+                    }
+                    fi_p += 1
                 }
             }
             tamper_status = "1bit-trapped-i64+i1+cross-at+inflight-o2(reg+stack)"

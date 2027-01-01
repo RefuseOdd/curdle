@@ -97,7 +97,7 @@ priv fn format_rtk_globals_and_ctor(
     for afl in at_fn_lines {
         out.push(afl.clone())
     }
-    out.push("define internal void ${ctor_sym}() optnone noinline {")
+    out.push("define internal void ${ctor_sym}() optnone noinline cold {")
     out.push("entry:")
     out.push("  %i_p = alloca i64, align 8")
     out.push("  %acc_p = alloca i64, align 8")
@@ -201,7 +201,7 @@ priv fn format_rtk_globals_and_ctor(
     out.push("}")
 
     let init2_iv = derive_u64_mask(seed, "rtk2:iv", 0) | 1
-    out.push("define internal void ${init2_sym}() optnone noinline {")
+    out.push("define internal void ${init2_sym}() optnone noinline cold {")
     out.push("entry:")
     out.push("  %j_p = alloca i64, align 8")
     out.push("  %a2_p = alloca i64, align 8")
@@ -1166,82 +1166,404 @@ priv fn apply_mba_and_const_hiding(
     out
 }
 
+priv fn mba_strip_comment_trim(line: str) -> str {
+    let in_q = false
+    let i: u64 = 0
+    let n = line.len()
+    while i < n {
+        let ch = line.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q && ch == ';' {
+            return line[0..i].trim().clone()
+        }
+        i += 1
+    }
+    line.trim().clone()
+}
+
+priv fn mba_extract_block_label(line: str) -> Option<str> {
+    if line.is_empty() || line.starts_with(" ") || line.starts_with("\t") {
+        return .None
+    }
+    let t = mba_strip_comment_trim(line)
+    if !t.ends_with(":") {
+        return .None
+    }
+    let lbl = t[0..(t.len() - 1)]
+    if lbl.is_empty() {
+        return .None
+    }
+    if !(lbl.starts_with("\"") && lbl.ends_with("\"")) && (lbl.contains(" ") || lbl.contains("\t")) {
+        return .None
+    }
+    .Some(lbl.clone())
+}
+
+priv fn mba_is_ssa_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '$' || b == '-'
+}
+
+priv fn mba_fn_uses_ident_or_label(fn_lines: Vec<str>, name: str) -> bool {
+    let bare = "%${name}"
+    let quoted = "%\"${name}\""
+    let q_lbl = "\"${name}\""
+    let bl = bare.len()
+    let ql = quoted.len()
+    for ln in fn_lines {
+        if mba_extract_block_label(ln) is .Some(lbl) {
+            if lbl == name || lbl == q_lbl {
+                return true
+            }
+        }
+        if !ln.contains(name) {
+            continue
+        }
+        let in_q = false
+        let i: u64 = 0
+        let n = ln.len()
+        while i < n {
+            let ch = ln.byte(i)
+            if ch == ';' && !in_q {
+                break
+            }
+            if !in_q && ch == '%' {
+                if i + ql <= n && ln[i..(i + ql)] == quoted {
+                    return true
+                }
+                if i + bl <= n && ln[i..(i + bl)] == bare {
+                    let after = i + bl
+                    if after == n || !mba_is_ssa_ident_byte(ln.byte(after)) {
+                        return true
+                    }
+                }
+            }
+            if ch == '"' {
+                in_q = !in_q
+            }
+            i += 1
+        }
+    }
+    false
+}
+
+priv fn mba_is_all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.byte(i)
+        if ch < '0' || ch > '9' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn mba_count_unnamed_entry_slot(hdr: str) -> u64 {
+    let at_pos = hdr.find("@") catch { NotFound => return 0 }
+    let in_q = false
+    let lp: u64 = 0
+    let i = at_pos + 1
+    let n = hdr.len()
+    while i < n {
+        let ch = hdr.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q && ch == '(' {
+            lp = i
+            break
+        }
+        i += 1
+    }
+    if lp == 0 {
+        return 0
+    }
+    let depth: u64 = 0
+    let rp: u64 = 0
+    in_q = false
+    i = lp
+    while i < n {
+        let ch = hdr.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q {
+            if ch == '(' {
+                depth += 1
+            } else if ch == ')' {
+                depth -= 1
+                if depth == 0 {
+                    rp = i
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    if rp <= lp + 1 {
+        return 0
+    }
+    let inner = hdr[(lp + 1)..rp]
+    let items: Vec<str> = []
+    let start: u64 = 0
+    let pd: u64 = 0
+    let bd: u64 = 0
+    let sd: u64 = 0
+    let ad: u64 = 0
+    in_q = false
+    i = 0
+    let m = inner.len()
+    while i < m {
+        let ch = inner.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q {
+            if ch == '(' {
+                pd += 1
+            } else if ch == ')' && pd > 0 {
+                pd -= 1
+            } else if ch == '{' {
+                bd += 1
+            } else if ch == '}' && bd > 0 {
+                bd -= 1
+            } else if ch == '[' {
+                sd += 1
+            } else if ch == ']' && sd > 0 {
+                sd -= 1
+            } else if ch == '<' {
+                ad += 1
+            } else if ch == '>' && ad > 0 {
+                ad -= 1
+            } else if ch == ',' && pd == 0 && bd == 0 && sd == 0 && ad == 0 {
+                items.push(inner[start..i].trim().clone())
+                start = i + 1
+            }
+        }
+        i += 1
+    }
+    items.push(inner[start..m].trim().clone())
+    let slot: u64 = 0
+    for raw_item in items {
+        let it = raw_item.trim()
+        if it.is_empty() || it == "..." {
+            continue
+        }
+        let last_sp: u64 = 0
+        let found_sp = false
+        let j = it.len()
+        in_q = false
+        while j > 0 {
+            j -= 1
+            let ch = it.byte(j)
+            if ch == '"' {
+                in_q = !in_q
+            } else if !in_q && (ch == ' ' || ch == '\t') {
+                last_sp = j
+                found_sp = true
+                break
+            }
+        }
+        if !found_sp {
+            slot += 1
+        } else {
+            let last_tok = it[(last_sp + 1)..it.len()]
+            if !last_tok.starts_with("%") {
+                slot += 1
+            } else if mba_is_all_digits(last_tok[1..last_tok.len()]) {
+                slot += 1
+            }
+        }
+    }
+    slot
+}
+
+priv fn mba_is_alloca_instr(t: str) -> bool {
+    if t.starts_with("alloca ") || t.starts_with("alloca\t") {
+        return true
+    }
+    let in_q = false
+    let i: u64 = 0
+    let n = t.len()
+    while i < n {
+        let ch = t.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q && ch == '=' {
+            let rhs = t[(i + 1)..n].trim()
+            return rhs.starts_with("alloca ") || rhs.starts_with("alloca\t")
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn mba_is_phi_start_line(ct: str) -> bool {
+    if ct.starts_with("phi ") || ct.starts_with("phi\t") {
+        return true
+    }
+    let in_q = false
+    let i: u64 = 0
+    let n = ct.len()
+    while i < n {
+        let ch = ct.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q && ch == '=' {
+            let rhs = ct[(i + 1)..n].trim()
+            return rhs.starts_with("phi ") || rhs.starts_with("phi\t")
+        }
+        i += 1
+    }
+    false
+}
+
 priv fn replace_phi_pred_label(line: str, old_lbl: str, new_lbl: str) -> str {
     let needle = "%${old_lbl}"
-    if !line.contains(needle) {
+    let q_needle = if old_lbl.starts_with("\"") { "" } else { "%\"${old_lbl}\"" }
+    if !line.contains(needle) && (q_needle.is_empty() || !line.contains(q_needle)) {
         return line.clone()
     }
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     let n = line.len()
     let nl = needle.len()
+    let ql = q_needle.len()
+    let in_q = false
     while i < n {
-        if i + nl <= n && line[i..(i + nl)] == needle {
-            let prev_ok = i > 0 && (line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' || line.byte(i - 1) == ',')
-            let after = i + nl
-            let after_ok = after < n && (line.byte(after) == ' ' || line.byte(after) == '\t' || line.byte(after) == ']')
-            if prev_ok && after_ok {
-                let p = i
-                while p > 0 && (line.byte(p - 1) == ' ' || line.byte(p - 1) == '\t') {
-                    p -= 1
-                }
-                if p > 0 && line.byte(p - 1) == ',' {
-                    out.push_str("%${new_lbl}")
-                    i = after
-                    continue
+        let ch = line.byte(i)
+        if !in_q && ch == ';' {
+            out.push_str(line[i..n])
+            break
+        }
+        if !in_q && ch == '%' {
+            let match_len: u64 = 0
+            if ql > 0 && i + ql <= n && line[i..(i + ql)] == q_needle {
+                match_len = ql
+            } else if i + nl <= n && line[i..(i + nl)] == needle {
+                match_len = nl
+            }
+            if match_len > 0 {
+                let prev_ok = i > 0 && (line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' || line.byte(i - 1) == ',')
+                let after = i + match_len
+                let after_ok = after == n || line.byte(after) == ' ' || line.byte(after) == '\t' || line.byte(after) == ']' || line.byte(after) == '\r'
+                if prev_ok && after_ok {
+                    let p = i
+                    while p > 0 && (line.byte(p - 1) == ' ' || line.byte(p - 1) == '\t') {
+                        p -= 1
+                    }
+                    if p > 0 && line.byte(p - 1) == ',' {
+                        out.push_str("%${new_lbl}")
+                        i = after
+                        continue
+                    }
                 }
             }
         }
-        out.push_byte(line.byte(i))
+        if ch == '"' {
+            in_q = !in_q
+        }
+        out.push_byte(ch)
         i += 1
     }
     out.to_str() catch { std.Malformed { .. } => line.clone() }
 }
 
 priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> Vec<str> {
-    if fn_lines.len() < 4 {
+    if fn_lines.len() < 3 {
         return fn_lines
     }
     for ln in fn_lines {
-        let t = ln.trim()
-        if t == "curdle_lazy_init:" || t == "vm_lazy_init:" || t == "svm_lazy_init:" || t == "curdle_mlazy:" || t == "curdle_mready:" || t.contains("%curdle_mrdy") || t.contains("%curdle_mneed") {
-            return fn_lines
+        if mba_extract_block_label(ln) is .Some(lbl) {
+            if lbl == "curdle_lazy_init" || lbl == "vm_lazy_init" || lbl == "svm_lazy_init" {
+                return fn_lines
+            }
         }
     }
-    let .Some(entry_lbl) = extract_block_label(fn_lines[1]) else {
+    let last_idx = fn_lines.len() - 1
+    let first_body: u64 = 1
+    while first_body < last_idx {
+        let bt = mba_strip_comment_trim(fn_lines[first_body])
+        if bt.is_empty() {
+            first_body += 1
+            continue
+        }
+        break
+    }
+    if first_body >= last_idx {
         return fn_lines
     }
-    let split_idx: u64 = 2
-    let last_idx = fn_lines.len() - 1
+    let entry_lbl = ""
+    let split_idx: u64 = first_body
+    if mba_extract_block_label(fn_lines[first_body]) is .Some(lbl) {
+        entry_lbl = lbl
+        split_idx = first_body + 1
+    } else {
+        entry_lbl = "${mba_count_unnamed_entry_slot(fn_lines[0])}"
+        split_idx = first_body
+    }
     while split_idx < last_idx {
-        let t = fn_lines[split_idx].trim()
-        if t.is_empty() || t.contains(" = alloca ") {
+        let t = mba_strip_comment_trim(fn_lines[split_idx])
+        if t.is_empty() || mba_is_alloca_instr(t) {
             split_idx += 1
             continue
         }
         break
     }
-    if split_idx >= last_idx || extract_block_label(fn_lines[split_idx]) is .Some(_) {
+    if split_idx >= last_idx || mba_extract_block_label(fn_lines[split_idx]) is .Some(_) {
         return fn_lines
     }
+    let sfx = ""
+    let sfx_n: u64 = 0
+    while true {
+        let c_rdy = "curdle_mrdy${sfx}"
+        let c_need = "curdle_mneed${sfx}"
+        let c_lazy = "curdle_mlazy${sfx}"
+        let c_ready = "curdle_mready${sfx}"
+        if !mba_fn_uses_ident_or_label(fn_lines, c_rdy) && !mba_fn_uses_ident_or_label(fn_lines, c_need) && !mba_fn_uses_ident_or_label(fn_lines, c_lazy) && !mba_fn_uses_ident_or_label(fn_lines, c_ready) {
+            break
+        }
+        sfx = "_${sfx_n}"
+        sfx_n += 1
+    }
+    let rdy_name = "curdle_mrdy${sfx}"
+    let need_name = "curdle_mneed${sfx}"
+    let lazy_lbl = "curdle_mlazy${sfx}"
+    let ready_lbl = "curdle_mready${sfx}"
     let res: Vec<str> = []
     let i: u64 = 0
     while i < split_idx {
         res.push(fn_lines[i].clone())
         i += 1
     }
-    res.push("  %curdle_mrdy = load atomic i8, ptr @_curdle_rtk_ready_${rtk.tag} acquire, align 1")
-    res.push("  %curdle_mneed = icmp ne i8 %curdle_mrdy, 2")
-    res.push("  br i1 %curdle_mneed, label %curdle_mlazy, label %curdle_mready")
-    res.push("curdle_mlazy:")
+    res.push("  %${rdy_name} = load atomic i8, ptr @_curdle_rtk_ready_${rtk.tag} acquire, align 1")
+    res.push("  %${need_name} = icmp ne i8 %${rdy_name}, 2")
+    res.push("  br i1 %${need_name}, label %${lazy_lbl}, label %${ready_lbl}")
+    res.push("${lazy_lbl}:")
     res.push("  call void @_curdle_rtk_init_${rtk.tag}()")
-    res.push("  br label %curdle_mready")
-    res.push("curdle_mready:")
+    res.push("  br label %${ready_lbl}")
+    res.push("${ready_lbl}:")
+    let in_phi = false
+    let prev_comma = false
     while i < fn_lines.len() {
         let cur = fn_lines[i]
-        let ct = cur.trim()
-        if ct.contains(" = phi ") || ct.starts_with("phi ") {
-            res.push(replace_phi_pred_label(cur, entry_lbl, "curdle_mready"))
+        let ct = mba_strip_comment_trim(cur)
+        if mba_is_phi_start_line(ct) {
+            res.push(replace_phi_pred_label(cur, entry_lbl, ready_lbl))
+            in_phi = true
+            prev_comma = ct.ends_with(",")
+        } else if in_phi {
+            if ct.is_empty() {
+                res.push(cur.clone())
+            } else if prev_comma || ct.starts_with("[") || ct.starts_with(",") {
+                res.push(replace_phi_pred_label(cur, entry_lbl, ready_lbl))
+                prev_comma = ct.ends_with(",")
+            } else {
+                in_phi = false
+                prev_comma = false
+                res.push(cur.clone())
+            }
         } else {
             res.push(cur.clone())
         }

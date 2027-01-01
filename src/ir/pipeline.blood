@@ -356,6 +356,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let total_user: u64 = 0
     let total_flat: u64 = 0
     let total_vm: u64 = 0
+    let first_vm_fn = ""
     let total_skip_small: u64 = 0
     let total_skip_phi: u64 = 0
     let total_skip_ssa: u64 = 0
@@ -431,7 +432,10 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                     let matched_pats = match_vm_targets(cfg, seed, orig_name)
                     if !matched_pats.is_empty() {
                         total_user += 1
-                        let vres = virtualize_ir_function_with_isa(fn_name, matched_pats[0].clone(), move fn_block, seed, cfg.vm_isa, total_vm)
+                        if first_vm_fn.is_empty() {
+                            first_vm_fn = fn_name.clone()
+                        }
+                        let vres = virtualize_ir_function_with_isa(fn_name, matched_pats[0].clone(), move fn_block, seed, cfg.vm_isa, total_vm, first_vm_fn)
                         if !vres.ok {
                             vm_err = vres.error
                             break
@@ -1433,4 +1437,35 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_mi.ir.contains("@_curdle_svmht_")
     assert res_mi.ir.contains("curdle_mlazy:")
     assert res_mi.ir.contains("curdle_mready:")
+
+    let ir_unnamed_phi = "define i64 @blood$$app_app.unent$$1(i64 %x) {\n  %y = add i64 %x, 123456\n  %c = icmp sgt i64 %y, 0\n  br i1 %c, label %join, label %alt\nalt:\n  %z = xor i64 %x, 654321\n  br label %join\njoin:\n  %p=phi i64 [ %y, %0 ],\n    [ %z, %alt ]\n  ret i64 %p\n}\ndefine i64 @blood$$app_app.coll$$2(i64 %curdle_mready, i64 %curdle_mrdy_extra) {\nentry:\n  %r = add i64 %curdle_mready, 777777\n  %s = xor i64 %r, %curdle_mrdy_extra\n  ret i64 %s\n}\n"
+    let cfg_up = default_config()
+    cfg_up.preset = .Hardened
+    let res_up = obfuscate_llvm_ir(cfg_up, "unent-phi-seed", ir_unnamed_phi)
+    assert res_up.vm_error.is_empty()
+    assert res_up.ir.contains("curdle_mlazy:")
+    assert res_up.ir.contains("%p=phi i64 [ %y, %curdle_mready ],")
+    assert res_up.ir.contains("curdle_mlazy_0:")
+    assert res_up.ir.contains("curdle_mready_0:")
+
+    let saw_reg_shard = false
+    let saw_stk_shard = false
+    let sh_i: u64 = 0
+    while sh_i < 16 {
+        let ir_sh = "define i64 @blood$$app_app.shfn${sh_i}$$1(i64 %x) {\nentry:\n  %r = add i64 %x, 7\n  ret i64 %r\n}\n"
+        let cfg_sh = default_config()
+        cfg_sh.preset = .Standard
+        cfg_sh.vm_functions.push("shfn${sh_i}")
+        let res_sh = obfuscate_llvm_ir(cfg_sh, "shard-mix-seed", ir_sh)
+        assert res_sh.vm_error.is_empty()
+        if res_sh.ir.contains("@_curdle_vmht_") {
+            saw_reg_shard = true
+        }
+        if res_sh.ir.contains("@_curdle_svmht_") {
+            saw_stk_shard = true
+        }
+        sh_i += 1
+    }
+    assert saw_reg_shard
+    assert saw_stk_shard
 }

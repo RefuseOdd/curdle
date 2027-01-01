@@ -205,28 +205,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     vm_shuffle_strs(mut indbr_targets, seed, fn_name, "indbr")
     let indbr_csv = std.text.join(indbr_targets, ", ")
 
-    let clean_hdr = strip_pure_mem_attrs(header)
-    let hdr_at = clean_hdr.find("@") catch { NotFound => 0 }
-    let hdr_lp = clean_hdr.find_from("(", hdr_at) catch { NotFound => 0 }
-    let hdr_rp = vm_find_matching_paren(clean_hdr, hdr_lp) ?? 0
-    if hdr_lp > 0 && hdr_rp > hdr_lp && !params.is_empty() {
-        let p_slice = clean_hdr[(hdr_lp + 1)..hdr_rp].clone()
-        let p_items = p_slice.split(",")
-        let new_items: Vec<str> = []
-        let ri: u64 = 0
-        while ri < p_items.len() {
-            if ri < params.len() {
-                new_items.push(replace_ssa_reg_in_rhs(p_items[ri].trim(), params[ri].reg, "%_cvm_arg_${ri}"))
-            } else {
-                new_items.push(p_items[ri].trim().clone())
-            }
-            ri += 1
-        }
-        let p_mid = std.text.join(new_items, ", ")
-        clean_hdr = "${clean_hdr[0..(hdr_lp + 1)]}${p_mid}${clean_hdr[hdr_rp..clean_hdr.len()]}"
-    }
-    let new_rp = vm_find_matching_paren(clean_hdr, hdr_lp) ?? hdr_rp
-    clean_hdr = vm_ensure_noinline_header(clean_hdr, new_rp)
+    let clean_hdr = vm_clean_and_rename_header(header, params)
 
     let rtk = make_rtk_table(seed)
     let out: Vec<str> = []
@@ -236,64 +215,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     }
     out.push("${ht_sym} = internal global [64 x i64] zeroinitializer, align 8")
 
-    out.push("define internal fastcc i64 ${chk_sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {")
-    out.push("entry:")
-    out.push("  %ip = alloca i64, align 8")
-    out.push("  %ap = alloca i64, align 8")
-    out.push("  store i64 0, ptr %ip, align 8")
-    out.push("  store i64 %iv, ptr %ap, align 8")
-    out.push("  br label %loop")
-    out.push("loop:")
-    out.push("  %i = load i64, ptr %ip, align 8")
-    out.push("  %done = icmp uge i64 %i, %n")
-    out.push("  br i1 %done, label %exit, label %body")
-    out.push("body:")
-    out.push("  %wp = getelementptr inbounds i64, ptr %p, i64 %i")
-    out.push("  %wv = load i64, ptr %wp, align 8")
-    out.push("  %a0 = load i64, ptr %ap, align 8")
-    out.push("  %x0 = xor i64 %a0, %wv")
-    out.push("  %xs = lshr i64 %x0, 29")
-    out.push("  %x1 = xor i64 %x0, %xs")
-    out.push("  %a1 = mul i64 %x1, %m")
-    out.push("  %as = lshr i64 %a1, 33")
-    out.push("  %a2 = xor i64 %a1, %as")
-    out.push("  store i64 %a2, ptr %ap, align 8")
-    out.push("  %ni = add i64 %i, 1")
-    out.push("  store i64 %ni, ptr %ip, align 8")
-    out.push("  br label %loop")
-    out.push("exit:")
-    out.push("  %res = load i64, ptr %ap, align 8")
-    out.push("  ret i64 %res")
-    out.push("}")
-
-    out.push("define internal void ${init_sym}() optnone noinline {")
-    out.push("entry:")
-    emit_vm_hidden_i64_b1(mut out, "%ht_k", ht_key, seed, fn_name, 16, rtk)
-    emit_vm_hidden_i64_b1(mut out, "%ht_s", ht_stride, seed, fn_name, 17, rtk)
-    let fill_ord: Vec<u64> = []
-    let foi: u64 = 0
-    while foi < 64 {
-        fill_ord.push(foi)
-        foi += 1
-    }
-    let fk_sh = fill_ord.len()
-    while fk_sh > 1 {
-        fk_sh -= 1
-        let fr = vm_derive_u64(seed, fn_name, "htfill:${fk_sh}") % (fk_sh + 1)
-        let ftmp = fill_ord[fk_sh]
-        fill_ord[fk_sh] = fill_ord[fr]
-        fill_ord[fr] = ftmp
-    }
-    for si_ht in fill_ord {
-        out.push("  %ha_${si_ht} = ptrtoint ptr blockaddress(@${fn_name}, %${ht_lbls[si_ht]}) to i64")
-        out.push("  %hm_${si_ht} = mul i64 ${si_ht}, %ht_s")
-        out.push("  %hk_${si_ht} = xor i64 %ht_k, %hm_${si_ht}")
-        out.push("  %he_${si_ht} = xor i64 %ha_${si_ht}, %hk_${si_ht}")
-        out.push("  %hp_${si_ht} = getelementptr inbounds [64 x i64], ptr ${ht_sym}, i64 0, i64 ${si_ht}")
-        out.push("  store i64 %he_${si_ht}, ptr %hp_${si_ht}, align 8")
-    }
-    out.push("  ret void")
-    out.push("}")
+    emit_vm_chk_fn(mut out, chk_sym)
+    emit_vm_ht_init_fn(mut out, init_sym, fn_name, ht_sym, ht_lbls, ht_key, ht_stride, seed, rtk, "htfill")
 
     out.push(clean_hdr)
     out.push("entry:")
@@ -1146,50 +1069,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
         out.push("  ret ${ret_ty} ${rv}")
     }
 
-    let blocks: Vec<Vec<str>> = []
-    let cur_blk: Vec<str> = []
-    let hi_s = h_start
-    while hi_s < out.len() {
-        let ln = out[hi_s]
-        if !ln.starts_with(" ") && !ln.starts_with("\t") && ln.trim().ends_with(":") {
-            if !cur_blk.is_empty() {
-                blocks.push(cur_blk)
-                cur_blk = []
-            }
-        }
-        cur_blk.push(ln.clone())
-        hi_s += 1
-    }
-    if !cur_blk.is_empty() {
-        blocks.push(cur_blk)
-    }
-    let blk_ord: Vec<u64> = []
-    let boi: u64 = 0
-    while boi < blocks.len() {
-        blk_ord.push(boi)
-        boi += 1
-    }
-    let bk_sh = blk_ord.len()
-    while bk_sh > 1 {
-        bk_sh -= 1
-        let br = vm_derive_u64(seed, fn_name, "hblk:${bk_sh}") % (bk_sh + 1)
-        let btmp = blk_ord[bk_sh]
-        blk_ord[bk_sh] = blk_ord[br]
-        blk_ord[br] = btmp
-    }
-    let final_out: Vec<str> = []
-    let fi_o: u64 = 0
-    while fi_o < h_start {
-        final_out.push(out[fi_o].clone())
-        fi_o += 1
-    }
-    for bidx in blk_ord {
-        for bln in blocks[bidx] {
-            final_out.push(bln.clone())
-        }
-    }
-    final_out.push("}")
-    out = final_out
+    out = vm_shuffle_handler_blocks(move out, h_start, seed, fn_name, "hblk")
 
     let final_brd_sym = if br_delta_u64s.is_empty() { "" } else { brd_sym }
     VmResult {
@@ -1211,6 +1091,7 @@ pub fn virtualize_ir_function_with_isa(
     seed: str,
     isa: VmIsa,
     vm_idx: u64,
+    auto_anchor: str,
 ) -> VmResult {
     let lowered = lower_ir_to_vm(orig_name, fn_lines)
     if !lowered.ok {
@@ -1225,10 +1106,11 @@ pub fn virtualize_ir_function_with_isa(
             error: lowered.error,
         }
     }
+    let anchor = if auto_anchor.is_empty() { fn_name } else { auto_anchor }
     let use_stack = match isa {
         .Stack => true,
         .Reg => false,
-        .Auto => ((vm_derive_u64(seed, "module", "isa0") ^ vm_idx) & 1) == 1,
+        .Auto => ((vm_derive_u64(seed, anchor, "isa0") ^ vm_idx) & 1) == 1,
     }
     if use_stack {
         return emit_stack_vm_interpreter(fn_name, lowered, seed)
@@ -1242,7 +1124,7 @@ pub fn virtualize_ir_function(
     move fn_lines: Vec<str>,
     seed: str,
 ) -> VmResult {
-    virtualize_ir_function_with_isa(fn_name, orig_name, move fn_lines, seed, .Reg, 0)
+    virtualize_ir_function_with_isa(fn_name, orig_name, move fn_lines, seed, .Reg, 0, "")
 }
 
 test "virtualizes integer function with direct-threaded dispatch, superoperators, integrity checksum, and rejects aggregate signature" {
@@ -1345,7 +1227,7 @@ test "virtualizes integer function with direct-threaded dispatch, superoperators
     let col_txt = std.text.join(col_res.lines, "\n")
     assert col_txt.contains("(i64 %_cvm_arg_0, i64 %_cvm_arg_1)")
 
-    let stk_res = virtualize_ir_function_with_isa("blood$$vmp_vmp.check$$1", "check", sample.lines(), "vm-seed-1", .Stack, 0)
+    let stk_res = virtualize_ir_function_with_isa("blood$$vmp_vmp.check$$1", "check", sample.lines(), "vm-seed-1", .Stack, 0, "")
     assert stk_res.ok
     let stk_txt = std.text.join(stk_res.lines, "\n")
     assert stk_txt.contains("@_curdle_svmht_")

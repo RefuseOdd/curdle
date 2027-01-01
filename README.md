@@ -167,6 +167,7 @@ pub fn _c3055132bdee71d82(key: str, user_id: u64) -> str {
 | `--rename-pub` | `build`, `verify`, `source`, `package` | Also renames safe public functions and constants |
 | `--protect <FN>` | `build`, `verify`, `ir` | Hardens only chosen functions or `namespace.` prefixes (CFF + MBA + constant hiding) on `standard` builds without full-binary bloat (repeatable) |
 | `--vm <FN>` | `build`, `verify`, `ir` | Runs chosen functions (integers, `f32`/`f64`, `str`/`ptr`, `phi`, direct helper calls) inside the bytecode VM (repeatable) |
+| `--vm-isa auto\|reg\|stack` | `build`, `verify`, `ir` | Chooses the VM ISA: `auto` mixes both Register and Stack+Accumulator VMs across functions and shards, `reg` forces 4-word Register VM, `stack` forces 3-word Stack+Accumulator VM |
 | `--anti-debug` | `build`, `verify`, `ir` | Enables opt-in cross-OS debugger detection (traps on `standard`, silently poisons RTK on `hardened`/`--protect`/`--vm`; macOS uses `PT_DENY_ATTACH`) |
 | `--tiny` | `build`, `verify` | Optimizes for a smaller binary (`--opt z`) |
 | `--seed <HEX>` / `--seeds <N>` | `build`, `verify`, `source`, `package`, `ir` | Uses a fixed seed or tests `N` random seeds (`verify`) |
@@ -203,6 +204,7 @@ exclude = [
 ]
 protect = []
 vm_functions = []
+vm_isa = "auto"
 ```
 
 - Omit `seed` to generate a fresh random seed on every build.
