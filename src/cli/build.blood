@@ -23,6 +23,8 @@ priv fn cmd_build(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sys.
             tiny = true
         } else if a == "--rename-pub" {
             cfg.rename_pub = true
+        } else if a == "--anti-debug" {
+            cfg.anti_debug = true
         } else if a == "--vm" {
             if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
                 std.sys.Stdio.eprintln("curdle build: --vm requires a valid target name")

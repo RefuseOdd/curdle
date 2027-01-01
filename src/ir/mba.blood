@@ -21,7 +21,14 @@ priv fn make_rtk_table(seed: str) -> RtkTable {
     RtkTable { sym: "@_curdle_rtk_${tag}", tag: tag, vals: vals }
 }
 
-priv fn format_rtk_globals_and_ctor(seed: str, rtk: RtkTable, vm_init_syms: Vec<str>) -> (Vec<str>, str) {
+priv fn format_rtk_globals_and_ctor(
+    seed: str,
+    rtk: RtkTable,
+    vm_init_syms: Vec<str>,
+    extra_tables: Vec<TamperTable>,
+    ad_check_sym: str,
+    ad_trap_on_detect: bool,
+) -> (Vec<str>, str) {
     let tag = rtk.tag
     let rta_sym = "@_curdle_rta_${tag}"
     let rtb_sym = "@_curdle_rtb_${tag}"
@@ -31,21 +38,37 @@ priv fn format_rtk_globals_and_ctor(seed: str, rtk: RtkTable, vm_init_syms: Vec<
     let mix_m = derive_u64_mask(seed, "rtk:mix", 1) | 1
     let a_strs: Vec<str> = []
     let b_strs: Vec<str> = []
+    let rta_u64s: Vec<u64> = []
+    let rtb_u64s: Vec<u64> = []
     let acc = init_iv
     let i: u64 = 0
     while i < 8 {
         let av = derive_u64_mask(seed, "rtk:a", i) | 1
         acc = (acc ^ av).wrapping_mul(mix_m)
         let bv = rtk.vals[i] ^ acc
+        rta_u64s.push(av)
+        rtb_u64s.push(bv)
         a_strs.push("i64 ${av.to_i64()}")
         b_strs.push("i64 ${bv.to_i64()}")
         i += 1
     }
+    let at_iv = derive_u64_mask(seed, "at:iv", 0) | 1
+    let at_mul = derive_u64_mask(seed, "at:mul", 1) | 1
+    let at_exp = at_avalanche_fold(at_iv, rta_u64s, at_mul)
+    at_exp = at_avalanche_fold(at_exp, rtb_u64s, at_mul)
+    for tbl in extra_tables {
+        at_exp = at_avalanche_fold(at_exp, tbl.words, at_mul)
+    }
+    let (at_fn_lines, at_chk_sym) = emit_at_checksum_fn(tag)
+
     let out: Vec<str> = []
     out.push("${rtk.sym} = internal global [8 x i64] zeroinitializer, align 8")
     out.push("${ready_sym} = internal global i8 0, align 1")
     out.push("${rta_sym} = private unnamed_addr constant [8 x i64] [ ${std.text.join(a_strs, ", ")} ], align 8")
     out.push("${rtb_sym} = private unnamed_addr constant [8 x i64] [ ${std.text.join(b_strs, ", ")} ], align 8")
+    for afl in at_fn_lines {
+        out.push(afl.clone())
+    }
     out.push("define internal void ${ctor_sym}() optnone noinline {")
     out.push("entry:")
     out.push("  %rdy = load i8, ptr ${ready_sym}, align 1")
@@ -86,6 +109,50 @@ priv fn format_rtk_globals_and_ctor(seed: str, rtk: RtkTable, vm_init_syms: Vec<
     out.push("  store i64 %ni, ptr %i_p, align 8")
     out.push("  br label %loop")
     out.push("exit:")
+    out.push("  %at_0 = call fastcc i64 ${at_chk_sym}(ptr ${rta_sym}, i64 8, i64 ${at_iv.to_i64()}, i64 ${at_mul.to_i64()})")
+    out.push("  %at_1 = call fastcc i64 ${at_chk_sym}(ptr ${rtb_sym}, i64 8, i64 %at_0, i64 ${at_mul.to_i64()})")
+    let prev_at = "%at_1"
+    let ti: u64 = 0
+    while ti < extra_tables.len() {
+        let tbl = extra_tables[ti]
+        let cur_at = "%at_e_${ti}"
+        out.push("  ${cur_at} = call fastcc i64 ${at_chk_sym}(ptr ${tbl.sym}, i64 ${tbl.words.len()}, i64 ${prev_at}, i64 ${at_mul.to_i64()})")
+        prev_at = cur_at
+        ti += 1
+    }
+    out.push("  %at_diff = xor i64 ${prev_at}, ${at_exp.to_i64()}")
+    if !ad_check_sym.is_empty() {
+        out.push("  %ad_diff = call fastcc i64 ${ad_check_sym}()")
+        if ad_trap_on_detect {
+            out.push("  %ad_hit = icmp ne i64 %ad_diff, 0")
+            out.push("  br i1 %ad_hit, label %ad_trap, label %ad_ok")
+            out.push("ad_trap:")
+            out.push("  call void @llvm.trap()")
+            out.push("  unreachable")
+            out.push("ad_ok:")
+        }
+        out.push("  %poison = or i64 %at_diff, %ad_diff")
+    } else {
+        out.push("  %poison = add i64 %at_diff, 0")
+    }
+    out.push("  store i64 0, ptr %i_p, align 8")
+    out.push("  br label %at_loop")
+    out.push("at_loop:")
+    out.push("  %pi = load i64, ptr %i_p, align 8")
+    out.push("  %pdone = icmp uge i64 %pi, 8")
+    out.push("  br i1 %pdone, label %at_done, label %at_body")
+    out.push("at_body:")
+    out.push("  %p2 = shl i64 %pi, 1")
+    out.push("  %pmul = or i64 %p2, 1")
+    out.push("  %pmask = mul i64 %poison, %pmul")
+    out.push("  %pp = getelementptr inbounds [8 x i64], ptr ${rtk.sym}, i64 0, i64 %pi")
+    out.push("  %pv0 = load i64, ptr %pp, align 8")
+    out.push("  %pv1 = xor i64 %pv0, %pmask")
+    out.push("  store i64 %pv1, ptr %pp, align 8")
+    out.push("  %pni = add i64 %pi, 1")
+    out.push("  store i64 %pni, ptr %i_p, align 8")
+    out.push("  br label %at_loop")
+    out.push("at_done:")
     for vinit in vm_init_syms {
         if !vinit.is_empty() {
             out.push("  call void ${vinit}()")
@@ -893,7 +960,7 @@ test "hides i8, i16, and user call argument constants" {
 test "startup RTK constructor derives keys from zeroinitializer and encoded shares" {
     let rtk = make_rtk_table("rtk-unit-seed")
     assert rtk.vals.len() == 8
-    let (lines, ctor) = format_rtk_globals_and_ctor("rtk-unit-seed", rtk, [])
+    let (lines, ctor) = format_rtk_globals_and_ctor("rtk-unit-seed", rtk, [], [], "", false)
     let txt = std.text.join(lines, "\n")
     assert ctor.starts_with("@_curdle_rtk_init_")
     assert txt.contains("= internal global [8 x i64] zeroinitializer, align 8")

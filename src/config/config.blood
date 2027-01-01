@@ -1,6 +1,6 @@
 namespace curdle
 
-pub const CURDLE_VERSION: str = "0.5.1"
+pub const CURDLE_VERSION: str = "0.5.2"
 
 @derive(std.Eq, Copy)
 pub enum Preset {
@@ -34,6 +34,7 @@ pub struct CurdleConfig {
     pub rename_symbols: bool,
     pub rename_pub: bool,
     pub encrypt_strings: bool,
+    pub anti_debug: bool,
     pub exclude: Vec<str>,
     pub protect_functions: Vec<str>,
     pub vm_functions: Vec<str>,
@@ -63,6 +64,7 @@ pub fn default_config() -> CurdleConfig {
         rename_symbols: true,
         rename_pub: false,
         encrypt_strings: true,
+        anti_debug: false,
         exclude: default_excludes(),
         protect_functions: [],
         vm_functions: [],
@@ -88,10 +90,11 @@ pub fn cache_key(cfg: CurdleConfig, seed: str) -> str {
     let rs = if cfg.rename_symbols { "1" } else { "0" }
     let rp = if cfg.rename_pub { "1" } else { "0" }
     let es = if cfg.encrypt_strings { "1" } else { "0" }
+    let ad = if cfg.anti_debug { "1" } else { "0" }
     let ex = std.text.join(cfg.exclude, ",")
     let pr = std.text.join(cfg.protect_functions, ",")
     let vm = std.text.join(cfg.vm_functions, ",")
-    let raw = "v${CURDLE_VERSION}:${preset_name(cfg.preset)}:${seed}:${sb}:${rs}:${rp}:${es}:${ex}:${pr}:${vm}"
+    let raw = "v${CURDLE_VERSION}:${preset_name(cfg.preset)}:${seed}:${sb}:${rs}:${rp}:${es}:${ad}:${ex}:${pr}:${vm}"
     let digest = std.crypto.sha256(std.bytes.of_str(raw))
     let full_hex = std.enc.hex_32(digest)
     full_hex[0..16].clone()
@@ -106,6 +109,7 @@ pub fn default_config_toml() -> str {
     rename_symbols = true
     rename_pub = false
     encrypt_strings = true
+    anti_debug = false
 
     [symbols]
     exclude = [

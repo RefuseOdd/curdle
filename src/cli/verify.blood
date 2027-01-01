@@ -193,7 +193,7 @@ priv fn is_timeout_io_error(err: std.sys.IoError) -> bool {
 }
 
 priv fn is_verify_reserved_flag(s: str) -> bool {
-    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--vm" || s == "--protect" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
+    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--anti-debug" || s == "--vm" || s == "--protect" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
 }
 
 pub fn parse_case_args(raw: str) -> Vec<str> {
@@ -278,6 +278,8 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             cfg.preset = p
         } else if a == "--rename-pub" {
             cfg.rename_pub = true
+        } else if a == "--anti-debug" {
+            cfg.anti_debug = true
         } else if a == "--vm" {
             if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
                 std.sys.Stdio.eprintln("curdle verify: --vm requires a valid target name")
@@ -373,6 +375,10 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
     }
     if cfg.preset == .Noop && !cfg.protect_functions.is_empty() {
         std.sys.Stdio.eprintln("curdle verify: --protect / protect cannot be used with preset 'noop'")
+        return 1
+    }
+    if cfg.preset == .Noop && cfg.anti_debug {
+        std.sys.Stdio.eprintln("curdle verify: --anti-debug / anti_debug cannot be used with preset 'noop'")
         return 1
     }
 

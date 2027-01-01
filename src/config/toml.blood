@@ -162,6 +162,11 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
                 fail ConfigError { message: "encrypt_strings must be true or false" }
             }
             cfg.encrypt_strings = b
+        } else if key == "anti_debug" {
+            let .Some(b) = parse_toml_bool(val) else {
+                fail ConfigError { message: "anti_debug must be true or false" }
+            }
+            cfg.anti_debug = b
         } else if key == "exclude" {
             saw_exclude = true
             if val.starts_with("[") && val.ends_with("]") {
@@ -370,14 +375,18 @@ test "cache_key changes when preset, seed, excludes, or protect change" {
     c3.exclude.push("hot_loop")
     let c4 = default_config()
     c4.protect_functions.push("auth.")
+    let c5 = default_config()
+    c5.anti_debug = true
     let k1 = cache_key(c1, "seed-1")
     let k2 = cache_key(c2, "seed-1")
     let k3 = cache_key(c1, "seed-2")
     let k4 = cache_key(c3, "seed-1")
     let k5 = cache_key(c4, "seed-1")
+    let k6 = cache_key(c5, "seed-1")
     assert k1.len() == 16
     assert k1 != k2
     assert k1 != k3
     assert k1 != k4
     assert k1 != k5
+    assert k1 != k6
 }

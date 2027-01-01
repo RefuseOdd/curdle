@@ -3,6 +3,10 @@ namespace curdle
 pub struct VmResult {
     pub lines: Vec<str>,
     pub init_sym: str,
+    pub bc_sym: str,
+    pub bc_words: Vec<u64>,
+    pub brd_sym: str,
+    pub brd_words: Vec<u64>,
     pub ok: bool,
     pub error: str,
 }
