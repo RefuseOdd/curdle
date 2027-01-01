@@ -904,6 +904,8 @@ priv fn apply_mba_and_const_hiding(
     }
 
     let rtk = make_rtk_table(seed)
+    let before_mba = mba_count
+    let before_const = const_count
     let out: Vec<str> = []
     out.push(strip_pure_mem_attrs(header))
 
@@ -1158,7 +1160,94 @@ priv fn apply_mba_and_const_hiding(
     }
 
     out.push(fn_lines[last_idx].clone())
+    if mba_count > before_mba || const_count > before_const {
+        return ensure_unflattened_rtk_guard(move out, rtk)
+    }
     out
+}
+
+priv fn replace_phi_pred_label(line: str, old_lbl: str, new_lbl: str) -> str {
+    let needle = "%${old_lbl}"
+    if !line.contains(needle) {
+        return line.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = line.len()
+    let nl = needle.len()
+    while i < n {
+        if i + nl <= n && line[i..(i + nl)] == needle {
+            let prev_ok = i > 0 && (line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' || line.byte(i - 1) == ',')
+            let after = i + nl
+            let after_ok = after < n && (line.byte(after) == ' ' || line.byte(after) == '\t' || line.byte(after) == ']')
+            if prev_ok && after_ok {
+                let p = i
+                while p > 0 && (line.byte(p - 1) == ' ' || line.byte(p - 1) == '\t') {
+                    p -= 1
+                }
+                if p > 0 && line.byte(p - 1) == ',' {
+                    out.push_str("%${new_lbl}")
+                    i = after
+                    continue
+                }
+            }
+        }
+        out.push_byte(line.byte(i))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => line.clone() }
+}
+
+priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> Vec<str> {
+    if fn_lines.len() < 4 {
+        return fn_lines
+    }
+    for ln in fn_lines {
+        let t = ln.trim()
+        if t == "curdle_lazy_init:" || t == "vm_lazy_init:" || t == "svm_lazy_init:" || t == "curdle_mlazy:" || t == "curdle_mready:" || t.contains("%curdle_mrdy") || t.contains("%curdle_mneed") {
+            return fn_lines
+        }
+    }
+    let .Some(entry_lbl) = extract_block_label(fn_lines[1]) else {
+        return fn_lines
+    }
+    let split_idx: u64 = 2
+    let last_idx = fn_lines.len() - 1
+    while split_idx < last_idx {
+        let t = fn_lines[split_idx].trim()
+        if t.is_empty() || t.contains(" = alloca ") {
+            split_idx += 1
+            continue
+        }
+        break
+    }
+    if split_idx >= last_idx || extract_block_label(fn_lines[split_idx]) is .Some(_) {
+        return fn_lines
+    }
+    let res: Vec<str> = []
+    let i: u64 = 0
+    while i < split_idx {
+        res.push(fn_lines[i].clone())
+        i += 1
+    }
+    res.push("  %curdle_mrdy = load atomic i8, ptr @_curdle_rtk_ready_${rtk.tag} acquire, align 1")
+    res.push("  %curdle_mneed = icmp ne i8 %curdle_mrdy, 2")
+    res.push("  br i1 %curdle_mneed, label %curdle_mlazy, label %curdle_mready")
+    res.push("curdle_mlazy:")
+    res.push("  call void @_curdle_rtk_init_${rtk.tag}()")
+    res.push("  br label %curdle_mready")
+    res.push("curdle_mready:")
+    while i < fn_lines.len() {
+        let cur = fn_lines[i]
+        let ct = cur.trim()
+        if ct.contains(" = phi ") || ct.starts_with("phi ") {
+            res.push(replace_phi_pred_label(cur, entry_lbl, "curdle_mready"))
+        } else {
+            res.push(cur.clone())
+        }
+        i += 1
+    }
+    res
 }
 
 test "hides arithmetic, overflow, store, and return constants and handles nuw nsw" {

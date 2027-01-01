@@ -1204,11 +1204,13 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     }
 }
 
-pub fn virtualize_ir_function(
+pub fn virtualize_ir_function_with_isa(
     fn_name: str,
     orig_name: str,
     move fn_lines: Vec<str>,
     seed: str,
+    isa: VmIsa,
+    vm_idx: u64,
 ) -> VmResult {
     let lowered = lower_ir_to_vm(orig_name, fn_lines)
     if !lowered.ok {
@@ -1223,7 +1225,24 @@ pub fn virtualize_ir_function(
             error: lowered.error,
         }
     }
+    let use_stack = match isa {
+        .Stack => true,
+        .Reg => false,
+        .Auto => ((vm_derive_u64(seed, "module", "isa0") ^ vm_idx) & 1) == 1,
+    }
+    if use_stack {
+        return emit_stack_vm_interpreter(fn_name, lowered, seed)
+    }
     emit_vm_interpreter(fn_name, lowered, seed)
+}
+
+pub fn virtualize_ir_function(
+    fn_name: str,
+    orig_name: str,
+    move fn_lines: Vec<str>,
+    seed: str,
+) -> VmResult {
+    virtualize_ir_function_with_isa(fn_name, orig_name, move fn_lines, seed, .Reg, 0)
 }
 
 test "virtualizes integer function with direct-threaded dispatch, superoperators, integrity checksum, and rejects aggregate signature" {
@@ -1325,6 +1344,18 @@ test "virtualizes integer function with direct-threaded dispatch, superoperators
     assert col_res.ok
     let col_txt = std.text.join(col_res.lines, "\n")
     assert col_txt.contains("(i64 %_cvm_arg_0, i64 %_cvm_arg_1)")
+
+    let stk_res = virtualize_ir_function_with_isa("blood$$vmp_vmp.check$$1", "check", sample.lines(), "vm-seed-1", .Stack, 0)
+    assert stk_res.ok
+    let stk_txt = std.text.join(stk_res.lines, "\n")
+    assert stk_txt.contains("@_curdle_svmht_")
+    assert stk_txt.contains("@_curdle_svm_init_")
+    assert stk_txt.contains("%svm_stk = alloca [8 x i64]")
+    assert stk_txt.contains("%svm_acc = alloca i64")
+    assert stk_txt.contains("indirectbr ptr %sdt_ent_ptr, [")
+    assert stk_txt.contains("load atomic i8, ptr @_curdle_rtk2_ready_")
+    assert stk_txt.contains("load volatile i64, ptr %jmp_ifp")
+    assert stk_txt.contains("mul i64 %sdt_ent_pc, 3")
 }
 
 test "vm supports f32/f64 arithmetic, comparisons, conversions, and pointer stores" {

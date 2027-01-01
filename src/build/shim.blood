@@ -12,6 +12,7 @@ pub const ENV_PROTECT_FUNCS: str = "CURDLE_PROTECT_FUNCS"
 pub const ENV_PKG_NAME: str = "CURDLE_PKG_NAME"
 pub const ENV_EXPLAIN_MODE: str = "CURDLE_EXPLAIN_MODE"
 pub const ENV_ANTI_DEBUG: str = "CURDLE_ANTI_DEBUG"
+pub const ENV_VM_ISA: str = "CURDLE_VM_ISA"
 
 @derive(std.Eq)
 pub enum ClangInvocation {
@@ -271,6 +272,11 @@ pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std
                 }
                 if (std.sys.Env.var(ENV_ANTI_DEBUG) ?? "") == "1" {
                     cfg.anti_debug = true
+                }
+                if std.sys.Env.var(ENV_VM_ISA) is .Some(vi_str) {
+                    if parse_vm_isa(vi_str) is .Some(vi) {
+                        cfg.vm_isa = vi
+                    }
                 }
                 let ir_text = std.sys.Fs.read_text(input)?
                 if explain_mode {

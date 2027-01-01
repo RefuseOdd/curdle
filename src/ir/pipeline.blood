@@ -431,7 +431,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                     let matched_pats = match_vm_targets(cfg, seed, orig_name)
                     if !matched_pats.is_empty() {
                         total_user += 1
-                        let vres = virtualize_ir_function(fn_name, matched_pats[0].clone(), move fn_block, seed)
+                        let vres = virtualize_ir_function_with_isa(fn_name, matched_pats[0].clone(), move fn_block, seed, cfg.vm_isa, total_vm)
                         if !vres.ok {
                             vm_err = vres.error
                             break
@@ -1420,4 +1420,17 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_b13.ir.contains("curdle_disp:")
     assert res_b13.ir.contains("switch i32 %curdle_st")
     assert !res_b13.ir.contains("indirectbr ptr")
+
+    let ir_multi_isa = "define i64 @blood$$app_app.va$$1(i64 %x) {\nentry:\n  %r = add i64 %x, 11\n  ret i64 %r\n}\ndefine i64 @blood$$app_app.vb$$2(i64 %x) {\nentry:\n  %r = xor i64 %x, 22\n  ret i64 %r\n}\ndefine i64 @blood$$app_app.smallc$$3(i64 %x) {\nentry:\n  %c = icmp sgt i64 %x, 0\n  br i1 %c, label %t, label %f\nt:\n  %a = add i64 %x, 123456\n  br label %m\nf:\n  br label %m\nm:\n  %p = phi i64 [ %a, %t ], [ %x, %f ]\n  ret i64 %p\n}\n"
+    let cfg_mi = default_config()
+    cfg_mi.preset = .Hardened
+    cfg_mi.vm_functions.push("va")
+    cfg_mi.vm_functions.push("vb")
+    let res_mi = obfuscate_llvm_ir(cfg_mi, "multi-isa-seed", ir_multi_isa)
+    assert res_mi.vm_error.is_empty()
+    assert res_mi.functions_virtualized == 2
+    assert res_mi.ir.contains("@_curdle_vmht_")
+    assert res_mi.ir.contains("@_curdle_svmht_")
+    assert res_mi.ir.contains("curdle_mlazy:")
+    assert res_mi.ir.contains("curdle_mready:")
 }

@@ -1,6 +1,30 @@
 namespace curdle
 
-pub const CURDLE_VERSION: str = "0.5.5"
+pub const CURDLE_VERSION: str = "0.5.6"
+
+@derive(std.Eq, Copy)
+pub enum VmIsa {
+    Auto,
+    Reg,
+    Stack,
+}
+
+pub fn vm_isa_name(isa: VmIsa) -> str {
+    match isa {
+        .Auto => "auto",
+        .Reg => "reg",
+        .Stack => "stack",
+    }
+}
+
+pub fn parse_vm_isa(s: str) -> Option<VmIsa> {
+    match s {
+        "auto" => .Some(.Auto),
+        "reg" => .Some(.Reg),
+        "stack" => .Some(.Stack),
+        _ => .None,
+    }
+}
 
 @derive(std.Eq, Copy)
 pub enum Preset {
@@ -35,6 +59,7 @@ pub struct CurdleConfig {
     pub rename_pub: bool,
     pub encrypt_strings: bool,
     pub anti_debug: bool,
+    pub vm_isa: VmIsa,
     pub exclude: Vec<str>,
     pub protect_functions: Vec<str>,
     pub vm_functions: Vec<str>,
@@ -65,6 +90,7 @@ pub fn default_config() -> CurdleConfig {
         rename_pub: false,
         encrypt_strings: true,
         anti_debug: false,
+        vm_isa: .Auto,
         exclude: default_excludes(),
         protect_functions: [],
         vm_functions: [],
@@ -94,7 +120,8 @@ pub fn cache_key(cfg: CurdleConfig, seed: str) -> str {
     let ex = std.text.join(cfg.exclude, ",")
     let pr = std.text.join(cfg.protect_functions, ",")
     let vm = std.text.join(cfg.vm_functions, ",")
-    let raw = "v${CURDLE_VERSION}:${preset_name(cfg.preset)}:${seed}:${sb}:${rs}:${rp}:${es}:${ad}:${ex}:${pr}:${vm}"
+    let vi = vm_isa_name(cfg.vm_isa)
+    let raw = "v${CURDLE_VERSION}:${preset_name(cfg.preset)}:${seed}:${sb}:${rs}:${rp}:${es}:${ad}:${vi}:${ex}:${pr}:${vm}"
     let digest = std.crypto.sha256(std.bytes.of_str(raw))
     let full_hex = std.enc.hex_32(digest)
     full_hex[0..16].clone()
@@ -110,6 +137,7 @@ pub fn default_config_toml() -> str {
     rename_pub = false
     encrypt_strings = true
     anti_debug = false
+    vm_isa = "auto"
 
     [symbols]
     exclude = [
