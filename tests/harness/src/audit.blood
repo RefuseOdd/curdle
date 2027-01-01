@@ -290,7 +290,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let ir_out = path_join(tmp, "audit_out.ll")
     let ir_stripped = path_join(tmp, "audit_stripped.ll")
     let ir_o2 = path_join(tmp, "audit_o2.ll")
-    let sample_ir = "define i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %r = add i64 %a, %z\n  ret i64 %r\n}\n\ndefine i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  %sum = add i64 %v, %n\n  ret i64 %sum\n}\n"
+    let sample_ir = "define i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %slot = alloca i64, align 8\n  br label %bb_0\nbb_0:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %m = mul i64 %a, %z\n  store i64 %m, ptr %slot, align 8\n  %cond = icmp sgt i32 %b, 0\n  br i1 %cond, label %bb_1, label %bb_2\nbb_1:\n  %v1 = load i64, ptr %slot, align 8\n  %r1 = add i64 %v1, %a\n  store i64 %r1, ptr %slot, align 8\n  br label %bb_3\nbb_2:\n  %v2 = load i64, ptr %slot, align 8\n  %r2 = sub i64 %v2, %a\n  store i64 %r2, ptr %slot, align 8\n  br label %bb_3\nbb_3:\n  %res = load i64, ptr %slot, align 8\n  ret i64 %res\n}\n\ndefine i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  %sum = add i64 %v, %n\n  ret i64 %sum\n}\n"
     std.sys.Fs.write(ir_in, std.bytes.of_str(sample_ir))?
     let r_ir = run_cmd(curdle, ["ir", ir_in, "--preset", "hardened", "--vm", "vmfn", "--seed", seed.clone(), "-o", ir_out.clone()], tmp, 60)
     if r_ir.timed_out || r_ir.launch_err || r_ir.exit_code != 0 {
@@ -336,8 +336,8 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         return 1
     }
     let o2_txt = std.sys.Fs.read_text(ir_o2) catch { _ => "" }
-    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") {
-        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away @_curdle_rtk_")
+    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || !o2_txt.contains("switch i32 ") {
+        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away @_curdle_rtk_ or CFF switch i32 dispatcher")
         rm_rf(tmp)
         return 1
     }
