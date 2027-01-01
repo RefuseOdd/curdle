@@ -186,11 +186,6 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         }
     }
 
-    if plain_exposed == 0 {
-        std.sys.Stdio.eprintln("audit: positive control failed (0 sentinel constants found in plain binary)")
-        rm_rf(tmp)
-        return 1
-    }
     if hard_leaked > 0 {
         rm_rf(tmp)
         return 1
@@ -207,6 +202,14 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         return 1
     }
     let out_ir_txt = std.sys.Fs.read_text(ir_out) catch { _ => "" }
+    let ir_sentinels: Vec<str> = ["23456", "664466", "553355", "19876", "77665544", "88776655"]
+    for s in ir_sentinels {
+        if !ir_contains_int_token(sample_ir, s) {
+            std.sys.Stdio.eprintln("audit: IR positive control failed for '${s}'")
+            rm_rf(tmp)
+            return 1
+        }
+    }
     let forbidden_ir: Vec<str> = ["23456", "664466", "553355", "19876", "77665544", "88776655", "-7046029254386353131"]
     for f in forbidden_ir {
         if ir_contains_int_token(out_ir_txt, f) {
