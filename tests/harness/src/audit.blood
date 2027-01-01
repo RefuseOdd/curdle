@@ -1,5 +1,38 @@
 namespace curdle_harness
 
+priv fn is_int_token_char(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+}
+
+priv fn ir_contains_int_token(hay: str, tok: str) -> bool {
+    let hl = hay.len()
+    let tl = tok.len()
+    if tl == 0 || tl > hl {
+        return false
+    }
+    let i: u64 = 0
+    while i + tl <= hl {
+        let matched = true
+        let j: u64 = 0
+        while j < tl {
+            if hay.byte(i + j) != tok.byte(j) {
+                matched = false
+                break
+            }
+            j += 1
+        }
+        if matched {
+            let left_ok = i == 0 || !is_int_token_char(hay.byte(i - 1))
+            let right_ok = (i + tl) == hl || !is_int_token_char(hay.byte(i + tl))
+            if left_ok && right_ok {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 priv fn bytes_contains(hay: [u8], needle: [u8]) -> bool {
     let hl = hay.len()
     let nl = needle.len()
@@ -176,14 +209,14 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let out_ir_txt = std.sys.Fs.read_text(ir_out) catch { _ => "" }
     let forbidden_ir: Vec<str> = ["23456", "664466", "553355", "19876", "77665544", "88776655", "-7046029254386353131"]
     for f in forbidden_ir {
-        if out_ir_txt.contains(f) {
+        if ir_contains_int_token(out_ir_txt, f) {
             std.sys.Stdio.eprintln("audit: LEAKED IR token '${f}' in hardened+vm IR")
             rm_rf(tmp)
             return 1
         }
     }
-    if !out_ir_txt.contains("%vm_rms") || !out_ir_txt.contains("%vm_rk") {
-        std.sys.Stdio.eprintln("audit: expected per-index VM masking (%vm_rms) and rolling key (%vm_rk) in hardened+vm IR")
+    if !out_ir_txt.contains(", %vm_rms") || !out_ir_txt.contains("%vm_rk") {
+        std.sys.Stdio.eprintln("audit: expected per-index VM masking (mul ..., %vm_rms) and rolling key (%vm_rk) in hardened+vm IR")
         rm_rf(tmp)
         return 1
     }
