@@ -190,7 +190,7 @@ pub fn is_abs_path(p: str) -> bool {
     if p.starts_with("/") || p.starts_with("\\") {
         return true
     }
-    p.len() >= 2 && p.byte(1) == 58
+    p.len() >= 3 && p.byte(1) == 58 && (p.byte(2) == 47 || p.byte(2) == 92)
 }
 
 pub fn resolve_existing_path(path: str) -> str needs { std.sys.Fs } {

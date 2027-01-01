@@ -202,18 +202,15 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     }
 
     let parity_errors: Vec<str> = []
-    let violations: Vec<str> = []
+    let budget_violations: Vec<str> = []
     if out_std_4m != out_plain_4m {
         parity_errors.push("compute_loop standard output mismatch")
-        violations.push("compute_loop standard output mismatch")
     }
     if out_hard_4m != out_plain_4m {
         parity_errors.push("compute_loop hardened output mismatch")
-        violations.push("compute_loop hardened output mismatch")
     }
     if out_vm_40k != out_plain_vm {
         parity_errors.push("compute_loop vm output mismatch")
-        violations.push("compute_loop vm output mismatch")
     }
 
     let self_plain = file_size(curdle)?
@@ -231,31 +228,43 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let vm_rt_limit = max_u64(rt_plain_ns * 12, 300000000)
 
     if sz_std * 10 > sz_plain * 15 {
-        violations.push("checked_math standard ratio ${format_ratio_x1000(sz_std, sz_plain)}x (${sz_std}B/${sz_plain}B) > 1.5x")
+        let lim = (sz_plain * 15) / 10
+        budget_violations.push("checked_math standard ${sz_std}B > limit ${lim}B (${format_ratio_x1000(sz_std, sz_plain)}x, max 1.5x of ${sz_plain}B)")
     }
     if sz_hard * 10 > sz_plain * 20 {
-        violations.push("checked_math hardened ratio ${format_ratio_x1000(sz_hard, sz_plain)}x (${sz_hard}B/${sz_plain}B) > 2.0x")
+        let lim = (sz_plain * 20) / 10
+        budget_violations.push("checked_math hardened ${sz_hard}B > limit ${lim}B (${format_ratio_x1000(sz_hard, sz_plain)}x, max 2.0x of ${sz_plain}B)")
     }
     if sz_vm * 10 > sz_plain * 25 {
-        violations.push("checked_math hardened+vm ratio ${format_ratio_x1000(sz_vm, sz_plain)}x (${sz_vm}B/${sz_plain}B) > 2.5x")
+        let lim = (sz_plain * 25) / 10
+        budget_violations.push("checked_math hardened+vm ${sz_vm}B > limit ${lim}B (${format_ratio_x1000(sz_vm, sz_plain)}x, max 2.5x of ${sz_plain}B)")
     }
     if sz_self_hard * 10 > self_plain * 25 {
-        violations.push("curdle_self hardened ratio ${format_ratio_x1000(sz_self_hard, self_plain)}x (${sz_self_hard}B/${self_plain}B) > 2.5x")
+        let lim = (self_plain * 25) / 10
+        budget_violations.push("curdle_self hardened ${sz_self_hard}B > limit ${lim}B (${format_ratio_x1000(sz_self_hard, self_plain)}x, max 2.5x of ${self_plain}B)")
     }
     if b_self_ns > 240000000000 {
-        violations.push("curdle_self hardened build ${b_self_ms}ms (${b_self_ns}ns) > 240000ms")
+        budget_violations.push("curdle_self hardened build ${b_self_ms}ms (${b_self_ns}ns) > 240000ms")
     }
     if rt_std_ns > std_rt_limit {
-        violations.push("compute_loop standard ${format_ms_x100(rt_std_ns)}ms (${rt_std_ns}ns) > limit ${format_ms_x100(std_rt_limit)}ms (${std_rt_limit}ns)")
+        budget_violations.push("compute_loop standard ${format_ms_x100(rt_std_ns)}ms (${rt_std_ns}ns) > limit ${format_ms_x100(std_rt_limit)}ms (${std_rt_limit}ns)")
     }
     if rt_hard_ns > hard_rt_limit {
-        violations.push("compute_loop hardened ${format_ms_x100(rt_hard_ns)}ms (${rt_hard_ns}ns) > limit ${format_ms_x100(hard_rt_limit)}ms (${hard_rt_limit}ns)")
+        budget_violations.push("compute_loop hardened ${format_ms_x100(rt_hard_ns)}ms (${rt_hard_ns}ns) > limit ${format_ms_x100(hard_rt_limit)}ms (${hard_rt_limit}ns)")
     }
     if rt_vm_ns > vm_rt_limit {
-        violations.push("compute_loop vm ${format_ms_x100(rt_vm_ns)}ms (${rt_vm_ns}ns) > limit ${format_ms_x100(vm_rt_limit)}ms (${vm_rt_limit}ns)")
+        budget_violations.push("compute_loop vm ${format_ms_x100(rt_vm_ns)}ms (${rt_vm_ns}ns) > limit ${format_ms_x100(vm_rt_limit)}ms (${vm_rt_limit}ns)")
     }
 
-    let passed = parity_errors.is_empty() && (!check_budgets || violations.is_empty())
+    let violations: Vec<str> = []
+    for p in parity_errors {
+        violations.push(p.clone())
+    }
+    for bv in budget_violations {
+        violations.push(bv.clone())
+    }
+
+    let passed = parity_errors.is_empty() && (!check_budgets || budget_violations.is_empty())
 
     std.sys.Stdio.write_out("Curdle Benchmark Report:\n")?
     std.sys.Stdio.write_out("  checked_math: plain=${sz_plain}B | std=${sz_std}B (${format_ratio_x1000(sz_std, sz_plain)}x) | hard=${sz_hard}B (${format_ratio_x1000(sz_hard, sz_plain)}x) | vm=${sz_vm}B (${format_ratio_x1000(sz_vm, sz_plain)}x)\n")?
@@ -290,8 +299,8 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             std.sys.Stdio.eprintln("PARITY ERROR: ${p}")
         }
         if check_budgets {
-            for v in violations {
-                std.sys.Stdio.eprintln("BUDGET VIOLATION: ${v}")
+            for bv in budget_violations {
+                std.sys.Stdio.eprintln("BUDGET VIOLATION: ${bv}")
             }
         }
         return 1

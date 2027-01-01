@@ -157,14 +157,14 @@ priv fn gen_fuzz_program(mut state: u64, idx: u64) -> str {
     out.to_str() catch { std.Malformed { .. } => "" }
 }
 
-priv fn save_fuzz_failure(keep_dir: str, name: str, pkg_dir: str, cmd_line: str, reason: str) needs { std.sys.Fs } {
+priv fn save_fuzz_failure(keep_dir: str, name: str, pkg_dir: str, seed_val: u64, cmd_line: str, reason: str) needs { std.sys.Fs } {
     if keep_dir.is_empty() {
         return
     }
     let dest = path_join(keep_dir, name)
     rm_rf(dest)
     let _ = try copy_dir_recursive(pkg_dir, dest)
-    let repro = "reason: ${reason}\ncmd: ${cmd_line}\n"
+    let repro = "seed: ${seed_val}\nreason: ${reason}\ncmd: ${cmd_line}\n"
     let _ = try std.sys.Fs.write(path_join(dest, "repro.txt"), std.bytes.of_str(repro))
 }
 
@@ -243,6 +243,7 @@ pub fn cmd_fuzz(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.P
     let cases: Vec<str> = ["a", "b", "m", "ovf", "div0", "oob"]
     let vm_targets: Vec<str> = ["f_vm_0", "f_vm_1", "f_narrow_vm", "f_byte_at", "f_ov_trap", "f_div_trap"]
     let tmp = make_temp_dir("curdle-fuzz")?
+    std.sys.Stdio.write_out("diff_fuzz: starting programs=${count} curdle_seeds=${curdle_seeds} seed=${seed_val}\n")?
 
     let pi: u64 = 0
     while pi < count {
@@ -303,7 +304,7 @@ pub fn cmd_fuzz(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.P
                     }
                     let full_cmd = "${curdle} ${std.text.join(cmd_args, " ")}"
                     let safe_lbl = if mode_i == 2 { "hardened_vm" } else { label }
-                    save_fuzz_failure(keep_failures, "fuzz_${pi}_${safe_lbl}_${si}", pkg_dir, full_cmd, fail_reason)
+                    save_fuzz_failure(keep_failures, "fuzz_${pi}_${safe_lbl}_${si}", pkg_dir, seed_val, full_cmd, fail_reason)
                     rm_rf(tmp)
                     return 1
                 }
