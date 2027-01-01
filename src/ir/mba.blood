@@ -2,6 +2,7 @@ namespace curdle
 
 priv struct RtkTable {
     pub sym: str,
+    pub tag: str,
     pub vals: Vec<u64>,
 }
 
@@ -17,11 +18,69 @@ priv fn make_rtk_table(seed: str) -> RtkTable {
         derive_u64_mask(seed, "rtk", 6) | 1,
         derive_u64_mask(seed, "rtk", 7) | 1,
     ]
-    RtkTable { sym: "@_curdle_rtk_${tag}", vals: vals }
+    RtkTable { sym: "@_curdle_rtk_${tag}", tag: tag, vals: vals }
 }
 
-priv fn format_rtk_global(rtk: RtkTable) -> str {
-    "${rtk.sym} = internal global [8 x i64] [ i64 ${rtk.vals[0].to_i64()}, i64 ${rtk.vals[1].to_i64()}, i64 ${rtk.vals[2].to_i64()}, i64 ${rtk.vals[3].to_i64()}, i64 ${rtk.vals[4].to_i64()}, i64 ${rtk.vals[5].to_i64()}, i64 ${rtk.vals[6].to_i64()}, i64 ${rtk.vals[7].to_i64()} ], align 8"
+priv fn format_rtk_globals_and_ctor(seed: str, rtk: RtkTable) -> (Vec<str>, str) {
+    let tag = rtk.tag
+    let rta_sym = "@_curdle_rta_${tag}"
+    let rtb_sym = "@_curdle_rtb_${tag}"
+    let ctor_sym = "@_curdle_rtk_init_${tag}"
+    let init_iv = derive_u64_mask(seed, "rtk:iv", 0) | 1
+    let mix_m = derive_u64_mask(seed, "rtk:mix", 1) | 1
+    let a_strs: Vec<str> = []
+    let b_strs: Vec<str> = []
+    let acc = init_iv
+    let i: u64 = 0
+    while i < 8 {
+        let av = derive_u64_mask(seed, "rtk:a", i) | 1
+        acc = (acc ^ av).wrapping_mul(mix_m)
+        let bv = rtk.vals[i] ^ acc
+        a_strs.push("i64 ${av.to_i64()}")
+        b_strs.push("i64 ${bv.to_i64()}")
+        i += 1
+    }
+    let out: Vec<str> = []
+    out.push("${rtk.sym} = internal global [8 x i64] zeroinitializer, align 8")
+    out.push("${rta_sym} = private unnamed_addr constant [8 x i64] [ ${std.text.join(a_strs, ", ")} ], align 8")
+    out.push("${rtb_sym} = private unnamed_addr constant [8 x i64] [ ${std.text.join(b_strs, ", ")} ], align 8")
+    out.push("define internal void ${ctor_sym}() optnone noinline {")
+    out.push("entry:")
+    out.push("  %i_p = alloca i64, align 8")
+    out.push("  %acc_p = alloca i64, align 8")
+    out.push("  %aslr_p = alloca i64, align 8")
+    out.push("  %aslr = ptrtoint ptr ${rtk.sym} to i64")
+    out.push("  store i64 %aslr, ptr %aslr_p, align 8")
+    out.push("  store i64 0, ptr %i_p, align 8")
+    out.push("  store i64 ${init_iv.to_i64()}, ptr %acc_p, align 8")
+    out.push("  br label %loop")
+    out.push("loop:")
+    out.push("  %i = load i64, ptr %i_p, align 8")
+    out.push("  %done = icmp uge i64 %i, 8")
+    out.push("  br i1 %done, label %exit, label %body")
+    out.push("body:")
+    out.push("  %ap = getelementptr inbounds [8 x i64], ptr ${rta_sym}, i64 0, i64 %i")
+    out.push("  %bp = getelementptr inbounds [8 x i64], ptr ${rtb_sym}, i64 0, i64 %i")
+    out.push("  %av = load i64, ptr %ap, align 8")
+    out.push("  %bv = load i64, ptr %bp, align 8")
+    out.push("  %acc0 = load i64, ptr %acc_p, align 8")
+    out.push("  %a1 = load i64, ptr %aslr_p, align 8")
+    out.push("  %a2 = ptrtoint ptr ${rtk.sym} to i64")
+    out.push("  %az = xor i64 %a1, %a2")
+    out.push("  %x = xor i64 %acc0, %av")
+    out.push("  %acc1 = mul i64 %x, ${mix_m.to_i64()}")
+    out.push("  %acc2 = xor i64 %acc1, %az")
+    out.push("  store i64 %acc2, ptr %acc_p, align 8")
+    out.push("  %kv = xor i64 %acc2, %bv")
+    out.push("  %dp = getelementptr inbounds [8 x i64], ptr ${rtk.sym}, i64 0, i64 %i")
+    out.push("  store i64 %kv, ptr %dp, align 8")
+    out.push("  %ni = add i64 %i, 1")
+    out.push("  store i64 %ni, ptr %i_p, align 8")
+    out.push("  br label %loop")
+    out.push("exit:")
+    out.push("  ret void")
+    out.push("}")
+    (out, ctor_sym)
 }
 
 priv fn emit_rtk_load(mut out: Vec<str>, rtk: RtkTable, slot: u64, dst: str, pfx: str) {
@@ -38,20 +97,25 @@ priv fn emit_mba_op(
     op_kind: u64,
     variant: u64,
     uid: u64,
+    seed: str,
+    fn_name: str,
     rtk: RtkTable,
 ) {
     let slot = 4 + (uid % 4)
     let k_raw = rtk.vals[slot]
+    let mba_salt = derive_u64_mask(seed, fn_name, uid + 0x6d73) | 1
+    let expected = k_raw.wrapping_mul(mba_salt)
     emit_rtk_load(mut out, rtk, slot, "%curdle_mrk_${uid}", "curdle_mrk_${uid}")
+    out.push("  %curdle_mrkm_${uid} = mul i64 %curdle_mrk_${uid}, ${mba_salt.to_i64()}")
     let h = "%curdle_mh_${uid}"
     if ty == "i32" {
-        let k32 = (k_raw & 0xffffffff).to_i32()
-        out.push("  %curdle_mrkt_${uid} = trunc i64 %curdle_mrk_${uid} to i32")
-        out.push("  %curdle_mrz_${uid} = sub i32 %curdle_mrkt_${uid}, ${k32}")
+        let e32 = (expected & 0xffffffff).to_i32()
+        out.push("  %curdle_mrkt_${uid} = trunc i64 %curdle_mrkm_${uid} to i32")
+        out.push("  %curdle_mrz_${uid} = sub i32 %curdle_mrkt_${uid}, ${e32}")
         out.push("  ${h} = add i32 ${a}, %curdle_mrz_${uid}")
     } else {
-        let k64 = k_raw.to_i64()
-        out.push("  %curdle_mrz_${uid} = sub i64 %curdle_mrk_${uid}, ${k64}")
+        let e64 = expected.to_i64()
+        out.push("  %curdle_mrz_${uid} = sub i64 %curdle_mrkm_${uid}, ${e64}")
         out.push("  ${h} = add i64 ${a}, %curdle_mrz_${uid}")
     }
     if op_kind == 0 {
@@ -198,9 +262,11 @@ priv fn emit_hidden_const(
     rtk: RtkTable,
 ) {
     let slot = uid % 4
-    let k_raw = rtk.vals[slot]
+    let fn_salt = derive_u64_mask(seed, fn_name, 0x666e) | 1
+    let k_raw = rtk.vals[slot].wrapping_mul(fn_salt)
     let style = derive_u64_mask(seed, fn_name, uid + 0x6368) & 1
-    emit_rtk_load(mut out, rtk, slot, "%curdle_ck_${uid}", "curdle_ck_${uid}")
+    emit_rtk_load(mut out, rtk, slot, "%curdle_ck0_${uid}", "curdle_ck_${uid}")
+    out.push("  %curdle_ck_${uid} = mul i64 %curdle_ck0_${uid}, ${fn_salt.to_i64()}")
     if ty == "i8" {
         let cv8 = cval.to_i8()
         let k8 = (k_raw & 0xff).to_i8()
@@ -475,7 +541,7 @@ priv fn apply_mba_and_const_hiding(
                         let pat = " ${ov_regs[oi]}, 0"
                         if rhs.ends_with(pat) {
                             let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 4
-                            emit_mba_op(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, rtk)
+                            emit_mba_op(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, seed, fn_name, rtk)
                             uid += 1
                             mba_count += 1
                             matched_ov = true
@@ -509,7 +575,7 @@ priv fn apply_mba_and_const_hiding(
                             }
                             let mod_n: u64 = if op_kind >= 3 { 2 } else { 4 }
                             let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
-                            emit_mba_op(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, rtk)
+                            emit_mba_op(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, seed, fn_name, rtk)
                             uid += 1
                             mba_count += 1
                             i += 1
@@ -722,4 +788,19 @@ test "hides i8, i16, and user call argument constants" {
     assert !txt.contains("add i8 %y, 77")
     assert !txt.contains("664466")
     assert !txt.contains("553355")
+}
+
+test "startup RTK constructor derives keys from zeroinitializer and encoded shares" {
+    let rtk = make_rtk_table("rtk-unit-seed")
+    assert rtk.vals.len() == 8
+    let (lines, ctor) = format_rtk_globals_and_ctor("rtk-unit-seed", rtk)
+    let txt = std.text.join(lines, "\n")
+    assert ctor.starts_with("@_curdle_rtk_init_")
+    assert txt.contains("= internal global [8 x i64] zeroinitializer, align 8")
+    assert txt.contains("@_curdle_rta_")
+    assert txt.contains("@_curdle_rtb_")
+    assert txt.contains("ptrtoint ptr ${rtk.sym} to i64")
+    for k in rtk.vals {
+        assert !txt.contains("${k.to_i64()}")
+    }
 }

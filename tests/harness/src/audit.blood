@@ -87,6 +87,16 @@ priv fn strip_asm_barriers_ir(ir: str) -> str {
             out.push("  ${dst} = add ${ty} ${val}, 0")
             continue
         }
+        if t.contains("load volatile ") {
+            let idx = line.find("load volatile ") catch {
+                NotFound => {
+                    out.push(line.clone())
+                    continue
+                },
+            }
+            out.push("${line[0..idx]}load ${line[(idx + 14)..line.len()]}")
+            continue
+        }
         out.push(line.clone())
     }
     let joined = std.text.join(out, "\n")
@@ -125,6 +135,20 @@ priv fn u32_le_bytes(v: u64) -> Vec<u8> {
         ((v >> 16) & 255).to_u8(),
         ((v >> 24) & 255).to_u8(),
     ]
+}
+
+priv fn audit_derive_rtk_key(seed: str, idx: u64) -> u64 {
+    let tag = std.crypto.hmac_sha256(
+        std.bytes.of_str(seed),
+        std.bytes.of_str("const:rtk:${idx}"),
+    )
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        v = v | (tag[i].to_u64() << (i * 8))
+        i += 1
+    }
+    (v & 0x3fffffffffffffff) | 1
 }
 
 priv fn u64_le_bytes(v: u64) -> Vec<u8> {
@@ -246,7 +270,18 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         }
     }
 
-    if hard_leaked > 0 {
+    let rtk_leaked: u64 = 0
+    let ki: u64 = 0
+    while ki < 8 {
+        let kv = audit_derive_rtk_key(seed, ki)
+        let kpat = u64_le_bytes(kv)
+        if bytes_contains(hard_bytes.view_of(), kpat.view_of()) {
+            std.sys.Stdio.eprintln("audit: LEAKED RTK slot ${ki} (${format_hex_u64(kv)}) in hardened binary")
+            rtk_leaked += 1
+        }
+        ki += 1
+    }
+    if hard_leaked > 0 || rtk_leaked > 0 {
         rm_rf(tmp)
         return 1
     }
@@ -285,8 +320,8 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         rm_rf(tmp)
         return 1
     }
-    if !out_ir_txt.contains("load volatile i64") || !out_ir_txt.contains("@_curdle_rtk_") {
-        std.sys.Stdio.eprintln("audit: expected runtime-rooted key table (@_curdle_rtk_ + load volatile i64) in hardened+vm IR")
+    if !out_ir_txt.contains("load volatile i64") || !out_ir_txt.contains("@_curdle_rtk_") || !out_ir_txt.contains("@llvm.global_ctors") || !out_ir_txt.contains("zeroinitializer") {
+        std.sys.Stdio.eprintln("audit: expected startup-derived zeroinitializer RTK table (@_curdle_rtk_ + @llvm.global_ctors) in hardened+vm IR")
         rm_rf(tmp)
         return 1
     }
@@ -301,20 +336,20 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         return 1
     }
     let o2_txt = std.sys.Fs.read_text(ir_o2) catch { _ => "" }
-    if !o2_txt.contains("define ") || !o2_txt.contains("load volatile i64") {
-        std.sys.Stdio.eprintln("audit: clang -O2 attack output missing expected functions or volatile key loads")
+    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") {
+        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away @_curdle_rtk_")
         rm_rf(tmp)
         return 1
     }
     for f in forbidden_ir {
         if ir_contains_int_token(o2_txt, f) {
-            std.sys.Stdio.eprintln("audit: ATTACK FAILED — token '${f}' reappeared after stripping asm barriers + clang -O2")
+            std.sys.Stdio.eprintln("audit: ATTACK FAILED — token '${f}' reappeared after stripping asm+volatile + clang -O2")
             rm_rf(tmp)
             return 1
         }
     }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, ir_leaks=0, o2_attack_leaks=0, vm_mask=per-index, vm_key=rolling)\n")?
+    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/8, ir_leaks=0, o2_novol_attack_leaks=0, rtk=startup-ctor, vm_mask=per-index, vm_key=rolling)\n")?
     0
 }

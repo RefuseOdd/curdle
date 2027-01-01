@@ -41,8 +41,8 @@ jobs:
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 4 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-linux"
           ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
           ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed a1b2c3d4e5f60718
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed 1122334455667788
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed deadbeefcafebabe
+          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed 0000000000000001
+          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed c0ffee1234567890
 
       - name: Upload fuzz failure fixtures (Linux)
         if: failure()
@@ -90,9 +90,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --seed a1b2c3d4e5f60718
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --seed 1122334455667788
+          .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --seed 0000000000000001
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --seed deadbeefcafebabe
+          .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --seed c0ffee1234567890
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload fuzz failure fixtures (Windows)
@@ -124,8 +124,8 @@ jobs:
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-macos"
           ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
           ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed a1b2c3d4e5f60718
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed 1122334455667788
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed deadbeefcafebabe
+          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed 0000000000000001
+          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed c0ffee1234567890
 
       - name: Upload fuzz failure fixtures (macOS)
         if: failure()

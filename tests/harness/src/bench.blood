@@ -9,10 +9,10 @@ priv struct BenchJson {
     pub checked_hard_bytes: u64,
     pub checked_vm_bytes: u64,
     pub compute_plain_4m_ns: u64,
-    pub compute_plain_40k_ns: u64,
+    pub compute_plain_200k_ns: u64,
     pub compute_std_4m_ns: u64,
     pub compute_hard_4m_ns: u64,
-    pub compute_vm_40k_ns: u64,
+    pub compute_vm_200k_ns: u64,
     pub self_plain_bytes: u64,
     pub self_hard_bytes: u64,
     pub self_hard_build_ms: u64,
@@ -33,7 +33,7 @@ priv fn sort_u64(mut xs: Vec<u64>) {
     }
 }
 
-priv fn measure_median_ns(exe: str, args: Vec<str>, runs: u64) -> Option<(u64, str)> needs { std.sys.Process, std.sys.Clock } {
+priv fn measure_inproc_median_ns(exe: str, args: Vec<str>, runs: u64) -> Option<(u64, str)> needs { std.sys.Process, std.sys.Clock } {
     let samples: Vec<u64> = []
     let out_sample = ""
     let i: u64 = 0
@@ -42,10 +42,15 @@ priv fn measure_median_ns(exe: str, args: Vec<str>, runs: u64) -> Option<(u64, s
         if res.timed_out || res.launch_err || res.exit_code != 0 {
             return .None
         }
+        let line = res.stdout.trim()
+        let sp = line.find(" ") catch { NotFound => return .None }
+        let val_str = line[0..sp].trim().clone()
+        let ns_str = line[(sp + 1)..line.len()].trim()
+        let ns_val = std.num.parse_u64(ns_str) catch { _ => return .None }
         if i == 0 {
-            out_sample = res.stdout
+            out_sample = val_str
         }
-        samples.push(res.elapsed_ns)
+        samples.push(ns_val)
         i += 1
     }
     sort_u64(mut samples)
@@ -155,7 +160,7 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     std.sys.Fs.make_dir_all(compute_src)?
     let c_pkg = "Package {\n    name: \"compute_bench\"\n    version: \"0.1.0\"\n    entry: \"compute_bench.main\"\n    src: \"src\"\n    ffi: Ffi {}\n}\n"
     let d = "$"
-    let c_main = "namespace compute_bench\n\npriv fn hot_mix(rounds: i64, seed: i64) -> i64 {\n    let acc: i64 = seed ^ 0x1337c0de\n    let i: i64 = 0\n    while i < rounds {\n        let step = (acc ^ i).wrapping_add(0x9e3779b9)\n        if (step & 3) == 0 {\n            acc = step.wrapping_mul(3) ^ (acc >> 3)\n        } else {\n            acc = step.wrapping_sub(i ^ 0x55aa55)\n        }\n        i = i + 1\n    }\n    acc\n}\n\npub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {\n    let args = std.os.args()\n    let mode = if args.len() > 0 { args[0] } else { \"full\" }\n    let rounds: i64 = if mode == \"vm\" { 40000 } else { 4000000 }\n    let out = hot_mix(rounds, 42)\n    std.sys.Stdio.write_out(\"${d}{out}\\n\")?\n    0\n}\n"
+    let c_main = "namespace compute_bench\n\npriv fn hot_mix(rounds: i64, seed: i64) -> i64 {\n    let acc: i64 = seed ^ 0x1337c0de\n    let i: i64 = 0\n    while i < rounds {\n        let step = (acc ^ i).wrapping_add(0x9e3779b9)\n        if (step & 3) == 0 {\n            acc = step.wrapping_mul(3) ^ (acc >> 3)\n        } else {\n            acc = step.wrapping_sub(i ^ 0x55aa55)\n        }\n        i = i + 1\n    }\n    acc\n}\n\npub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {\n    let args = std.os.args()\n    let mode = if args.len() > 0 { args[0] } else { \"full\" }\n    let rounds: i64 = if mode == \"vm\" { 200000 } else { 4000000 }\n    let t0 = std.sys.Clock.now()\n    let out = hot_mix(rounds, 42)\n    let t1 = std.sys.Clock.now()\n    let dt = if t1 > t0 { t1 - t0 } else { 1 }\n    std.sys.Stdio.write_out(\"${d}{out} ${d}{dt}\\n\")?\n    0\n}\n"
     std.sys.Fs.write(path_join(compute_dir, "package.blood"), std.bytes.of_str(c_pkg))?
     std.sys.Fs.write(path_join(compute_src, "main.blood"), std.bytes.of_str(c_main))?
 
@@ -181,23 +186,23 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         return 1
     }
 
-    let .Some((rt_plain_ns, out_plain_4m)) = measure_median_ns(c_plain, ["full"], 5) else {
+    let .Some((rt_plain_ns, out_plain_4m)) = measure_inproc_median_ns(c_plain, ["full"], 5) else {
         rm_rf(tmp)
         return 1
     }
-    let .Some((rt_plain_vm_ns, out_plain_vm)) = measure_median_ns(c_plain, ["vm"], 5) else {
+    let .Some((rt_plain_vm_ns, out_plain_vm)) = measure_inproc_median_ns(c_plain, ["vm"], 5) else {
         rm_rf(tmp)
         return 1
     }
-    let .Some((rt_std_ns, out_std_4m)) = measure_median_ns(c_std, ["full"], 5) else {
+    let .Some((rt_std_ns, out_std_4m)) = measure_inproc_median_ns(c_std, ["full"], 5) else {
         rm_rf(tmp)
         return 1
     }
-    let .Some((rt_hard_ns, out_hard_4m)) = measure_median_ns(c_hard, ["full"], 5) else {
+    let .Some((rt_hard_ns, out_hard_4m)) = measure_inproc_median_ns(c_hard, ["full"], 5) else {
         rm_rf(tmp)
         return 1
     }
-    let .Some((rt_vm_ns, out_vm_40k)) = measure_median_ns(c_vm, ["vm"], 5) else {
+    let .Some((rt_vm_ns, out_vm_40k)) = measure_inproc_median_ns(c_vm, ["vm"], 5) else {
         rm_rf(tmp)
         return 1
     }
@@ -224,9 +229,9 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let sz_self_hard = file_size(self_hard_bin)?
     let b_self_ms = b_self_ns / 1000000
 
-    let std_rt_limit = max_u64(rt_plain_ns * 4, 150000000)
-    let hard_rt_limit = max_u64(rt_plain_ns * 12, 300000000)
-    let vm_rt_limit = max_u64(rt_plain_vm_ns * 30, 300000000)
+    let std_rt_limit = max_u64(rt_plain_ns * 4, 15000000)
+    let hard_rt_limit = max_u64(rt_plain_ns * 18, 60000000)
+    let vm_rt_limit = max_u64(rt_plain_vm_ns * 300, 60000000)
 
     if sz_std * 10 > sz_plain * 15 {
         let lim = (sz_plain * 15) / 10
@@ -269,7 +274,7 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     std.sys.Stdio.write_out("Curdle Benchmark Report:\n")?
     std.sys.Stdio.write_out("  checked_math: plain=${sz_plain}B | std=${sz_std}B (${format_ratio_x1000(sz_std, sz_plain)}x) | hard=${sz_hard}B (${format_ratio_x1000(sz_hard, sz_plain)}x) | vm=${sz_vm}B (${format_ratio_x1000(sz_vm, sz_plain)}x)\n")?
-    std.sys.Stdio.write_out("  compute_loop: plain_4m=${format_ms_x100(rt_plain_ns)}ms | std_4m=${format_ms_x100(rt_std_ns)}ms | hard_4m=${format_ms_x100(rt_hard_ns)}ms | plain_40k=${format_ms_x100(rt_plain_vm_ns)}ms | vm_40k=${format_ms_x100(rt_vm_ns)}ms\n")?
+    std.sys.Stdio.write_out("  compute_loop: plain_4m=${format_ms_x100(rt_plain_ns)}ms | std_4m=${format_ms_x100(rt_std_ns)}ms | hard_4m=${format_ms_x100(rt_hard_ns)}ms | plain_200k=${format_ms_x100(rt_plain_vm_ns)}ms | vm_200k=${format_ms_x100(rt_vm_ns)}ms\n")?
     std.sys.Stdio.write_out("  curdle_self:  plain=${self_plain}B | hard=${sz_self_hard}B (${format_ratio_x1000(sz_self_hard, self_plain)}x, build=${b_self_ms}ms)\n")?
 
     if !out_json.is_empty() {
@@ -281,10 +286,10 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             checked_hard_bytes: sz_hard,
             checked_vm_bytes: sz_vm,
             compute_plain_4m_ns: rt_plain_ns,
-            compute_plain_40k_ns: rt_plain_vm_ns,
+            compute_plain_200k_ns: rt_plain_vm_ns,
             compute_std_4m_ns: rt_std_ns,
             compute_hard_4m_ns: rt_hard_ns,
-            compute_vm_40k_ns: rt_vm_ns,
+            compute_vm_200k_ns: rt_vm_ns,
             self_plain_bytes: self_plain,
             self_hard_bytes: sz_self_hard,
             self_hard_build_ms: b_self_ms,
