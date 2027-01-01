@@ -1438,7 +1438,7 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_mi.ir.contains("curdle_mlazy:")
     assert res_mi.ir.contains("curdle_mready:")
 
-    let ir_unnamed_phi = "define i64 @blood$$app_app.unent$$1(i64 %x) {\n  %y = add i64 %x, 123456\n  %c = icmp sgt i64 %y, 0\n  br i1 %c, label %join, label %alt\nalt:\n  %z = xor i64 %x, 654321\n  br label %join\njoin:\n  %p=phi i64 [ %y,\n               %0 ],\n    [ %z, %alt ]\n  ret i64 %p\n}\ndefine i64 @blood$$app_app.coll$$2(i64 %\"\\63urdle_mready\", i64 %curdle_mrdy_extra) {\n  entry:\n  %r = add i64 %\"\\63urdle_mready\", 777777\n  %s = xor i64 %r, %curdle_mrdy_extra\n  br label %vm_lazy_init\nvm_lazy_init:\n  ret i64 %s\n}\ndefine i64 @blood$$app_app.nump$$3(i64 %a, i64 %4) {\n  %v = add i64 %4, 222222\n  br label %j\nj:\n  %q = phi i64 [ %v, %5 ]\n  ret i64 %q\n}\n"
+    let ir_unnamed_phi = "define i64 @blood$$app_app.unent$$1(i64 %x) {\n  %y = add i64 %x, 123456\n  %c = icmp sgt i64 %y, 0\n  br i1 %c, label %join, label %alt\nalt:\n  %z = xor i64 %x, 654321\n  br label %join\njoin:\n  %p=phi i64 [ %y,\n               %0 ],\n    [ %z, %alt ]\n  ret i64 %p\n}\ndefine i64 @blood$$app_app.coll$$2(i64 %\"\\63urdle_mready\", i64 %curdle_mrdy_extra) {\n  entry:\n  %r = add i64 %\"\\63urdle_mready\", 777777\n  %s = xor i64 %r, %curdle_mrdy_extra\n  br label %vm_lazy_init\nvm_lazy_init:\n  ret i64 %s\n}\ndefine i64 @blood$$app_app.nump$$3(i64 %a, i64 %4) {\n  %v = add i64 %4, 222222\n  br label %j\nj:\n  %q = phi i64 [ %v, %5 ]\n  ret i64 %q\n}\ndefine i64 @blood$$app_app.nestphi$$4(i64 %x) {\n0:\n  %buf = alloca i8, align 1\n  store i8 201, ptr %buf, align 1\n  %y = add i64 %x, 333333 ; call void @_curdle_rtk_init_fake()\n  %c = icmp sgt i64 %y, 0\n  br i1 %c, label %join, label %\"0\"\n\"0\":\n  br label %join\njoin:\n  %pa = phi [2 x i64] [ [i64 8, i64 9], %0 ], [ [i64 1, i64 2], %\"0\" ]\n  %ev = extractvalue [2 x i64] %pa, 0\n  ret i64 %ev\n}\n"
     let cfg_up = default_config()
     cfg_up.preset = .Hardened
     let res_up = obfuscate_llvm_ir(cfg_up, "unent-phi-seed", ir_unnamed_phi)
@@ -1448,6 +1448,8 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_up.ir.contains("curdle_mlazy_0:")
     assert res_up.ir.contains("curdle_mready_0:")
     assert res_up.ir.contains("%q = phi i64 [ %v, %curdle_mready ]")
+    assert res_up.ir.contains("%pa = phi [2 x i64] [ [i64 8, i64 9], %curdle_mready ], [ [i64 1, i64 2], %\"0\" ]")
+    assert !res_up.ir.contains("store i8 201, ptr %buf")
 
     let saw_reg_shard = false
     let saw_stk_shard = false

@@ -888,6 +888,144 @@ priv fn try_hide_call_const_args(
     .Some("${line[0..(lp + 1)]}${joined}${line[rp..line.len()]}")
 }
 
+priv fn find_curdle_enc_str_store_lines(fn_lines: Vec<str>, seed: str) -> Vec<bool> {
+    let n = fn_lines.len()
+    let d0 = ".${decoder_fn_name_variant(seed, 0)}$"
+    let d1 = ".${decoder_fn_name_variant(seed, 1)}$"
+    let d2 = ".${decoder_fn_name_variant(seed, 2)}$"
+    let has_any = false
+    for ln in fn_lines {
+        if ln.contains(d0) || ln.contains(d1) || ln.contains(d2) {
+            has_any = true
+            break
+        }
+    }
+    let skip: Vec<bool> = []
+    if !has_any {
+        return skip
+    }
+    let si: u64 = 0
+    while si < n {
+        skip.push(false)
+        si += 1
+    }
+    let idx: u64 = 1
+    while idx < n {
+        let ln = fn_lines[idx]
+        if (ln.contains(d0) || ln.contains(d1) || ln.contains(d2)) && ln.contains("call ") {
+            let lp = ln.find("(ptr %") catch { NotFound => 0 }
+            if lp > 0 {
+                let p_start = lp + 5
+                let p_end = ln.find_from(",", p_start) catch { NotFound => 0 }
+                if p_end > p_start {
+                    let cur = ln[p_start..p_end].trim().clone()
+                    let buf_reg = ""
+                    let buf_line: u64 = 0
+                    let low = if idx > 20 { idx - 20 } else { 0 }
+                    let j = idx
+                    while j > low {
+                        j -= 1
+                        let tj = fn_lines[j].trim()
+                        let p_ev = "${cur} = extractvalue { ptr, i64 } "
+                        let p_ld = "${cur} = load { ptr, i64 }, ptr "
+                        let p_iv0 = "${cur} = insertvalue { ptr, i64 } poison, ptr "
+                        let p_iv = "${cur} = insertvalue { ptr, i64 } "
+                        let p_gp = "${cur} = getelementptr inbounds i8, ptr "
+                        if tj.starts_with(p_ev) {
+                            let rest = tj[p_ev.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with(p_ld) {
+                            let rest = tj[p_ld.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with("store { ptr, i64 } ") && tj.contains(", ptr ${cur},") {
+                            let rest = tj[19..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with(p_iv0) {
+                            let rest = tj[p_iv0.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with(p_iv) {
+                            let rest = tj[p_iv.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with(p_gp) {
+                            let rest = tj[p_gp.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                                buf_reg = cur.clone()
+                                buf_line = j
+                            }
+                        } else if tj.contains("llvm.memcpy.") && tj.contains(" ${cur},") {
+                            let c1 = tj.find(",") catch { NotFound => 0 }
+                            if c1 > 0 {
+                                let after1 = tj[(c1 + 1)..tj.len()]
+                                let c2 = after1.find(",") catch { NotFound => 0 }
+                                if c2 > 0 {
+                                    let arg1 = after1[0..c2].trim()
+                                    let sp_i = arg1.len()
+                                    while sp_i > 0 && arg1.byte(sp_i - 1) != ' ' {
+                                        sp_i -= 1
+                                    }
+                                    let src_r = arg1[sp_i..arg1.len()].trim()
+                                    if src_r.starts_with("%") {
+                                        buf_reg = src_r.clone()
+                                        buf_line = j
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !buf_reg.is_empty() && buf_line >= 2 {
+                        let k = buf_line - 1
+                        let gep_pat = ", ptr ${buf_reg},"
+                        while k >= 1 {
+                            let tk = fn_lines[k].trim()
+                            if tk.starts_with("call void @llvm.lifetime.") {
+                                k -= 1
+                                continue
+                            }
+                            if !tk.starts_with("store i8 ") {
+                                break
+                            }
+                            let ptr_pos = tk.find(", ptr %") catch { NotFound => break }
+                            let g_start = ptr_pos + 6
+                            let g_end = tk.find_from(",", g_start) catch { NotFound => break }
+                            let g_reg = tk[g_start..g_end].trim()
+                            let prev = fn_lines[k - 1].trim()
+                            if prev.starts_with("${g_reg} = getelementptr inbounds ") && prev.contains(gep_pat) {
+                                skip[k] = true
+                                if k < 2 {
+                                    break
+                                }
+                                k -= 2
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        idx += 1
+    }
+    skip
+}
+
 priv fn apply_mba_and_const_hiding(
     fn_name: str,
     move fn_lines: Vec<str>,
@@ -904,6 +1042,7 @@ priv fn apply_mba_and_const_hiding(
     }
 
     let rtk = make_rtk_table(seed)
+    let skip_enc_i8 = find_curdle_enc_str_store_lines(fn_lines, seed)
     let before_mba = mba_count
     let before_const = const_count
     let out: Vec<str> = []
@@ -1050,8 +1189,9 @@ priv fn apply_mba_and_const_hiding(
                 continue
             }
             if parse_ir_store(t) is .Some(st) {
-                if is_hideable_int_ty(st.ty) && st.ty != "i8" {
-                    let ma: i64 = if st.ty == "i16" { 16 } else { 2 }
+                let is_curdle_enc_buf = st.ty == "i8" && i < skip_enc_i8.len() && skip_enc_i8[i]
+                if is_hideable_int_ty(st.ty) && !is_curdle_enc_buf {
+                    let ma: i64 = if st.ty == "i8" || st.ty == "i16" { 16 } else { 2 }
                     let (hv, hid_v) = maybe_hide_const(mut out, st.val, st.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                     if hid_v {
                         out.push("  store ${st.ty} ${hv}${st.tail}")
@@ -1203,6 +1343,11 @@ priv fn mba_unescape_ir_quoted(inner: str) -> str {
     let i: u64 = 0
     let n = inner.len()
     while i < n {
+        if inner.byte(i) == '\\' && i + 1 < n && inner.byte(i + 1) == '\\' {
+            out.push_byte('\\')
+            i += 2
+            continue
+        }
         if inner.byte(i) == '\\' && i + 2 < n {
             if mba_hex_val(inner.byte(i + 1)) is .Some(hi) {
                 if mba_hex_val(inner.byte(i + 2)) is .Some(lo) {
@@ -1510,7 +1655,10 @@ priv fn replace_phi_pred_label_stateful(
     old_lbl: str,
     entry_is_unnamed: bool,
     new_lbl: str,
-    mut in_bracket: bool,
+    mut bracket_depth: u64,
+    mut brace_depth: u64,
+    mut paren_depth: u64,
+    mut angle_depth: u64,
     mut expect_pred: bool,
 ) -> str {
     let out = std.bytes.Bytes.new()
@@ -1525,26 +1673,74 @@ priv fn replace_phi_pred_label_stateful(
         }
         if !in_q {
             if ch == '[' {
-                in_bracket = true
-                expect_pred = false
+                bracket_depth += 1
+                if bracket_depth == 1 && brace_depth == 0 && paren_depth == 0 && angle_depth == 0 {
+                    expect_pred = false
+                }
                 out.push_byte(ch)
                 i += 1
                 continue
             }
             if ch == ']' {
-                in_bracket = false
-                expect_pred = false
+                if bracket_depth > 0 {
+                    bracket_depth -= 1
+                }
+                if bracket_depth == 0 {
+                    expect_pred = false
+                }
                 out.push_byte(ch)
                 i += 1
                 continue
             }
-            if in_bracket && ch == ',' {
+            if ch == '{' {
+                brace_depth += 1
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '}' {
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '(' {
+                paren_depth += 1
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == ')' {
+                if paren_depth > 0 {
+                    paren_depth -= 1
+                }
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '<' {
+                angle_depth += 1
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '>' {
+                if angle_depth > 0 {
+                    angle_depth -= 1
+                }
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if bracket_depth == 1 && brace_depth == 0 && paren_depth == 0 && angle_depth == 0 && ch == ',' {
                 expect_pred = true
                 out.push_byte(ch)
                 i += 1
                 continue
             }
-            if in_bracket && expect_pred && ch == '%' {
+            if bracket_depth == 1 && brace_depth == 0 && paren_depth == 0 && angle_depth == 0 && expect_pred && ch == '%' {
                 let end_i = i + 1
                 if end_i < n && line.byte(end_i) == '"' {
                     end_i += 1
@@ -1583,10 +1779,11 @@ priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> 
     if fn_lines.len() < 3 {
         return fn_lines
     }
-    let init1_call = "@_curdle_rtk_init_${rtk.tag}("
-    let init2_call = "@_curdle_rtk2_init_${rtk.tag}("
+    let init1_stmt = "call void @_curdle_rtk_init_${rtk.tag}()"
+    let init2_stmt = "call void @_curdle_rtk2_init_${rtk.tag}()"
     for ln in fn_lines {
-        if ln.contains(init1_call) || ln.contains(init2_call) {
+        let ct = mba_strip_comment_trim(ln)
+        if ct == init1_stmt || ct == init2_stmt {
             return fn_lines
         }
     }
@@ -1607,6 +1804,7 @@ priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> 
     let entry_is_unnamed = false
     let split_idx: u64 = first_body
     if mba_extract_block_label(fn_lines[first_body]) is .Some(lbl) {
+        entry_is_unnamed = mba_is_all_digits(lbl)
         entry_lbl = lbl
         split_idx = first_body + 1
     } else {
@@ -1657,27 +1855,36 @@ priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> 
     res.push("${ready_lbl}:")
     let in_phi = false
     let prev_comma = false
-    let in_bracket = false
+    let bracket_depth: u64 = 0
+    let brace_depth: u64 = 0
+    let paren_depth: u64 = 0
+    let angle_depth: u64 = 0
     let expect_pred = false
     while i < fn_lines.len() {
         let cur = fn_lines[i]
         let ct = mba_strip_comment_trim(cur)
         if mba_is_phi_start_line(ct) {
-            in_bracket = false
+            bracket_depth = 0
+            brace_depth = 0
+            paren_depth = 0
+            angle_depth = 0
             expect_pred = false
-            res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut in_bracket, mut expect_pred))
+            res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut bracket_depth, mut brace_depth, mut paren_depth, mut angle_depth, mut expect_pred))
             in_phi = true
             prev_comma = ct.ends_with(",")
         } else if in_phi {
             if ct.is_empty() {
                 res.push(cur.clone())
-            } else if in_bracket || prev_comma || ct.starts_with("[") || ct.starts_with(",") {
-                res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut in_bracket, mut expect_pred))
+            } else if bracket_depth > 0 || prev_comma || ct.starts_with("[") || ct.starts_with(",") {
+                res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut bracket_depth, mut brace_depth, mut paren_depth, mut angle_depth, mut expect_pred))
                 prev_comma = ct.ends_with(",")
             } else {
                 in_phi = false
                 prev_comma = false
-                in_bracket = false
+                bracket_depth = 0
+                brace_depth = 0
+                paren_depth = 0
+                angle_depth = 0
                 expect_pred = false
                 res.push(cur.clone())
             }
