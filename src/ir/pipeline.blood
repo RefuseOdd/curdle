@@ -43,11 +43,15 @@ priv fn parse_attr_group_id(line: str) -> Option<u64> {
 }
 
 priv fn strip_inline_attrs_from_group(line: str, old_id: u64, new_id: u64) -> str {
-    let out = line.replace("attributes #${old_id} =", "attributes #${new_id} =")
-    out = out.replace(" alwaysinline", "")
-    out = out.replace("alwaysinline ", "")
-    out = out.replace(" inlinehint", "")
-    out = out.replace("inlinehint ", "")
+    let out = line.clone()
+    let lb = out.find("{") catch { NotFound => 0 }
+    if lb > 0 {
+        out = "attributes #${new_id} = ${out[lb..out.len()]}"
+    } else {
+        out = out.replace("attributes #${old_id} =", "attributes #${new_id} =")
+    }
+    out = strip_word_attr_outside_quotes(out, "alwaysinline")
+    out = strip_word_attr_outside_quotes(out, "inlinehint")
     out
 }
 
@@ -57,8 +61,13 @@ priv fn is_empty_attr_group(line: str) -> bool {
     line[(lb + 1)..rb].trim().is_empty()
 }
 
+priv fn is_attr_group_line(line: str) -> bool {
+    let t = line.trim()
+    (t.starts_with("attributes ") || t.starts_with("attributes\t")) && t.contains("#")
+}
+
 priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
-    if empty_ids.is_empty() || !line.contains("#") || line.starts_with("attributes #") {
+    if empty_ids.is_empty() || !line.contains("#") || is_attr_group_line(line) {
         return line.clone()
     }
     let out = std.bytes.Bytes.new()
@@ -109,22 +118,39 @@ priv fn find_header_attr_group_id(hdr: str) -> Option<(u64, u64, u64)> {
     let at_pos = hdr.find("@") catch { NotFound => return .None }
     let lp = hdr.find_from("(", at_pos) catch { NotFound => return .None }
     let .Some(rp) = vm_find_matching_paren(hdr, lp) else { return .None }
-    let hp = hdr.find_from(" #", rp) catch { NotFound => return .None }
-    let start = hp + 2
-    let end = start
-    while end < hdr.len() {
-        let b = hdr.byte(end)
-        if b >= '0' && b <= '9' {
-            end += 1
-        } else {
-            break
+    let n = hdr.len()
+    let i = rp + 1
+    let in_str = false
+    while i < n {
+        let b = hdr.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            i += 1
+            continue
         }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if (b == ' ' || b == '\t') && i + 2 < n && hdr.byte(i + 1) == '#' {
+            let start = i + 2
+            let end = start
+            while end < n && hdr.byte(end) >= '0' && hdr.byte(end) <= '9' {
+                end += 1
+            }
+            let after_ok = end == n || hdr.byte(end) == ' ' || hdr.byte(end) == '\t' || hdr.byte(end) == '\r' || hdr.byte(end) == '{'
+            if end > start && after_ok {
+                let id = std.num.parse_u64(hdr[start..end]) catch { _ => return .None }
+                return .Some((id, i + 1, end))
+            }
+        }
+        i += 1
     }
-    if end <= start {
-        return .None
-    }
-    let id = std.num.parse_u64(hdr[start..end]) catch { _ => return .None }
-    .Some((id, hp + 1, end))
+    .None
 }
 
 pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
@@ -167,9 +193,9 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         }
         let cur = if cfg.strip_blame { strip_inline_dbg(line) } else { line.clone() }
         cur = replace_ir_symbols_in_line(cur, rename_list)
-        if (cfg.preset == .Hardened || cfg.encrypt_strings || !cfg.vm_functions.is_empty() || !cfg.protect_functions.is_empty()) && (cur.starts_with("attributes #") || cur.starts_with("declare ")) {
+        if (cfg.preset == .Hardened || cfg.encrypt_strings || !cfg.vm_functions.is_empty() || !cfg.protect_functions.is_empty()) && (is_attr_group_line(cur) || cur.trim().starts_with("declare ") || cur.trim().starts_with("declare\t")) {
             cur = strip_pure_mem_attrs(cur)
-            if cur.starts_with("attributes #") && is_empty_attr_group(cur) {
+            if is_attr_group_line(cur) && is_empty_attr_group(cur) {
                 if parse_attr_group_id(cur) is .Some(eid) {
                     if !empty_attr_ids.contains(eid) {
                         empty_attr_ids.push(eid)
@@ -315,7 +341,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                                             if aline.contains("alwaysinline") || aline.contains("inlinehint") {
                                                 let probe = strip_inline_attrs_from_group(aline, aid, aid)
                                                 if is_empty_attr_group(probe) {
-                                                    let cut_start = if h_start > 0 && cur_fl.byte(h_start - 1) == ' ' { h_start - 1 } else { h_start }
+                                                    let cut_start = if h_start > 0 && (cur_fl.byte(h_start - 1) == ' ' || cur_fl.byte(h_start - 1) == '\t') { h_start - 1 } else { h_start }
                                                     cur_fl = "${cur_fl[0..cut_start]}${cur_fl[h_end..cur_fl.len()]}"
                                                 } else {
                                                     let new_id: u64 = 0
@@ -1156,4 +1182,15 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_ec.ir.contains("call fastcc i64 @blood$$app_app.rtcallee$$2")
     assert res_ec.ir.contains("call fastcc i64 @_c")
     assert res_ec.ir.contains(") #7")
+
+    let ir_tab_attr = "define internal fastcc i64 @blood$$app_app.tabvm$$1(i64 %x)\t#0 {\nentry:\n  %r = add i64 %x, 9\n  ret i64 %r\n}\nattributes\t#0 = {\talwaysinline\tnounwind }\n"
+    let cfg_ta = default_config()
+    cfg_ta.preset = .Standard
+    cfg_ta.vm_functions.push("tabvm")
+    let res_ta = obfuscate_llvm_ir(cfg_ta, "tab-attr-seed", ir_tab_attr)
+    assert res_ta.vm_error.is_empty()
+    assert res_ta.ir.contains("noinline\t#1 {")
+    assert res_ta.ir.contains("attributes #1 = {")
+    assert !res_ta.ir.contains("attributes #1 = {\talwaysinline")
+    assert !res_ta.ir.contains("attributes #1 = { alwaysinline")
 }
