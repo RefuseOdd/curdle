@@ -137,6 +137,20 @@ priv fn u32_le_bytes(v: u64) -> Vec<u8> {
     ]
 }
 
+priv fn audit_derive_rtk_key(seed: str, idx: u64) -> u64 {
+    let tag = std.crypto.hmac_sha256(
+        std.bytes.of_str(seed),
+        std.bytes.of_str("const:rtk:${idx}"),
+    )
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        v = v | (tag[i].to_u64() << (i * 8))
+        i += 1
+    }
+    (v & 0x3fffffffffffffff) | 1
+}
+
 priv fn u64_le_bytes(v: u64) -> Vec<u8> {
     [
         (v & 255).to_u8(),
@@ -256,7 +270,18 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         }
     }
 
-    if hard_leaked > 0 {
+    let rtk_leaked: u64 = 0
+    let ki: u64 = 0
+    while ki < 8 {
+        let kv = audit_derive_rtk_key(seed, ki)
+        let kpat = u64_le_bytes(kv)
+        if bytes_contains(hard_bytes.view_of(), kpat.view_of()) {
+            std.sys.Stdio.eprintln("audit: LEAKED RTK slot ${ki} (${format_hex_u64(kv)}) in hardened binary")
+            rtk_leaked += 1
+        }
+        ki += 1
+    }
+    if hard_leaked > 0 || rtk_leaked > 0 {
         rm_rf(tmp)
         return 1
     }
@@ -325,6 +350,6 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, ir_leaks=0, o2_novol_attack_leaks=0, rtk=startup-ctor, vm_mask=per-index, vm_key=rolling)\n")?
+    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/8, ir_leaks=0, o2_novol_attack_leaks=0, rtk=startup-ctor, vm_mask=per-index, vm_key=rolling)\n")?
     0
 }

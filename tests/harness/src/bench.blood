@@ -9,10 +9,10 @@ priv struct BenchJson {
     pub checked_hard_bytes: u64,
     pub checked_vm_bytes: u64,
     pub compute_plain_4m_ns: u64,
-    pub compute_plain_40k_ns: u64,
+    pub compute_plain_200k_ns: u64,
     pub compute_std_4m_ns: u64,
     pub compute_hard_4m_ns: u64,
-    pub compute_vm_40k_ns: u64,
+    pub compute_vm_200k_ns: u64,
     pub self_plain_bytes: u64,
     pub self_hard_bytes: u64,
     pub self_hard_build_ms: u64,
@@ -229,9 +229,9 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let sz_self_hard = file_size(self_hard_bin)?
     let b_self_ms = b_self_ns / 1000000
 
-    let std_rt_limit = max_u64(rt_plain_ns * 4, 50000000)
-    let hard_rt_limit = max_u64(rt_plain_ns * 15, 250000000)
-    let vm_rt_limit = max_u64(rt_plain_vm_ns * 120, 150000000)
+    let std_rt_limit = max_u64(rt_plain_ns * 4, 15000000)
+    let hard_rt_limit = max_u64(rt_plain_ns * 18, 60000000)
+    let vm_rt_limit = max_u64(rt_plain_vm_ns * 300, 60000000)
 
     if sz_std * 10 > sz_plain * 15 {
         let lim = (sz_plain * 15) / 10
@@ -286,10 +286,10 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             checked_hard_bytes: sz_hard,
             checked_vm_bytes: sz_vm,
             compute_plain_4m_ns: rt_plain_ns,
-            compute_plain_40k_ns: rt_plain_vm_ns,
+            compute_plain_200k_ns: rt_plain_vm_ns,
             compute_std_4m_ns: rt_std_ns,
             compute_hard_4m_ns: rt_hard_ns,
-            compute_vm_40k_ns: rt_vm_ns,
+            compute_vm_200k_ns: rt_vm_ns,
             self_plain_bytes: self_plain,
             self_hard_bytes: sz_self_hard,
             self_hard_build_ms: b_self_ms,

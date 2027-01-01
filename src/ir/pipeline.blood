@@ -190,7 +190,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         for rl in rtk_lines {
             final_lines.push(rl.clone())
         }
-        let ctor_entry = "{ i32, ptr, ptr } { i32 65535, ptr ${ctor_sym}, ptr null }"
+        let ctor_entry = "{ i32, ptr, ptr } { i32 101, ptr ${ctor_sym}, ptr null }"
         let merged_ctor = false
         let ci: u64 = 0
         while ci < final_lines.len() {
@@ -198,12 +198,21 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
             if fl.starts_with("@llvm.global_ctors = ") && fl.contains("[") && fl.contains(" x ") {
                 let lb = fl.find("[") catch { NotFound => 0 }
                 let xp = fl.find_from(" x ", lb) catch { NotFound => 0 }
-                if xp > lb + 1 {
+                let ty_rb = fl.find_from("]", xp) catch { NotFound => 0 }
+                if xp > lb + 1 && ty_rb > xp {
                     let old_n = std.num.parse_u64(fl[(lb + 1)..xp].trim()) catch { _ => 0 }
-                    let last_rb = fl.rfind("]") catch { NotFound => 0 }
-                    if old_n > 0 && last_rb > xp {
-                        let new_n = old_n + 1
-                        final_lines[ci] = "${fl[0..(lb + 1)]}${new_n}${fl[xp..last_rb]}, ${ctor_entry} ${fl[last_rb..fl.len()]}"
+                    let new_n = old_n + 1
+                    let after_ty = fl[(ty_rb + 1)..fl.len()].trim()
+                    if old_n == 0 || after_ty.starts_with("zeroinitializer") {
+                        final_lines[ci] = "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [ ${ctor_entry} ]"
+                        merged_ctor = true
+                        break
+                    }
+                    let val_lb = fl.find_from("[", ty_rb + 1) catch { NotFound => 0 }
+                    if val_lb > ty_rb {
+                        let tail = fl[(val_lb + 1)..fl.len()]
+                        let sep = if tail.trim().starts_with("]") { " " } else { ", " }
+                        final_lines[ci] = "${fl[0..(lb + 1)]}${new_n}${fl[xp..(val_lb + 1)]} ${ctor_entry}${sep}${tail}"
                         merged_ctor = true
                         break
                     }
@@ -671,4 +680,31 @@ test "hardened rewrites checked overflow arithmetic, small constants, and emits 
     assert res.ir.contains("extractvalue { i64, i1 } %ov2, 1")
     assert !res.ir.contains("extractvalue { i64, i1 } %ov2, 0")
     assert !res.ir.contains("icmp eq i64 %l2, 42")
+}
+
+test "merges RTK constructor at priority 101 across empty, single-line, and multiline global_ctors" {
+    let base_fn = """
+        define i64 @blood$$app_app.f$$1(i64 %x) {
+        entry:
+          %r = xor i64 %x, 99887766
+          ret i64 %r
+        }
+        """
+    let cfg = default_config()
+    cfg.preset = .Hardened
+
+    let ir_empty = "@llvm.global_ctors = appending global [0 x { i32, ptr, ptr }] zeroinitializer\n${base_fn}"
+    let r1 = obfuscate_llvm_ir(cfg, "ctor-seed", ir_empty)
+    assert r1.ir.contains("@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [ { i32, ptr, ptr } { i32 101, ptr @_curdle_rtk_init_")
+    assert !r1.ir.contains("zeroinitializer\n@llvm.global_ctors")
+
+    let ir_single = "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [ { i32, ptr, ptr } { i32 101, ptr @user_ctor, ptr null } ]\n${base_fn}"
+    let r2 = obfuscate_llvm_ir(cfg, "ctor-seed", ir_single)
+    assert r2.ir.contains("[2 x { i32, ptr, ptr }] [ { i32, ptr, ptr } { i32 101, ptr @_curdle_rtk_init_")
+    assert r2.ir.contains("@user_ctor")
+
+    let ir_multi = "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [\n  { i32, ptr, ptr } { i32 200, ptr @user_ctor2, ptr null }\n]\n${base_fn}"
+    let r3 = obfuscate_llvm_ir(cfg, "ctor-seed", ir_multi)
+    assert r3.ir.contains("[2 x { i32, ptr, ptr }] [ { i32, ptr, ptr } { i32 101, ptr @_curdle_rtk_init_")
+    assert r3.ir.contains("@user_ctor2")
 }
