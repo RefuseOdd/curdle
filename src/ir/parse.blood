@@ -59,15 +59,47 @@ priv struct IrRet {
     pub meta_tail: str,
 }
 
-priv fn split_ir_meta_tail(s: str) -> (str, str) {
-    let no_cmt = try {
-        let semi = s.find(";")?
-        s[0..semi].trim().clone()
-    } catch {
-        std.NotFound { .. } => s.clone(),
+priv fn find_byte_outside_quotes(s: str, target: u8) -> Option<u64> {
+    let in_quotes = false
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let ch = s.byte(i)
+        if ch == 34 {
+            in_quotes = !in_quotes
+        } else if !in_quotes && ch == target {
+            return .Some(i)
+        }
+        i += 1
     }
-    let idx = no_cmt.find(", !") catch { NotFound => return (no_cmt, "") }
-    (no_cmt[0..idx].trim().clone(), no_cmt[idx..no_cmt.len()].clone())
+    .None
+}
+
+priv fn find_meta_outside_quotes(s: str) -> Option<u64> {
+    let in_quotes = false
+    let i: u64 = 0
+    let n = s.len()
+    while i + 2 < n {
+        let ch = s.byte(i)
+        if ch == 34 {
+            in_quotes = !in_quotes
+        } else if !in_quotes && ch == 44 && s.byte(i + 1) == 32 && s.byte(i + 2) == 33 {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn split_ir_meta_tail(s: str) -> (str, str) {
+    let no_cmt = match find_byte_outside_quotes(s, 59) {
+        .Some(semi) => s[0..semi].trim().clone(),
+        .None => s.clone(),
+    }
+    match find_meta_outside_quotes(no_cmt) {
+        .Some(idx) => (no_cmt[0..idx].trim().clone(), no_cmt[idx..no_cmt.len()].clone()),
+        .None => (no_cmt, ""),
+    }
 }
 
 priv fn is_ir_int_ty(ty: str) -> bool {
@@ -134,12 +166,12 @@ priv fn parse_ir_assign(t: str) -> Option<IrAssign> {
 
 priv fn parse_ir_binop(rhs: str) -> Option<IrBinop> {
     let (core, meta_tail) = split_ir_meta_tail(rhs)
-    let comma = core.find(", ") catch { NotFound => return .None }
+    let .Some(comma) = find_byte_outside_quotes(core, 44) else { return .None }
     if comma == 0 {
         return .None
     }
     let left = core[0..comma].trim()
-    let b = core[(comma + 2)..core.len()].trim()
+    let b = core[(comma + 1)..core.len()].trim()
     if b.is_empty() || b.contains(" ") {
         return .None
     }
@@ -188,12 +220,12 @@ priv fn parse_ir_icmp(rhs: str) -> Option<IrIcmp> {
         return .None
     }
     let (core, meta_tail) = split_ir_meta_tail(rhs)
-    let comma = core.find(", ") catch { NotFound => return .None }
+    let .Some(comma) = find_byte_outside_quotes(core, 44) else { return .None }
     if comma == 0 {
         return .None
     }
     let left = core[0..comma].trim()
-    let b = core[(comma + 2)..core.len()].trim()
+    let b = core[(comma + 1)..core.len()].trim()
     if b.is_empty() || b.contains(" ") {
         return .None
     }
@@ -260,7 +292,7 @@ priv fn parse_ir_br(t: str) -> Option<IrBranch> {
         }
         let t_lbl = rest1[0..p2].trim()
         let f_lbl = rest1[(p2 + 9)..rest1.len()].trim()
-        if t_lbl.is_empty() || f_lbl.is_empty() || t_lbl.contains(" ") || f_lbl.contains(" ") {
+        if t_lbl.is_empty() || f_lbl.is_empty() || t_lbl.contains(" ") || f_lbl.contains(" ") || t_lbl.contains(",") || f_lbl.contains(",") {
             return .None
         }
         return .Some(IrBranch {
@@ -324,15 +356,15 @@ priv fn parse_ir_select(rhs: str) -> Option<IrSelect> {
     }
     let (core, meta_tail) = split_ir_meta_tail(rhs)
     let rest = core[10..core.len()]
-    let c1 = rest.find(", ") catch { NotFound => return .None }
+    let .Some(c1) = find_byte_outside_quotes(rest, 44) else { return .None }
     let cond = rest[0..c1].trim()
     if cond.is_empty() || cond.contains(" ") {
         return .None
     }
-    let after1 = rest[(c1 + 2)..rest.len()]
-    let c2 = after1.find(", ") catch { NotFound => return .None }
+    let after1 = rest[(c1 + 1)..rest.len()].trim()
+    let .Some(c2) = find_byte_outside_quotes(after1, 44) else { return .None }
     let tpart = after1[0..c2].trim()
-    let fpart = after1[(c2 + 2)..after1.len()].trim()
+    let fpart = after1[(c2 + 1)..after1.len()].trim()
     let tsp = tpart.find(" ") catch { NotFound => return .None }
     let fsp = fpart.find(" ") catch { NotFound => return .None }
     let tty = tpart[0..tsp].trim()
@@ -468,4 +500,18 @@ test "typed IR parser handles flags, metadata tails, select, icmp, store, ret, a
     assert parse_ir_binop("add <2 x i32> %a, %b") is .None
     assert parse_ir_icmp("icmp bogus i64 %a, 1") is .None
     assert parse_ir_store("store volatile i64 5, ptr %p") is .None
+    assert parse_ir_br("br i1 %ok, label %bb_1, label %bb_2,junk") is .None
+
+    let .Some(qsemi) = parse_ir_binop("mul i64 123456, %\"x;y\" ; comment") else { assert false; return }
+    assert qsemi.lhs == "123456"
+    assert qsemi.rhs == "%\"x;y\""
+
+    let .Some(csel) = parse_ir_select("select i1 true,i64 %a,i64 1") else { assert false; return }
+    assert csel.cond == "true"
+    assert csel.tval == "%a"
+    assert csel.fval == "1"
+
+    let .Some(cadd) = parse_ir_binop("add i64 %a,1") else { assert false; return }
+    assert cadd.lhs == "%a"
+    assert cadd.rhs == "1"
 }
