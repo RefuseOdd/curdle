@@ -387,8 +387,10 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
 
     let first_seed = resolve_seed(cfg, cli_seed)?
     let seed_short = short_seed_preview(first_seed)
-    let tmp = std.path.join(temp_root(), "curdle-verify-${seed_short}-${std.sys.Process.pid()}")
-    std.sys.Fs.make_dir_all(tmp)?
+    let v_root = temp_root()
+    let tmp = std.path.join(v_root, "curdle-verify-${seed_short}-${std.sys.Process.pid()}")
+    std.sys.Fs.make_dir_all(v_root)?
+    std.sys.Fs.create_dir_mode(tmp, 448)?
     defer {
         cleanup_dir_quiet(tmp)
     }

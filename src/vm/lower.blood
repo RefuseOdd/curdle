@@ -11,6 +11,11 @@ priv struct VmLowered {
     pub trap_calls: Vec<VmTrapCall>,
     pub direct_calls: Vec<VmDirectCall>,
     pub has_mem_load: bool,
+    pub has_mem_store: bool,
+    pub used_f64_subops: Vec<u64>,
+    pub used_f32_subops: Vec<u64>,
+    pub used_fcmp_keys: Vec<u64>,
+    pub used_fconv_kinds: Vec<u64>,
     pub num_regs: u64,
     pub num_locs: u64,
 }
@@ -27,6 +32,11 @@ priv fn vm_lower_err(msg: str) -> VmLowered {
         trap_calls: [],
         direct_calls: [],
         has_mem_load: false,
+        has_mem_store: false,
+        used_f64_subops: [],
+        used_f32_subops: [],
+        used_fcmp_keys: [],
+        used_fconv_kinds: [],
         num_regs: 1,
         num_locs: 1,
     }
@@ -68,6 +78,7 @@ priv fn vm_parse_phi_line(
     .Some(VmPhiNode {
         block_lbl: block_lbl.clone(),
         dst_reg: dst_reg,
+        ty: ty.clone(),
         bits: bits,
         vals: vals,
         preds: preds,
@@ -105,7 +116,7 @@ priv fn vm_emit_phi_edge_moves(
         let pi: u64 = 0
         while pi < p.preds.len() {
             if p.preds[pi] == pred_lbl {
-                let .Some(src_r) = vm_resolve_operand(p.vals[pi], alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(src_r) = vm_resolve_operand(p.vals[pi], p.ty, alias_names, alias_regs, mut reg_names, mut code) else {
                     return false
                 }
                 let masked = vm_emit_mask(p.bits, src_r, mut reg_names, mut code)
@@ -124,6 +135,30 @@ priv fn vm_emit_phi_edge_moves(
         k += 1
     }
     true
+}
+
+priv fn vm_is_safe_scalar_intrinsic(callee: str) -> bool {
+    callee.starts_with("@llvm.fptosi.sat.")
+        || callee.starts_with("@llvm.fptoui.sat.")
+        || callee.starts_with("@llvm.fabs.")
+        || callee.starts_with("@llvm.sqrt.")
+        || callee.starts_with("@llvm.floor.")
+        || callee.starts_with("@llvm.ceil.")
+        || callee.starts_with("@llvm.trunc.")
+        || callee.starts_with("@llvm.round.")
+        || callee.starts_with("@llvm.fma.")
+        || callee.starts_with("@llvm.minnum.")
+        || callee.starts_with("@llvm.maxnum.")
+        || callee.starts_with("@llvm.copysign.")
+        || callee.starts_with("@llvm.smin.")
+        || callee.starts_with("@llvm.smax.")
+        || callee.starts_with("@llvm.umin.")
+        || callee.starts_with("@llvm.umax.")
+        || callee.starts_with("@llvm.ctpop.")
+        || callee.starts_with("@llvm.bswap.")
+        || callee.starts_with("@llvm.bitreverse.")
+        || callee.starts_with("@llvm.fshl.")
+        || callee.starts_with("@llvm.fshr.")
 }
 
 priv fn vm_parse_direct_call(
@@ -154,7 +189,7 @@ priv fn vm_parse_direct_call(
     if callee.is_empty() || callee.contains(" ") {
         return .None
     }
-    if callee.starts_with("@llvm.") || callee.starts_with("@__blood_trap_") {
+    if (callee.starts_with("@llvm.") && !vm_is_safe_scalar_intrinsic(callee)) || callee.starts_with("@__blood_trap_") {
         return .None
     }
 
@@ -201,7 +236,7 @@ priv fn vm_parse_direct_call(
             let aty = toks[0]
             let .Some(abits) = vm_val_bits(aty) else { return .None }
             let val_tok = toks[toks.len() - 1]
-            let .Some(areg) = vm_resolve_operand(val_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+            let .Some(areg) = vm_resolve_operand(val_tok, aty, alias_names, alias_regs, mut reg_names, mut code) else {
                 return .None
             }
             let mareg = vm_emit_mask(abits, areg, mut reg_names, mut code)
@@ -235,7 +270,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
     }
     let header = fn_lines[0]
     let .Some(parsed_hdr) = vm_parse_header(header) else {
-        return vm_lower_err("vm_functions '${orig_name}': unsupported signature (only scalar integer/ptr params and returns or void are supported)")
+        return vm_lower_err("vm_functions '${orig_name}': unsupported signature (only scalar integer/float/double/ptr params and returns or void are supported)")
     }
     let (ret_ty, params) = parsed_hdr
 
@@ -283,6 +318,11 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
     let trap_calls: Vec<VmTrapCall> = []
     let direct_calls: Vec<VmDirectCall> = []
     let has_mem_load = false
+    let has_mem_store = false
+    let used_f64_subops: Vec<u64> = []
+    let used_f32_subops: Vec<u64> = []
+    let used_fcmp_keys: Vec<u64> = []
+    let used_fconv_kinds: Vec<u64> = []
     let trampolines: Vec<VmPhiTrampoline> = []
     let label_names: Vec<str> = []
     let label_pcs: Vec<u64> = []
@@ -352,26 +392,45 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
             let ptr_rest = after_ty[(p_ptr + 6)..after_ty.len()].trim()
             let pc = ptr_rest.find(",") catch { NotFound => ptr_rest.len() }
             let slot_name = ptr_rest[0..pc].trim()
-            let .Some(sidx) = vm_lookup_str(local_slots, slot_name) else {
-                return vm_lower_err("vm_functions '${orig_name}': store to non-local pointer '${slot_name}'")
+            if vm_lookup_str(local_slots, slot_name) is .Some(sidx) {
+                if local_widths[sidx] != sbits {
+                    return vm_lower_err("vm_functions '${orig_name}': unsupported mixed-width store (i${sbits} into i${local_widths[sidx]} local '${slot_name}')")
+                }
+                let .Some(vreg) = vm_resolve_operand(val_tok, sty, alias_names, alias_regs, mut reg_names, mut code) else {
+                    return vm_lower_err("vm_functions '${orig_name}': unresolved store operand '${val_tok}'")
+                }
+                let mreg = vm_emit_mask(sbits, vreg, mut reg_names, mut code)
+                code.push(VmInstr {
+                    op: 3,
+                    w1: sidx.to_i64(),
+                    w2: mreg.to_i64(),
+                    w3: 0,
+                    patch_lbl1: "",
+                    patch_lbl3: "",
+                })
+                i += 1
+                continue
             }
-            if local_widths[sidx] != sbits {
-                return vm_lower_err("vm_functions '${orig_name}': unsupported mixed-width store (i${sbits} into i${local_widths[sidx]} local '${slot_name}')")
+            if sbits == 8 || sbits == 16 || sbits == 32 || sbits == 64 {
+                if vm_resolve_operand(slot_name, "ptr", alias_names, alias_regs, mut reg_names, mut code) is .Some(preg) {
+                    let .Some(vreg) = vm_resolve_operand(val_tok, sty, alias_names, alias_regs, mut reg_names, mut code) else {
+                        return vm_lower_err("vm_functions '${orig_name}': unresolved store operand '${val_tok}'")
+                    }
+                    let mreg = vm_emit_mask(sbits, vreg, mut reg_names, mut code)
+                    has_mem_store = true
+                    code.push(VmInstr {
+                        op: 38,
+                        w1: preg.to_i64(),
+                        w2: mreg.to_i64(),
+                        w3: sbits.to_i64(),
+                        patch_lbl1: "",
+                        patch_lbl3: "",
+                    })
+                    i += 1
+                    continue
+                }
             }
-            let .Some(vreg) = vm_resolve_operand(val_tok, alias_names, alias_regs, mut reg_names, mut code) else {
-                return vm_lower_err("vm_functions '${orig_name}': unresolved store operand '${val_tok}'")
-            }
-            let mreg = vm_emit_mask(sbits, vreg, mut reg_names, mut code)
-            code.push(VmInstr {
-                op: 3,
-                w1: sidx.to_i64(),
-                w2: mreg.to_i64(),
-                w3: 0,
-                patch_lbl1: "",
-                patch_lbl3: "",
-            })
-            i += 1
-            continue
+            return vm_lower_err("vm_functions '${orig_name}': store to unresolved pointer '${slot_name}'")
         }
 
         if parse_ir_br(t) is .Some(br) {
@@ -388,7 +447,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 let cond_tok = br.cond
                 let t_lbl = br.true_lbl
                 let f_lbl = br.false_lbl
-                let .Some(creg) = vm_resolve_operand(cond_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(creg) = vm_resolve_operand(cond_tok, "i1", alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved branch condition '${cond_tok}'")
                 }
                 let final_t = if vm_has_phi_for_edge(phis, cur_lbl, t_lbl) {
@@ -435,7 +494,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 return vm_lower_err("vm_functions '${orig_name}': unsupported switch type '${sw_ty}'")
             }
             let val_tok = sw_hdr[(sp + 1)..sw_hdr.len()].trim()
-            let .Some(vreg) = vm_resolve_operand(val_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+            let .Some(vreg) = vm_resolve_operand(val_tok, sw_ty, alias_names, alias_regs, mut reg_names, mut code) else {
                 return vm_lower_err("vm_functions '${orig_name}': unresolved switch value '${val_tok}'")
             }
             let mvreg = vm_emit_mask(sw_bits, vreg, mut reg_names, mut code)
@@ -504,7 +563,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 return vm_lower_err("vm_functions '${orig_name}': unsupported ret type '${rty}'")
             }
             let val_tok = rest[(sp + 1)..rest.len()].trim()
-            let .Some(vreg) = vm_resolve_operand(val_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+            let .Some(vreg) = vm_resolve_operand(val_tok, rty, alias_names, alias_regs, mut reg_names, mut code) else {
                 return vm_lower_err("vm_functions '${orig_name}': unresolved ret operand '${val_tok}'")
             }
             let mreg = vm_emit_mask(rbits, vreg, mut reg_names, mut code)
@@ -532,7 +591,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                                     let .Some(abits) = vm_val_bits(aty) else {
                                         return vm_lower_err("vm_functions '${orig_name}': unsupported trap arg type '${aty}'")
                                     }
-                                    let .Some(areg) = vm_resolve_operand(val_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                                    let .Some(areg) = vm_resolve_operand(val_tok, aty, alias_names, alias_regs, mut reg_names, mut code) else {
                                         return vm_lower_err("vm_functions '${orig_name}': unresolved trap arg '${val_tok}'")
                                     }
                                     let mareg = vm_emit_mask(abits, areg, mut reg_names, mut code)
@@ -591,7 +650,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                     let ptr_rest = rest[23..rest.len()].trim()
                     let pc = ptr_rest.find(",") catch { NotFound => ptr_rest.len() }
                     let ptr_tok = ptr_rest[0..pc].trim()
-                    let .Some(preg) = vm_resolve_operand(ptr_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                    let .Some(preg) = vm_resolve_operand(ptr_tok, "ptr", alias_names, alias_regs, mut reg_names, mut code) else {
                         return vm_lower_err("vm_functions '${orig_name}': unresolved str load ptr '${ptr_tok}'")
                     }
                     has_mem_load = true
@@ -641,7 +700,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                     continue
                 }
                 if lbits == 8 || lbits == 16 || lbits == 32 || lbits == 64 {
-                    if vm_resolve_operand(slot_name, alias_names, alias_regs, mut reg_names, mut code) is .Some(preg) {
+                    if vm_resolve_operand(slot_name, "ptr", alias_names, alias_regs, mut reg_names, mut code) is .Some(preg) {
                         has_mem_load = true
                         let dreg = vm_alloc_reg(mut reg_names, dst_name)
                         code.push(VmInstr { op: 35, w1: dreg.to_i64(), w2: preg.to_i64(), w3: lbits.to_i64(), patch_lbl1: "", patch_lbl3: "" })
@@ -679,10 +738,10 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                     return vm_lower_err("vm_functions '${orig_name}': unsupported gep index type '${ity}'")
                 }
                 let idx_tok = idx_part[(isp + 1)..idx_part.len()].trim()
-                let .Some(breg) = vm_resolve_operand(base_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(breg) = vm_resolve_operand(base_tok, "ptr", alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved gep base '${base_tok}'")
                 }
-                let .Some(ireg) = vm_resolve_operand(idx_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(ireg) = vm_resolve_operand(idx_tok, ity, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved gep idx '${idx_tok}'")
                 }
                 let sidx = vm_emit_sext(ibits, ireg, mut reg_names, mut code)
@@ -716,10 +775,11 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 let bsp = b_part.find(" ") catch { NotFound => 0 }
                 let a_tok = a_part[(asp + 1)..a_part.len()].trim()
                 let b_tok = b_part[(bsp + 1)..b_part.len()].trim()
-                let .Some(ra) = vm_resolve_operand(a_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                let ov_ty = "i${ov_bits}"
+                let .Some(ra) = vm_resolve_operand(a_tok, ov_ty, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved overflow arg '${a_tok}'")
                 }
-                let .Some(rb) = vm_resolve_operand(b_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(rb) = vm_resolve_operand(b_tok, ov_ty, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved overflow arg '${b_tok}'")
                 }
                 let ma = vm_emit_mask(ov_bits, ra, mut reg_names, mut code)
@@ -799,10 +859,10 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 let .Some(ibits) = vm_val_bits(ic.ty) else {
                     return vm_lower_err("vm_functions '${orig_name}': unsupported icmp type '${ic.ty}'")
                 }
-                let .Some(ra) = vm_resolve_operand(ic.lhs, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(ra) = vm_resolve_operand(ic.lhs, ic.ty, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved icmp op '${ic.lhs}'")
                 }
-                let .Some(rb) = vm_resolve_operand(ic.rhs, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(rb) = vm_resolve_operand(ic.rhs, ic.ty, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved icmp op '${ic.rhs}'")
                 }
                 let pa = if is_signed { vm_emit_sext(ibits, ra, mut reg_names, mut code) } else { vm_emit_mask(ibits, ra, mut reg_names, mut code) }
@@ -813,8 +873,9 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 continue
             }
 
-            if rhs.starts_with("zext ") || rhs.starts_with("trunc ") || rhs.starts_with("sext ") || rhs.starts_with("ptrtoint ") || rhs.starts_with("inttoptr ") {
+            if rhs.starts_with("zext ") || rhs.starts_with("trunc ") || rhs.starts_with("sext ") || rhs.starts_with("ptrtoint ") || rhs.starts_with("inttoptr ") || rhs.starts_with("bitcast ") {
                 let is_sext = rhs.starts_with("sext ")
+                let is_bitcast = rhs.starts_with("bitcast ")
                 let to_pos = rhs.find(" to ") catch { NotFound => 0 }
                 let dst_ty = rhs[(to_pos + 4)..rhs.len()].trim()
                 let .Some(dbits) = vm_val_bits(dst_ty) else {
@@ -827,8 +888,11 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                     let .Some(sbits) = vm_val_bits(src_ty) else {
                         return vm_lower_err("vm_functions '${orig_name}': unsupported cast source '${src_ty}'")
                     }
+                    if is_bitcast && sbits != dbits {
+                        return vm_lower_err("vm_functions '${orig_name}': mismatched bitcast widths '${src_ty}' to '${dst_ty}'")
+                    }
                     let val_tok = toks[2]
-                    let .Some(rv) = vm_resolve_operand(val_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                    let .Some(rv) = vm_resolve_operand(val_tok, src_ty, alias_names, alias_regs, mut reg_names, mut code) else {
                         return vm_lower_err("vm_functions '${orig_name}': unresolved cast operand '${val_tok}'")
                     }
                     let cur = if is_sext {
@@ -844,17 +908,208 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 }
             }
 
+            if rhs.starts_with("fpext ") || rhs.starts_with("fptrunc ") || rhs.starts_with("sitofp ") || rhs.starts_with("uitofp ") || rhs.starts_with("fptosi ") || rhs.starts_with("fptoui ") {
+                let to_pos = rhs.find(" to ") catch { NotFound => 0 }
+                if to_pos > 0 {
+                    let dst_ty = rhs[(to_pos + 4)..rhs.len()].trim()
+                    let lhs_part = rhs[0..to_pos].trim()
+                    let toks = split_ws_tokens(lhs_part)
+                    if toks.len() >= 3 {
+                        let mnem = toks[0]
+                        let src_ty = toks[1]
+                        let val_tok = toks[2]
+                        let .Some(sbits) = vm_val_bits(src_ty) else {
+                            return vm_lower_err("vm_functions '${orig_name}': unsupported fp cast source '${src_ty}'")
+                        }
+                        let .Some(dbits) = vm_val_bits(dst_ty) else {
+                            return vm_lower_err("vm_functions '${orig_name}': unsupported fp cast target '${dst_ty}'")
+                        }
+                        let .Some(rv) = vm_resolve_operand(val_tok, src_ty, alias_names, alias_regs, mut reg_names, mut code) else {
+                            return vm_lower_err("vm_functions '${orig_name}': unresolved fp cast operand '${val_tok}'")
+                        }
+                        let fconv_k: u64 = 99
+                        let prep_r = rv
+                        if mnem == "fpext" && src_ty == "float" && dst_ty == "double" {
+                            fconv_k = 0
+                            prep_r = vm_emit_mask(32, rv, mut reg_names, mut code)
+                        } else if mnem == "fptrunc" && src_ty == "double" && dst_ty == "float" {
+                            fconv_k = 1
+                        } else if mnem == "sitofp" && dst_ty == "double" && (vm_int_bits(src_ty) is .Some(_)) {
+                            fconv_k = 2
+                            prep_r = vm_emit_sext(sbits, rv, mut reg_names, mut code)
+                        } else if mnem == "uitofp" && dst_ty == "double" && (vm_int_bits(src_ty) is .Some(_)) {
+                            fconv_k = 3
+                            prep_r = vm_emit_mask(sbits, rv, mut reg_names, mut code)
+                        } else if mnem == "sitofp" && dst_ty == "float" && (vm_int_bits(src_ty) is .Some(_)) {
+                            fconv_k = 4
+                            prep_r = vm_emit_sext(sbits, rv, mut reg_names, mut code)
+                        } else if mnem == "uitofp" && dst_ty == "float" && (vm_int_bits(src_ty) is .Some(_)) {
+                            fconv_k = 5
+                            prep_r = vm_emit_mask(sbits, rv, mut reg_names, mut code)
+                        } else if mnem == "fptosi" && src_ty == "double" && (vm_int_bits(dst_ty) is .Some(_)) {
+                            fconv_k = 6
+                        } else if mnem == "fptoui" && src_ty == "double" && (vm_int_bits(dst_ty) is .Some(_)) {
+                            fconv_k = 7
+                        } else if mnem == "fptosi" && src_ty == "float" && (vm_int_bits(dst_ty) is .Some(_)) {
+                            fconv_k = 8
+                            prep_r = vm_emit_mask(32, rv, mut reg_names, mut code)
+                        } else if mnem == "fptoui" && src_ty == "float" && (vm_int_bits(dst_ty) is .Some(_)) {
+                            fconv_k = 9
+                            prep_r = vm_emit_mask(32, rv, mut reg_names, mut code)
+                        }
+                        if fconv_k < 10 {
+                            if !used_fconv_kinds.contains(fconv_k) {
+                                used_fconv_kinds.push(fconv_k)
+                            }
+                            let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                            let w1_pack = (fconv_k << 32) | dreg
+                            code.push(VmInstr { op: 42, w1: w1_pack.to_i64(), w2: prep_r.to_i64(), w3: 0, patch_lbl1: "", patch_lbl3: "" })
+                            if (mnem == "fptosi" || mnem == "fptoui") && dbits < 64 {
+                                let mr = vm_emit_mask(dbits, dreg, mut reg_names, mut code)
+                                alias_names.push(dst_name.clone())
+                                alias_regs.push(mr)
+                            }
+                            i += 1
+                            continue
+                        }
+                    }
+                }
+                return vm_lower_err("vm_functions '${orig_name}': unsupported fp conversion '${t}'")
+            }
+
+            if rhs.starts_with("fneg ") {
+                let toks = split_ws_tokens(rhs)
+                let ti: u64 = 1
+                while ti < toks.len() && vm_is_fast_math_flag(toks[ti]) {
+                    ti += 1
+                }
+                if ti + 1 < toks.len() {
+                    let fty = toks[ti]
+                    let vtok = toks[ti + 1]
+                    if vm_is_float_ty(fty) {
+                        let .Some(ra) = vm_resolve_operand(vtok, fty, alias_names, alias_regs, mut reg_names, mut code) else {
+                            return vm_lower_err("vm_functions '${orig_name}': unresolved fneg operand '${vtok}'")
+                        }
+                        let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                        let w1_pack = (5u64 << 32) | dreg
+                        if fty == "double" {
+                            if !used_f64_subops.contains(5) {
+                                used_f64_subops.push(5)
+                            }
+                            code.push(VmInstr { op: 39, w1: w1_pack.to_i64(), w2: ra.to_i64(), w3: 0, patch_lbl1: "", patch_lbl3: "" })
+                        } else {
+                            if !used_f32_subops.contains(5) {
+                                used_f32_subops.push(5)
+                            }
+                            let ma = vm_emit_mask(32, ra, mut reg_names, mut code)
+                            code.push(VmInstr { op: 40, w1: w1_pack.to_i64(), w2: ma.to_i64(), w3: 0, patch_lbl1: "", patch_lbl3: "" })
+                        }
+                        i += 1
+                        continue
+                    }
+                }
+                return vm_lower_err("vm_functions '${orig_name}': unsupported fneg '${t}'")
+            }
+
+            if rhs.starts_with("fcmp ") {
+                let comma = rhs.find(",") catch { NotFound => 0 }
+                if comma > 5 {
+                    let left = rhs[0..comma].trim()
+                    let rtok = rhs[(comma + 1)..rhs.len()].trim()
+                    let ltoks = split_ws_tokens(left)
+                    let ti: u64 = 1
+                    while ti < ltoks.len() && vm_is_fast_math_flag(ltoks[ti]) {
+                        ti += 1
+                    }
+                    if ti + 2 < ltoks.len() {
+                        let pred = ltoks[ti]
+                        let fty = ltoks[ti + 1]
+                        let ltok = ltoks[ti + 2]
+                        if vm_is_float_ty(fty) {
+                            if vm_fcmp_pred_id(pred) is .Some(pid) {
+                                let .Some(ra) = vm_resolve_operand(ltok, fty, alias_names, alias_regs, mut reg_names, mut code) else {
+                                    return vm_lower_err("vm_functions '${orig_name}': unresolved fcmp lhs '${ltok}'")
+                                }
+                                let .Some(rb) = vm_resolve_operand(rtok, fty, alias_names, alias_regs, mut reg_names, mut code) else {
+                                    return vm_lower_err("vm_functions '${orig_name}': unresolved fcmp rhs '${rtok}'")
+                                }
+                                let is_f64: u64 = if fty == "double" { 1 } else { 0 }
+                                let pa = if is_f64 == 1 { ra } else { vm_emit_mask(32, ra, mut reg_names, mut code) }
+                                let pb = if is_f64 == 1 { rb } else { vm_emit_mask(32, rb, mut reg_names, mut code) }
+                                let fkey = (is_f64 << 4) | pid
+                                if !used_fcmp_keys.contains(fkey) {
+                                    used_fcmp_keys.push(fkey)
+                                }
+                                let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                                let w1_pack = (fkey << 32) | dreg
+                                code.push(VmInstr { op: 41, w1: w1_pack.to_i64(), w2: pa.to_i64(), w3: pb.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                i += 1
+                                continue
+                            }
+                        }
+                    }
+                }
+                return vm_lower_err("vm_functions '${orig_name}': unsupported fcmp '${t}'")
+            }
+
+            if rhs.starts_with("fadd ") || rhs.starts_with("fsub ") || rhs.starts_with("fmul ") || rhs.starts_with("fdiv ") || rhs.starts_with("frem ") {
+                let comma = rhs.find(",") catch { NotFound => 0 }
+                if comma > 5 {
+                    let left = rhs[0..comma].trim()
+                    let rtok = rhs[(comma + 1)..rhs.len()].trim()
+                    let ltoks = split_ws_tokens(left)
+                    if !ltoks.is_empty() {
+                        if vm_fbinop_subop(ltoks[0]) is .Some(subop) {
+                            let ti: u64 = 1
+                            while ti < ltoks.len() && vm_is_fast_math_flag(ltoks[ti]) {
+                                ti += 1
+                            }
+                            if ti + 1 < ltoks.len() {
+                                let fty = ltoks[ti]
+                                let ltok = ltoks[ti + 1]
+                                if vm_is_float_ty(fty) {
+                                    let .Some(ra) = vm_resolve_operand(ltok, fty, alias_names, alias_regs, mut reg_names, mut code) else {
+                                        return vm_lower_err("vm_functions '${orig_name}': unresolved fp lhs '${ltok}'")
+                                    }
+                                    let .Some(rb) = vm_resolve_operand(rtok, fty, alias_names, alias_regs, mut reg_names, mut code) else {
+                                        return vm_lower_err("vm_functions '${orig_name}': unresolved fp rhs '${rtok}'")
+                                    }
+                                    let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                                    let w1_pack = (subop << 32) | dreg
+                                    if fty == "double" {
+                                        if !used_f64_subops.contains(subop) {
+                                            used_f64_subops.push(subop)
+                                        }
+                                        code.push(VmInstr { op: 39, w1: w1_pack.to_i64(), w2: ra.to_i64(), w3: rb.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                    } else {
+                                        if !used_f32_subops.contains(subop) {
+                                            used_f32_subops.push(subop)
+                                        }
+                                        let ma = vm_emit_mask(32, ra, mut reg_names, mut code)
+                                        let mb = vm_emit_mask(32, rb, mut reg_names, mut code)
+                                        code.push(VmInstr { op: 40, w1: w1_pack.to_i64(), w2: ma.to_i64(), w3: mb.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                    }
+                                    i += 1
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+                return vm_lower_err("vm_functions '${orig_name}': unsupported fp binop '${t}'")
+            }
+
             if parse_ir_select(rhs) is .Some(sel) {
                 let .Some(sbits) = vm_val_bits(sel.ty) else {
                     return vm_lower_err("vm_functions '${orig_name}': unsupported select type '${sel.ty}'")
                 }
-                let .Some(rc) = vm_resolve_operand(sel.cond, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(rc) = vm_resolve_operand(sel.cond, "i1", alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved select cond")
                 }
-                let .Some(rt) = vm_resolve_operand(sel.tval, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(rt) = vm_resolve_operand(sel.tval, sel.ty, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved select true")
                 }
-                let .Some(rf) = vm_resolve_operand(sel.fval, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(rf) = vm_resolve_operand(sel.fval, sel.ty, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved select false")
                 }
                 let mt = vm_emit_mask(sbits, rt, mut reg_names, mut code)
@@ -872,10 +1127,10 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                     let .Some(bbits) = vm_int_bits(b.ty) else {
                         return vm_lower_err("vm_functions '${orig_name}': unsupported binop type '${b.ty}'")
                     }
-                    let .Some(ra) = vm_resolve_operand(b.lhs, alias_names, alias_regs, mut reg_names, mut code) else {
+                    let .Some(ra) = vm_resolve_operand(b.lhs, b.ty, alias_names, alias_regs, mut reg_names, mut code) else {
                         return vm_lower_err("vm_functions '${orig_name}': unresolved binop lhs '${b.lhs}'")
                     }
-                    let .Some(rb) = vm_resolve_operand(b.rhs, alias_names, alias_regs, mut reg_names, mut code) else {
+                    let .Some(rb) = vm_resolve_operand(b.rhs, b.ty, alias_names, alias_regs, mut reg_names, mut code) else {
                         return vm_lower_err("vm_functions '${orig_name}': unresolved binop rhs '${b.rhs}'")
                     }
                     let pa = if is_signed { vm_emit_sext(bbits, ra, mut reg_names, mut code) } else { vm_emit_mask(bbits, ra, mut reg_names, mut code) }
@@ -935,12 +1190,17 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
         trap_calls: trap_calls,
         direct_calls: direct_calls,
         has_mem_load: has_mem_load,
+        has_mem_store: has_mem_store,
+        used_f64_subops: used_f64_subops,
+        used_f32_subops: used_f32_subops,
+        used_fcmp_keys: used_fcmp_keys,
+        used_fconv_kinds: used_fconv_kinds,
         num_regs: n_regs,
         num_locs: n_locs,
     }
 }
 
-test "lower_ir_to_vm lowers two-way phi merge and rejects unsupported float signature" {
+test "lower_ir_to_vm lowers phi, f32/f64 hex+dec, pointer store, and rejects aggregate/comdat" {
     let ok_ir = """
         define internal fastcc i64 @app.phi_fn(i1 %cond, i64 %a, i64 %b) {
         entry_alloca:
@@ -958,8 +1218,60 @@ test "lower_ir_to_vm lowers two-way phi merge and rejects unsupported float sign
     assert lo.ok
     assert lo.code.len() >= 4
 
-    let bad_ir = "define internal fastcc double @app.f(double %x) {\nentry:\n  ret double %x\n}\n"
+    let fp_ir = """
+        define internal fastcc double @app.fp_fn(double %a, float %b, ptr %out) {
+        entry:
+          %f1 = fadd float %b, 0x3FD3333340000000
+          %f2 = fadd float %f1, 1.000000e+00
+          %e = fpext float %f2 to double
+          %s = fadd double %a, %e
+          %n = fneg double %s
+          %c = fcmp ogt double %s, 0.0
+          %r = select i1 %c, double %s, double %n
+          store double %r, ptr %out, align 8
+          ret double %r
+        }
+        """
+    let lfp = lower_ir_to_vm("fp_fn", fp_ir.lines())
+    assert lfp.ok
+    assert lfp.used_f64_subops.contains(0)
+    assert lfp.used_f64_subops.contains(5)
+    assert !lfp.used_f64_subops.contains(4)
+    assert lfp.used_f32_subops.contains(0)
+    assert !lfp.used_f32_subops.contains(4)
+    assert lfp.has_mem_store
+    assert lfp.used_fcmp_keys.len() == 1
+    assert lfp.used_fconv_kinds.len() == 1
+    let found_f32_03 = false
+    let found_f32_10 = false
+    for ins in lfp.code {
+        if ins.op == 1 && ins.w3 == 1050253722 {
+            found_f32_03 = true
+        }
+        if ins.op == 1 && ins.w3 == 1065353216 {
+            found_f32_10 = true
+        }
+    }
+    assert found_f32_03
+    assert found_f32_10
+
+    let bad_ir = "define internal fastcc { i64, i64 } @app.f(i64 %x) {\nentry:\n  ret { i64, i64 } zeroinitializer\n}\n"
     let lb = lower_ir_to_vm("f", bad_ir.lines())
     assert !lb.ok
     assert lb.error.contains("unsupported signature")
+
+    let comdat_ir = "define linkonce_odr i64 @app.c(i64 %x) comdat {\nentry:\n  ret i64 %x\n}\n"
+    let lc = lower_ir_to_vm("c", comdat_ir.lines())
+    assert !lc.ok
+
+    let snan_ir = "define internal fastcc float @app.snan() {\nentry:\n  ret float 0x7FF0000020000000\n}\n"
+    let ls = lower_ir_to_vm("snan", snan_ir.lines())
+    assert ls.ok
+    let found_snan = false
+    for ins in ls.code {
+        if ins.op == 1 && ins.w3 == 2139095041 {
+            found_snan = true
+        }
+    }
+    assert found_snan
 }

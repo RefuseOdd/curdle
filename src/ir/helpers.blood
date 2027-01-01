@@ -92,16 +92,117 @@ priv fn strip_inline_dbg(line: str) -> str {
     "${head}${tail}"
 }
 
+priv fn strip_balanced_memory_attrs(line: str) -> str {
+    if !line.contains("memory(") {
+        return line.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = line.len()
+    let in_str = false
+    while i < n {
+        let b = line.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                out.push_byte(b)
+                out.push_byte(line.byte(i + 1))
+                i += 2
+                continue
+            }
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        let prev_ok = i == 0 || line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' || line.byte(i - 1) == '{'
+        if prev_ok && i + 7 <= n && line[i..(i + 7)] == "memory(" {
+            let depth: u64 = 0
+            let j = i + 6
+            let end: u64 = 0
+            while j < n {
+                let c = line.byte(j)
+                if c == '(' {
+                    depth += 1
+                } else if c == ')' {
+                    depth -= 1
+                    if depth == 0 {
+                        end = j + 1
+                        break
+                    }
+                }
+                j += 1
+            }
+            if end > 0 {
+                let cur_s = out.to_str() catch { std.Malformed { .. } => "" }
+                if !cur_s.is_empty() && (cur_s.byte(cur_s.len() - 1) == ' ' || cur_s.byte(cur_s.len() - 1) == '\t') {
+                    let trimmed_out = std.bytes.Bytes.new()
+                    trimmed_out.push_str(cur_s[0..(cur_s.len() - 1)])
+                    out = trimmed_out
+                }
+                i = end
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => line.clone() }
+}
+
+priv fn strip_word_attr_outside_quotes(line: str, word: str) -> str {
+    if !line.contains(word) {
+        return line.clone()
+    }
+    let wl = word.len()
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = line.len()
+    let in_str = false
+    while i < n {
+        let b = line.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                out.push_byte(b)
+                out.push_byte(line.byte(i + 1))
+                i += 2
+                continue
+            }
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if (b == ' ' || b == '\t') && i + 1 + wl <= n && line[(i + 1)..(i + 1 + wl)] == word {
+            let after = i + 1 + wl
+            let after_ok = after == n || line.byte(after) == ' ' || line.byte(after) == '\t' || line.byte(after) == '\r' || line.byte(after) == '}' || line.byte(after) == '{' || line.byte(after) == ',' || line.byte(after) == ';'
+            if after_ok {
+                i = after
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => line.clone() }
+}
+
 priv fn strip_pure_mem_attrs(line: str) -> str {
-    let out = line.clone()
-    out = out.replace(" willreturn", "")
-    out = out.replace(" nosync", "")
-    out = out.replace(" readnone", "")
-    out = out.replace(" readonly", "")
-    out = out.replace(" memory(none)", "")
-    out = out.replace(" memory(read)", "")
-    out = out.replace(" memory(argmem: read)", "")
-    out = out.replace(" memory(argmem: readwrite)", "")
+    let out = strip_balanced_memory_attrs(line)
+    out = strip_word_attr_outside_quotes(out, "willreturn")
+    out = strip_word_attr_outside_quotes(out, "nosync")
+    out = strip_word_attr_outside_quotes(out, "readnone")
+    out = strip_word_attr_outside_quotes(out, "readonly")
+    out = strip_word_attr_outside_quotes(out, "writeonly")
     out
 }
 

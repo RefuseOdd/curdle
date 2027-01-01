@@ -59,10 +59,11 @@ pub fn is_dir_path(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-pub fn make_temp_dir(prefix: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+pub fn make_temp_dir(prefix: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     let base = temp_root()
     let now = std.sys.Clock.now()
-    let dir = path_join(base, "${prefix}-${now}")
+    let pid = std.sys.Process.pid()
+    let dir = path_join(base, "${prefix}-${pid}-${now}")
     std.sys.Fs.make_dir_all(dir)?
     dir
 }

@@ -195,7 +195,8 @@ priv fn run_curdle_build(
     let nonce = std.rand.below(std.u64.MAX)?
     let pid = std.sys.Process.pid()
     let cache_dir = std.path.join(tmp_root, "curdle-blood-cache-${ckey}-${pid}-${nonce}")
-    std.sys.Fs.make_dir_all(cache_dir)?
+    std.sys.Fs.make_dir_all(tmp_root)?
+    std.sys.Fs.create_dir_mode(cache_dir, 448)?
     defer {
         cleanup_dir_quiet(cache_dir)
     }
@@ -226,7 +227,7 @@ priv fn run_curdle_build(
     }
 
     let shim_dir = std.path.join(tmp_root, "curdle-shim-${ckey}-${pid}-${nonce}")
-    std.sys.Fs.make_dir_all(shim_dir)?
+    std.sys.Fs.create_dir_mode(shim_dir, 448)?
     defer {
         cleanup_dir_quiet(shim_dir)
     }
@@ -239,6 +240,7 @@ priv fn run_curdle_build(
     }
     if cfg.preset != .Noop {
         let stage_dir = std.path.join(tmp_root, "curdle-stage-${ckey}-${pid}-${nonce}")
+        std.sys.Fs.create_dir_mode(stage_dir, 448)?
         build_cwd = stage_dir.clone()
         let report = obfuscate_package_dir(cfg, seed.clone(), ".", stage_dir)?
         if report.files_obfuscated == 0 {

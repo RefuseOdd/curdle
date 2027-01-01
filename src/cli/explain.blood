@@ -194,8 +194,10 @@ priv fn cmd_explain(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sy
     let work_dir = std.path.join(tmp_root, "curdle-explain-${pid}-${nonce}")
     let cache_dir = std.path.join(work_dir, "cache")
     let shim_dir = std.path.join(work_dir, "shim")
-    std.sys.Fs.make_dir_all(cache_dir)?
-    std.sys.Fs.make_dir_all(shim_dir)?
+    std.sys.Fs.make_dir_all(tmp_root)?
+    std.sys.Fs.create_dir_mode(work_dir, 448)?
+    std.sys.Fs.create_dir_mode(cache_dir, 448)?
+    std.sys.Fs.create_dir_mode(shim_dir, 448)?
     defer {
         cleanup_dir_quiet(work_dir)
     }

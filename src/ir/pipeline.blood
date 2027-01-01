@@ -18,6 +18,102 @@ pub struct IrObfResult {
     pub protect_matched: Vec<str>,
     pub vm_error: str,
 }
+priv fn parse_attr_group_id(line: str) -> Option<u64> {
+    if !line.starts_with("attributes #") {
+        return .None
+    }
+    let rest = line[12..line.len()]
+    let sp = rest.find(" ") catch { NotFound => return .None }
+    let id_s = rest[0..sp].trim()
+    let id = std.num.parse_u64(id_s) catch { _ => return .None }
+    .Some(id)
+}
+
+priv fn strip_inline_attrs_from_group(line: str, old_id: u64, new_id: u64) -> str {
+    let out = line.replace("attributes #${old_id} =", "attributes #${new_id} =")
+    out = out.replace(" alwaysinline", "")
+    out = out.replace("alwaysinline ", "")
+    out = out.replace(" inlinehint", "")
+    out = out.replace("inlinehint ", "")
+    out
+}
+
+priv fn is_empty_attr_group(line: str) -> bool {
+    let lb = line.find("{") catch { NotFound => return false }
+    let rb = line.find_from("}", lb + 1) catch { NotFound => return false }
+    line[(lb + 1)..rb].trim().is_empty()
+}
+
+priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
+    if empty_ids.is_empty() || !line.contains("#") || line.starts_with("attributes #") {
+        return line.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = line.len()
+    let in_str = false
+    while i < n {
+        let b = line.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                out.push_byte(b)
+                out.push_byte(line.byte(i + 1))
+                i += 2
+                continue
+            }
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if (b == ' ' || b == '\t') && i + 2 < n && line.byte(i + 1) == '#' {
+            let ds = i + 2
+            let de = ds
+            while de < n && line.byte(de) >= '0' && line.byte(de) <= '9' {
+                de += 1
+            }
+            let after_ok = de == n || line.byte(de) == ' ' || line.byte(de) == '\t' || line.byte(de) == '\r' || line.byte(de) == '{' || line.byte(de) == ',' || line.byte(de) == ';'
+            if de > ds && after_ok {
+                let aid = std.num.parse_u64(line[ds..de]) catch { _ => std.u64.MAX }
+                if empty_ids.contains(aid) {
+                    i = de
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => line.clone() }
+}
+
+priv fn find_header_attr_group_id(hdr: str) -> Option<(u64, u64, u64)> {
+    let at_pos = hdr.find("@") catch { NotFound => return .None }
+    let lp = hdr.find_from("(", at_pos) catch { NotFound => return .None }
+    let .Some(rp) = vm_find_matching_paren(hdr, lp) else { return .None }
+    let hp = hdr.find_from(" #", rp) catch { NotFound => return .None }
+    let start = hp + 2
+    let end = start
+    while end < hdr.len() {
+        let b = hdr.byte(end)
+        if b >= '0' && b <= '9' {
+            end += 1
+        } else {
+            break
+        }
+    }
+    if end <= start {
+        return .None
+    }
+    let id = std.num.parse_u64(hdr[start..end]) catch { _ => return .None }
+    .Some((id, hp + 1, end))
+}
+
 pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let lines = ir.lines()
     let rename_list: Vec<SymbolEntry> = []
@@ -42,6 +138,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     }
 
     let cleaned_lines: Vec<str> = []
+    let empty_attr_ids: Vec<u64> = []
     let stripped: u64 = 0
     let qstr_count: u64 = 0
 
@@ -58,8 +155,24 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         cur = replace_ir_symbols_in_line(cur, rename_list)
         if (cfg.preset == .Hardened || cfg.encrypt_strings || !cfg.vm_functions.is_empty() || !cfg.protect_functions.is_empty()) && (cur.starts_with("attributes #") || cur.starts_with("declare ")) {
             cur = strip_pure_mem_attrs(cur)
+            if cur.starts_with("attributes #") && is_empty_attr_group(cur) {
+                if parse_attr_group_id(cur) is .Some(eid) {
+                    if !empty_attr_ids.contains(eid) {
+                        empty_attr_ids.push(eid)
+                    }
+                    continue
+                }
+            }
         }
         cleaned_lines.push(cur)
+    }
+
+    if !empty_attr_ids.is_empty() {
+        let pruned_lines: Vec<str> = []
+        for cl in cleaned_lines {
+            pruned_lines.push(remove_attr_group_refs(cl, empty_attr_ids))
+        }
+        cleaned_lines = pruned_lines
     }
 
     let q_hidden_total: u64 = 0
@@ -82,9 +195,31 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let total_mba: u64 = 0
     let total_const: u64 = 0
     let vm_matched_list: Vec<str> = []
+    let vm_init_syms: Vec<str> = []
     let protect_matched_list: Vec<str> = []
     let vm_err = ""
     let final_lines: Vec<str> = []
+
+    let attr_ids: Vec<u64> = []
+    let attr_lines: Vec<str> = []
+    let max_attr_id: u64 = 0
+    for eid in empty_attr_ids {
+        if eid >= max_attr_id {
+            max_attr_id = eid + 1
+        }
+    }
+    for cl in cleaned_lines {
+        if parse_attr_group_id(cl) is .Some(aid) {
+            attr_ids.push(aid)
+            attr_lines.push(cl.clone())
+            if aid >= max_attr_id {
+                max_attr_id = aid + 1
+            }
+        }
+    }
+    let cloned_src_ids: Vec<u64> = []
+    let cloned_dst_ids: Vec<u64> = []
+    let extra_attr_lines: Vec<str> = []
 
     if cfg.preset == .Hardened || !cfg.vm_functions.is_empty() || !cfg.protect_functions.is_empty() {
         let i: u64 = 0
@@ -120,6 +255,9 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                             break
                         }
                         total_vm += 1
+                        if !vres.init_sym.is_empty() {
+                            vm_init_syms.push(vres.init_sym.clone())
+                        }
                         for mp in matched_pats {
                             if !vm_matched_list.contains(mp) {
                                 vm_matched_list.push(mp.clone())
@@ -133,8 +271,49 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                                 }
                             }
                         }
+                        let vm_fn_marker = "@${fn_name}("
                         for fl in vres.lines {
-                            final_lines.push(fl.clone())
+                            let cur_fl = fl.clone()
+                            if cur_fl.starts_with("define ") && cur_fl.contains(vm_fn_marker) {
+                                if find_header_attr_group_id(cur_fl) is .Some((aid, h_start, h_end)) {
+                                    let aidx: u64 = 0
+                                    while aidx < attr_ids.len() {
+                                        if attr_ids[aidx] == aid {
+                                            let aline = attr_lines[aidx]
+                                            if aline.contains("alwaysinline") || aline.contains("inlinehint") {
+                                                let probe = strip_inline_attrs_from_group(aline, aid, aid)
+                                                if is_empty_attr_group(probe) {
+                                                    let cut_start = if h_start > 0 && cur_fl.byte(h_start - 1) == ' ' { h_start - 1 } else { h_start }
+                                                    cur_fl = "${cur_fl[0..cut_start]}${cur_fl[h_end..cur_fl.len()]}"
+                                                } else {
+                                                    let new_id: u64 = 0
+                                                    let found_clone = false
+                                                    let ci_cl: u64 = 0
+                                                    while ci_cl < cloned_src_ids.len() {
+                                                        if cloned_src_ids[ci_cl] == aid {
+                                                            new_id = cloned_dst_ids[ci_cl]
+                                                            found_clone = true
+                                                            break
+                                                        }
+                                                        ci_cl += 1
+                                                    }
+                                                    if !found_clone {
+                                                        new_id = max_attr_id
+                                                        max_attr_id += 1
+                                                        cloned_src_ids.push(aid)
+                                                        cloned_dst_ids.push(new_id)
+                                                        extra_attr_lines.push(strip_inline_attrs_from_group(aline, aid, new_id))
+                                                    }
+                                                    cur_fl = "${cur_fl[0..h_start]}#${new_id}${cur_fl[h_end..cur_fl.len()]}"
+                                                }
+                                            }
+                                            break
+                                        }
+                                        aidx += 1
+                                    }
+                                }
+                            }
+                            final_lines.push(cur_fl)
                         }
                         continue
                     }
@@ -185,8 +364,26 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         }
     }
 
+    for eal in extra_attr_lines {
+        final_lines.push(eal.clone())
+    }
+
+    if total_vm > 0 {
+        let has_trap_decl = false
+        for fl in final_lines {
+            let ft = fl.trim()
+            if ft.starts_with("declare ") && ft.contains("@llvm.trap(") {
+                has_trap_decl = true
+                break
+            }
+        }
+        if !has_trap_decl {
+            final_lines.push("declare void @llvm.trap()")
+        }
+    }
+
     if q_hidden_total > 0 || total_user > 0 || total_vm > 0 || total_const > 0 || total_mba > 0 {
-        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, make_rtk_table(seed))
+        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, make_rtk_table(seed), vm_init_syms)
         for rl in rtk_lines {
             final_lines.push(rl.clone())
         }
@@ -735,4 +932,83 @@ test "merges RTK constructor at priority 101 across empty, single-line, and mult
     assert r4.ir.contains("@user_ctor3")
     let ctor_hits = r4.ir.split("@llvm.global_ctors = ").len()
     assert ctor_hits == 2
+}
+
+test "vm clones alwaysinline attribute group without mutating sibling functions and declares llvm.trap" {
+    let ir = """
+        define internal fastcc i64 @blood$$app_app.vm_hot$$1(i64 %x) #0 {
+        entry:
+          %r = add i64 %x, 7
+          ret i64 %r
+        }
+        define internal fastcc i64 @blood$$app_app.keep_inline$$2(i64 %x) #0 {
+        entry:
+          ret i64 %x
+        }
+        attributes #0 = { alwaysinline nounwind }
+        """
+    let cfg = default_config()
+    cfg.preset = .Standard
+    cfg.vm_functions.push("vm_hot")
+    let res = obfuscate_llvm_ir(cfg, "attr-clone-seed", ir)
+    assert res.vm_error.is_empty()
+    assert res.functions_virtualized == 1
+    assert res.ir.contains("noinline #1 {")
+    assert res.ir.contains("attributes #0 = { alwaysinline nounwind }")
+    assert res.ir.contains("attributes #1 = { nounwind }")
+    assert res.ir.contains("declare void @llvm.trap()")
+    assert res.ir.contains("@_curdle_rtk_ready_")
+
+    let ir_only = """
+        define internal fastcc i64 @blood$$app_app.vm_only$$1(i64 %x) local_unnamed_addr #0 {
+        entry:
+          %r = add i64 %x, 3
+          ret i64 %r
+        }
+        define internal fastcc i64 @blood$$app_app.sib$$2(i64 %x) #0 {
+        entry:
+          ret i64 %x
+        }
+        attributes #0 = { alwaysinline }
+        """
+    let cfg2 = default_config()
+    cfg2.preset = .Standard
+    cfg2.vm_functions.push("vm_only")
+    let res2 = obfuscate_llvm_ir(cfg2, "attr-empty-seed", ir_only)
+    assert res2.vm_error.is_empty()
+    assert res2.ir.contains("local_unnamed_addr noinline {")
+    assert res2.ir.contains("attributes #0 = { alwaysinline }")
+    assert !res2.ir.contains("attributes #1 = {")
+
+    let ir_mem = """
+        define internal fastcc i64 @blood$$app_app.mem_fn$$1(i64 %x) #0 {
+        entry:
+          %r = call i64 @ext_fn(i64 %x) #0
+          %s = add i64 %r, 5
+          ret i64 %s
+        }
+        declare i64 @ext_fn(i64) #10
+        attributes #0 = { memory(argmem: write, inaccessiblemem: readwrite) }
+        attributes #10 = { memory(read, inaccessiblemem: none) nounwind }
+        """
+    let cfg3 = default_config()
+    cfg3.preset = .Hardened
+    cfg3.vm_functions.push("mem_fn")
+    let res3 = obfuscate_llvm_ir(cfg3, "mem-empty-seed", ir_mem)
+    assert res3.vm_error.is_empty()
+    assert !res3.ir.contains("attributes #0 =")
+    assert !res3.ir.contains(" #0")
+    assert res3.ir.contains("declare i64 @ext_fn(i64) #10")
+    assert res3.ir.contains("attributes #10 = { nounwind }")
+
+    let ir_quoted = "define internal fastcc i64 @blood$$app_app.qmem_vm$$1(i64 %x) #0 {\nentry:\n  %s = add i64 %x, 5\n  ret i64 %s\n}\ndefine internal fastcc i64 @blood$$app_app.qmem_call$$2(i64 %x)\t#1\r\n{\nentry:\n  %r = call i64 @\"log memory(bytes)\"(i64 %x)\t#1\r\n  ret i64 %r\n}\ndeclare i64 @\"log memory(bytes)\"(i64)\t#1\r\nattributes #0 = { alwaysinline nounwind }\nattributes #1 = { memory(write) }\n"
+    let cfg4 = default_config()
+    cfg4.preset = .Hardened
+    cfg4.vm_functions.push("qmem_vm")
+    let res4 = obfuscate_llvm_ir(cfg4, "qmem-seed", ir_quoted)
+    assert res4.vm_error.is_empty()
+    assert res4.ir.contains("@\"log memory(bytes)\"")
+    assert !res4.ir.contains("attributes #1 =")
+    assert !res4.ir.contains("\t#1")
+    assert res4.ir.contains("attributes #2 = { nounwind }")
 }
