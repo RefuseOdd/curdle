@@ -51,9 +51,153 @@ priv fn emit_at_checksum_fn(tag: str) -> (Vec<str>, str) {
     (out, sym)
 }
 
+priv fn strip_ir_line_comment(line: str) -> str {
+    let i: u64 = 0
+    let n = line.len()
+    let in_str = false
+    while i < n {
+        let b = line.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if b == ';' {
+            return line[0..i].clone()
+        }
+        i += 1
+    }
+    line.clone()
+}
+
+priv fn is_ir_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '_'
+        || b == '.'
+        || b == '$'
+        || b == '-'
+}
+
+priv fn line_contains_word_outside_quotes(line: str, word: str) -> bool {
+    if word.is_empty() || !line.contains(word) {
+        return false
+    }
+    let code = strip_ir_line_comment(line)
+    let n = code.len()
+    let wlen = word.len()
+    let i: u64 = 0
+    let in_str = false
+    while i < n {
+        let b = code.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if i + wlen <= n && code[i..(i + wlen)] == word {
+            let before_ok = i == 0 || !is_ir_ident_byte(code.byte(i - 1))
+            let after_ok = i + wlen == n || !is_ir_ident_byte(code.byte(i + wlen))
+            if before_ok && after_ok {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn collect_attr_groups_with_token(lines: Vec<str>, tok: str) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for line in lines {
+        if !line.starts_with("attributes #") {
+            continue
+        }
+        let lb = line.find("{") catch { NotFound => continue }
+        let rb = line.find_from("}", lb + 1) catch { NotFound => continue }
+        let inner = line[(lb + 1)..rb]
+        if line_contains_word_outside_quotes(inner, tok) {
+            if parse_attr_group_id(line) is .Some(aid) {
+                if !ids.contains(aid) {
+                    ids.push(aid)
+                }
+            }
+        }
+    }
+    ids
+}
+
+priv fn line_has_attr_token(line: str, tok: str, group_ids: Vec<u64>) -> bool {
+    let code = strip_ir_line_comment(line)
+    if line_contains_word_outside_quotes(code, tok) {
+        return true
+    }
+    if group_ids.is_empty() || !code.contains("#") {
+        return false
+    }
+    let n = code.len()
+    let i: u64 = 0
+    let in_str = false
+    while i < n {
+        let b = code.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if (b == ' ' || b == '\t') && i + 2 < n && code.byte(i + 1) == '#' {
+            let ds = i + 2
+            let de = ds
+            while de < n && code.byte(de) >= '0' && code.byte(de) <= '9' {
+                de += 1
+            }
+            let after_ok = de == n
+                || code.byte(de) == ' '
+                || code.byte(de) == '\t'
+                || code.byte(de) == '\r'
+                || code.byte(de) == '{'
+                || code.byte(de) == ','
+                || code.byte(de) == ';'
+            if de > ds && after_ok {
+                let aid = std.num.parse_u64(code[ds..de]) catch { _ => std.u64.MAX }
+                if group_ids.contains(aid) {
+                    return true
+                }
+            }
+        }
+        i += 1
+    }
+    false
+}
+
 priv fn detect_ir_target_os(lines: Vec<str>) -> str {
     for line in lines {
-        let t = line.trim()
+        let t = strip_ir_line_comment(line).trim()
         if t.starts_with("target triple = ") {
             if t.contains("windows") {
                 return "windows"
@@ -70,14 +214,121 @@ priv fn detect_ir_target_os(lines: Vec<str>) -> str {
     ""
 }
 
-priv fn ir_find_decl_line(lines: Vec<str>, sym_call: str) -> Option<str> {
+priv fn find_global_sym_pos(code: str, sym: str) -> Option<u64> {
+    let needle = "@${sym}"
+    let nlen = needle.len()
+    let n = code.len()
+    let i: u64 = 0
+    let in_str = false
+    while i < n {
+        let b = code.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if i + nlen <= n && code[i..(i + nlen)] == needle {
+            let before_ok = i == 0 || code.byte(i - 1) == ' ' || code.byte(i - 1) == '\t'
+            let after = i + nlen
+            let after_ok = after == n
+                || code.byte(after) == '('
+                || code.byte(after) == ' '
+                || code.byte(after) == '\t'
+                || code.byte(after) == '\r'
+            if before_ok && after_ok {
+                return .Some(i)
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn ir_find_sym_line(lines: Vec<str>, sym: str) -> Option<(bool, str)> {
     for line in lines {
-        let t = line.trim()
-        if t.starts_with("declare ") && t.contains(sym_call) {
-            return .Some(t.clone())
+        let code = strip_ir_line_comment(line).trim()
+        let is_def = code.starts_with("define ") || code.starts_with("define\t")
+        let is_decl = code.starts_with("declare ") || code.starts_with("declare\t")
+        if !is_def && !is_decl {
+            continue
+        }
+        if find_global_sym_pos(code, sym) is .Some(_) {
+            return .Some((is_def, code.clone()))
         }
     }
     .None
+}
+
+priv fn first_ws_token(s: str) -> str {
+    let t = s.trim()
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' {
+            break
+        }
+        i += 1
+    }
+    t[0..i].clone()
+}
+
+priv fn last_ws_token(s: str) -> str {
+    let t = s.trim()
+    if t.is_empty() {
+        return ""
+    }
+    let i = t.len()
+    while i > 0 {
+        let b = t.byte(i - 1)
+        if b == ' ' || b == '\t' || b == '\r' {
+            break
+        }
+        i -= 1
+    }
+    t[i..t.len()].clone()
+}
+
+priv fn decl_matches_sig(decl_line: str, sym: str, want_ret: str, want_params: Vec<str>) -> bool {
+    let .Some(at_pos) = find_global_sym_pos(decl_line, sym) else { return false }
+    let ret_tok = last_ws_token(decl_line[0..at_pos])
+    if ret_tok != want_ret {
+        return false
+    }
+    let p = at_pos + 1 + sym.len()
+    while p < decl_line.len() && (decl_line.byte(p) == ' ' || decl_line.byte(p) == '\t') {
+        p += 1
+    }
+    if p >= decl_line.len() || decl_line.byte(p) != '(' {
+        return false
+    }
+    let .Some(rp) = vm_find_matching_paren(decl_line, p) else { return false }
+    let inside = decl_line[(p + 1)..rp].trim()
+    if want_params.is_empty() {
+        return inside.is_empty()
+    }
+    if inside.is_empty() || inside.contains("...") {
+        return false
+    }
+    let parts = inside.split(",")
+    if parts.len() != want_params.len() {
+        return false
+    }
+    let k: u64 = 0
+    while k < parts.len() {
+        if first_ws_token(parts[k]) != want_params[k] {
+            return false
+        }
+        k += 1
+    }
+    true
 }
 
 priv fn format_xor_i8_array(raw: str, add_nul: bool, k: u8) -> (str, u64) {
@@ -99,67 +350,104 @@ priv fn emit_anti_debug_ir(
     tag: str,
     target_os: str,
     existing_lines: Vec<str>,
-) -> (Vec<str>, str) {
+) -> (Vec<str>, str, str) {
     let out: Vec<str> = []
     if target_os.is_empty() {
-        return (out, "")
+        return (out, "", "anti-debug: unsupported or missing LLVM target triple (supported: linux, windows, macos)")
     }
     let fn_sym = "@_curdle_ad_check_${tag}"
+    let st_sym = "@_curdle_ad_st_${tag}"
     let poison = derive_u64_mask(seed, "ad:poison", 0) | 1
 
     if target_os == "windows" {
-        let has_idp = ir_find_decl_line(existing_lines, "@IsDebuggerPresent(")
-        if has_idp is .Some(dw) {
-            if !dw.contains("i32 @IsDebuggerPresent()") {
-                return (out, "")
+        let has_idp = ir_find_sym_line(existing_lines, "IsDebuggerPresent")
+        if has_idp is .Some((is_def, dw)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @IsDebuggerPresent in LLVM IR")
+            }
+            if !decl_matches_sig(dw, "IsDebuggerPresent", "i32", []) {
+                return (out, "", "anti-debug: incompatible declaration of @IsDebuggerPresent in LLVM IR")
             }
         } else {
             out.push("declare dllimport i32 @IsDebuggerPresent()")
         }
+        out.push("${st_sym} = common global i64 0, align 8")
         out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
         out.push("entry:")
+        out.push("  %st = load i64, ptr ${st_sym}, align 8")
+        out.push("  %is_clean = icmp eq i64 %st, 1")
+        out.push("  br i1 %is_clean, label %ret_clean, label %chk_traced")
+        out.push("chk_traced:")
+        out.push("  %is_traced = icmp eq i64 %st, 2")
+        out.push("  br i1 %is_traced, label %ret_traced, label %do_probe")
+        out.push("do_probe:")
         out.push("  %d = call i32 @IsDebuggerPresent()")
         out.push("  %nz = icmp ne i32 %d, 0")
-        out.push("  %r = select i1 %nz, i64 ${poison.to_i64()}, i64 0")
-        out.push("  ret i64 %r")
+        out.push("  %ns = select i1 %nz, i64 2, i64 1")
+        out.push("  store i64 %ns, ptr ${st_sym}, align 8")
+        out.push("  br i1 %nz, label %ret_traced, label %ret_clean")
+        out.push("ret_traced:")
+        out.push("  ret i64 ${poison.to_i64()}")
+        out.push("ret_clean:")
+        out.push("  ret i64 0")
         out.push("}")
-        return (out, fn_sym)
+        return (out, fn_sym, "")
     }
 
     if target_os == "macos" {
-        let has_pt = ir_find_decl_line(existing_lines, "@ptrace(")
-        if has_pt is .Some(dp) {
-            if !dp.contains("i32 @ptrace(i32, i32, ptr, i32)") {
-                return (out, "")
+        let has_pt = ir_find_sym_line(existing_lines, "ptrace")
+        if has_pt is .Some((is_def, dp)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @ptrace in LLVM IR")
+            }
+            if !decl_matches_sig(dp, "ptrace", "i32", ["i32", "i32", "ptr", "i32"]) {
+                return (out, "", "anti-debug: incompatible declaration of @ptrace in LLVM IR")
             }
         } else {
             out.push("declare i32 @ptrace(i32, i32, ptr, i32)")
         }
+        out.push("${st_sym} = common global i64 0, align 8")
         out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
         out.push("entry:")
+        out.push("  %st = load i64, ptr ${st_sym}, align 8")
+        out.push("  %done = icmp ne i64 %st, 0")
+        out.push("  br i1 %done, label %ret_clean, label %do_probe")
+        out.push("do_probe:")
+        out.push("  store i64 1, ptr ${st_sym}, align 8")
         out.push("  %r = call i32 @ptrace(i32 31, i32 0, ptr null, i32 0)")
+        out.push("  br label %ret_clean")
+        out.push("ret_clean:")
         out.push("  ret i64 0")
         out.push("}")
-        return (out, fn_sym)
+        return (out, fn_sym, "")
     }
 
     if target_os == "linux" {
-        let has_fopen = ir_find_decl_line(existing_lines, "@fopen(")
-        let has_fread = ir_find_decl_line(existing_lines, "@fread(")
-        let has_fclose = ir_find_decl_line(existing_lines, "@fclose(")
-        if has_fopen is .Some(df) {
-            if !df.contains("ptr @fopen(ptr") {
-                return (out, "")
+        let has_fopen = ir_find_sym_line(existing_lines, "fopen")
+        let has_fread = ir_find_sym_line(existing_lines, "fread")
+        let has_fclose = ir_find_sym_line(existing_lines, "fclose")
+        if has_fopen is .Some((is_def, df)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @fopen in LLVM IR")
+            }
+            if !decl_matches_sig(df, "fopen", "ptr", ["ptr", "ptr"]) {
+                return (out, "", "anti-debug: incompatible declaration of @fopen in LLVM IR")
             }
         }
-        if has_fread is .Some(dr) {
-            if !dr.contains("i64 @fread(ptr") {
-                return (out, "")
+        if has_fread is .Some((is_def, dr)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @fread in LLVM IR")
+            }
+            if !decl_matches_sig(dr, "fread", "i64", ["ptr", "i64", "i64", "ptr"]) {
+                return (out, "", "anti-debug: incompatible declaration of @fread in LLVM IR")
             }
         }
-        if has_fclose is .Some(dc) {
-            if !dc.contains("i32 @fclose(ptr") {
-                return (out, "")
+        if has_fclose is .Some((is_def, dc)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @fclose in LLVM IR")
+            }
+            if !decl_matches_sig(dc, "fclose", "i32", ["ptr"]) {
+                return (out, "", "anti-debug: incompatible declaration of @fclose in LLVM IR")
             }
         }
         if has_fopen is .None {
@@ -180,11 +468,19 @@ priv fn emit_anti_debug_ir(
         let s0_sym = "@_curdle_ads0_${tag}"
         let s1_sym = "@_curdle_ads1_${tag}"
         let s2_sym = "@_curdle_ads2_${tag}"
+        out.push("${st_sym} = common global i64 0, align 8")
         out.push("${s0_sym} = private unnamed_addr constant [${p_len} x i8] [ ${p_arr} ], align 1")
         out.push("${s1_sym} = private unnamed_addr constant [${m_len} x i8] [ ${m_arr} ], align 1")
         out.push("${s2_sym} = private unnamed_addr constant [${n_len} x i8] [ ${n_arr} ], align 1")
         out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
         out.push("entry:")
+        out.push("  %st = load i64, ptr ${st_sym}, align 8")
+        out.push("  %is_clean = icmp eq i64 %st, 1")
+        out.push("  br i1 %is_clean, label %ret_clean, label %chk_traced")
+        out.push("chk_traced:")
+        out.push("  %is_traced = icmp eq i64 %st, 2")
+        out.push("  br i1 %is_traced, label %ret_traced, label %do_probe")
+        out.push("do_probe:")
         out.push("  %path = alloca [${p_len} x i8], align 1")
         out.push("  %mode = alloca [${m_len} x i8], align 1")
         out.push("  %ndl = alloca [${n_len} x i8], align 1")
@@ -242,12 +538,12 @@ priv fn emit_anti_debug_ir(
         out.push("open_f:")
         out.push("  %fp = call ptr @fopen(ptr %path, ptr %mode)")
         out.push("  %fp_null = icmp eq ptr %fp, null")
-        out.push("  br i1 %fp_null, label %clean, label %do_read")
+        out.push("  br i1 %fp_null, label %mark_clean, label %do_read")
         out.push("do_read:")
         out.push("  %nread = call i64 @fread(ptr %buf, i64 1, i64 1023, ptr %fp)")
         out.push("  %cl = call i32 @fclose(ptr %fp)")
         out.push("  %has_bytes = icmp ugt i64 %nread, 12")
-        out.push("  br i1 %has_bytes, label %scan_init, label %clean")
+        out.push("  br i1 %has_bytes, label %scan_init, label %mark_clean")
         out.push("scan_init:")
         out.push("  %limit = sub i64 %nread, 11")
         out.push("  store i64 0, ptr %i_p, align 8")
@@ -255,7 +551,7 @@ priv fn emit_anti_debug_ir(
         out.push("scan_outer:")
         out.push("  %si = load i64, ptr %i_p, align 8")
         out.push("  %si_ok = icmp ult i64 %si, %limit")
-        out.push("  br i1 %si_ok, label %match_init, label %clean")
+        out.push("  br i1 %si_ok, label %match_init, label %mark_clean")
         out.push("match_init:")
         out.push("  store i64 0, ptr %j_p, align 8")
         out.push("  br label %match_loop")
@@ -286,7 +582,7 @@ priv fn emit_anti_debug_ir(
         out.push("skip_ws:")
         out.push("  %sk = load i64, ptr %k_p, align 8")
         out.push("  %sk_in = icmp ult i64 %sk, %nread")
-        out.push("  br i1 %sk_in, label %ws_check, label %clean")
+        out.push("  br i1 %sk_in, label %ws_check, label %mark_clean")
         out.push("ws_check:")
         out.push("  %kp = getelementptr inbounds [1024 x i8], ptr %buf, i64 0, i64 %sk")
         out.push("  %kc = load i8, ptr %kp, align 1")
@@ -301,40 +597,50 @@ priv fn emit_anti_debug_ir(
         out.push("dig_loop:")
         out.push("  %dk = load i64, ptr %k_p, align 8")
         out.push("  %dk_in = icmp ult i64 %dk, %nread")
-        out.push("  br i1 %dk_in, label %dig_check, label %clean")
+        out.push("  br i1 %dk_in, label %dig_check, label %mark_clean")
         out.push("dig_check:")
         out.push("  %dp = getelementptr inbounds [1024 x i8], ptr %buf, i64 0, i64 %dk")
         out.push("  %dc = load i8, ptr %dp, align 1")
         out.push("  %ge0 = icmp uge i8 %dc, 48")
         out.push("  %le9 = icmp ule i8 %dc, 57")
         out.push("  %is_dig = and i1 %ge0, %le9")
-        out.push("  br i1 %is_dig, label %dig_val, label %clean")
+        out.push("  br i1 %is_dig, label %dig_val, label %mark_clean")
         out.push("dig_val:")
         out.push("  %dnz = icmp ne i8 %dc, 48")
-        out.push("  br i1 %dnz, label %traced, label %dig_adv")
+        out.push("  br i1 %dnz, label %mark_traced, label %dig_adv")
         out.push("dig_adv:")
         out.push("  %ndk = add i64 %dk, 1")
         out.push("  store i64 %ndk, ptr %k_p, align 8")
         out.push("  br label %dig_loop")
-        out.push("traced:")
+        out.push("mark_traced:")
+        out.push("  store i64 2, ptr ${st_sym}, align 8")
+        out.push("  br label %ret_traced")
+        out.push("mark_clean:")
+        out.push("  store i64 1, ptr ${st_sym}, align 8")
+        out.push("  br label %ret_clean")
+        out.push("ret_traced:")
         out.push("  ret i64 ${poison.to_i64()}")
-        out.push("clean:")
+        out.push("ret_clean:")
         out.push("  ret i64 0")
         out.push("}")
-        return (out, fn_sym)
+        return (out, fn_sym, "")
     }
 
-    (out, "")
+    (out, "", "anti-debug: unsupported LLVM target OS '${target_os}'")
 }
 
-priv fn collect_icall_candidates(lines: Vec<str>) -> Vec<str> {
+priv fn collect_icall_candidates(lines: Vec<str>, rt_group_ids: Vec<u64>) -> Vec<str> {
     let out: Vec<str> = []
     for line in lines {
-        let t = line.trim()
+        let t = strip_ir_line_comment(line).trim()
         if !t.starts_with("define internal ") || !t.ends_with("{") {
             continue
         }
-        if t.contains("returns_twice") || t.contains("...") || t.contains(" comdat") || t.contains("available_externally") {
+        if line_has_attr_token(t, "returns_twice", rt_group_ids)
+            || line_contains_word_outside_quotes(t, "comdat")
+            || line_contains_word_outside_quotes(t, "available_externally")
+            || t.contains("...")
+        {
             continue
         }
         if extract_defined_fn_name(t) is .Some(name) {
@@ -367,9 +673,157 @@ priv fn icall_lookup_or_add(mut used: Vec<str>, sym: str) -> u64 {
     idx
 }
 
+priv fn fn_uses_ssa_name(fn_lines: Vec<str>, ssa: str) -> bool {
+    let slen = ssa.len()
+    for line in fn_lines {
+        if !line.contains(ssa) {
+            continue
+        }
+        let n = line.len()
+        let pos: u64 = 0
+        while pos + slen <= n {
+            let found = line.find_from(ssa, pos) catch { NotFound => break }
+            let after = found + slen
+            if after == n || !is_ir_ident_byte(line.byte(after)) {
+                return true
+            }
+            pos = found + 1
+        }
+    }
+    false
+}
+
+priv fn parse_direct_call_site(code: str, rt_group_ids: Vec<u64>) -> Option<(u64, u64)> {
+    let n = code.len()
+    let p: u64 = 0
+    while p < n && (code.byte(p) == ' ' || code.byte(p) == '\t') {
+        p += 1
+    }
+    if p >= n {
+        return .None
+    }
+    if code.byte(p) == '%' {
+        p += 1
+        if p < n && code.byte(p) == '"' {
+            p += 1
+            while p < n {
+                let b = code.byte(p)
+                if b == '\\' && p + 1 < n {
+                    p += 2
+                    continue
+                }
+                p += 1
+                if b == '"' {
+                    break
+                }
+            }
+        } else {
+            while p < n && code.byte(p) != ' ' && code.byte(p) != '\t' && code.byte(p) != '=' {
+                p += 1
+            }
+        }
+        while p < n && (code.byte(p) == ' ' || code.byte(p) == '\t') {
+            p += 1
+        }
+        if p >= n || code.byte(p) != '=' {
+            return .None
+        }
+        p += 1
+        while p < n && (code.byte(p) == ' ' || code.byte(p) == '\t') {
+            p += 1
+        }
+    }
+    let kw0_s = p
+    while p < n && ((code.byte(p) >= 'a' && code.byte(p) <= 'z') || (code.byte(p) >= 'A' && code.byte(p) <= 'Z')) {
+        p += 1
+    }
+    if p == kw0_s || p >= n || (code.byte(p) != ' ' && code.byte(p) != '\t') {
+        return .None
+    }
+    let kw0 = code[kw0_s..p]
+    if kw0 == "musttail" {
+        return .None
+    }
+    if kw0 == "tail" || kw0 == "notail" {
+        while p < n && (code.byte(p) == ' ' || code.byte(p) == '\t') {
+            p += 1
+        }
+        let kw1_s = p
+        while p < n && ((code.byte(p) >= 'a' && code.byte(p) <= 'z') || (code.byte(p) >= 'A' && code.byte(p) <= 'Z')) {
+            p += 1
+        }
+        if p == kw1_s || p >= n || (code.byte(p) != ' ' && code.byte(p) != '\t') {
+            return .None
+        }
+        if code[kw1_s..p] != "call" {
+            return .None
+        }
+    } else if kw0 != "call" {
+        return .None
+    }
+
+    if line_has_attr_token(code, "returns_twice", rt_group_ids) {
+        return .None
+    }
+
+    let scan_s = p
+    let q = scan_s
+    let at_pos: u64 = 0
+    let found_at = false
+    let in_str = false
+    while q < n {
+        let b = code.byte(q)
+        if b == '"' {
+            in_str = !in_str
+            q += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && q + 1 < n {
+                q += 2
+                continue
+            }
+            q += 1
+            continue
+        }
+        if b == '(' {
+            return .None
+        }
+        if b == '@' {
+            at_pos = q
+            found_at = true
+            break
+        }
+        q += 1
+    }
+    if !found_at {
+        return .None
+    }
+    let between = code[scan_s..at_pos]
+    if line_contains_word_outside_quotes(between, "asm") {
+        return .None
+    }
+    if at_pos + 1 >= n || code.byte(at_pos + 1) == '"' {
+        return .None
+    }
+    let lp = at_pos + 1
+    while lp < n && code.byte(lp) != '(' {
+        let cb = code.byte(lp)
+        if cb == ' ' || cb == '\t' || cb == '"' {
+            return .None
+        }
+        lp += 1
+    }
+    if lp >= n || lp <= at_pos + 1 {
+        return .None
+    }
+    .Some((at_pos, lp))
+}
+
 priv fn rewrite_fn_indirect_calls(
     move fn_lines: Vec<str>,
     candidates: Vec<str>,
+    rt_group_ids: Vec<u64>,
     tag: str,
     seed: str,
     mut used_callees: Vec<str>,
@@ -378,7 +832,7 @@ priv fn rewrite_fn_indirect_calls(
     if candidates.is_empty() || fn_lines.len() < 4 {
         return fn_lines
     }
-    if fn_lines[0].contains("returns_twice") {
+    if line_has_attr_token(fn_lines[0], "returns_twice", rt_group_ids) {
         return fn_lines
     }
     let idx_mask = derive_u64_mask(seed, "icall:im", 0) | 1
@@ -390,34 +844,23 @@ priv fn rewrite_fn_indirect_calls(
     let last_idx = fn_lines.len() - 1
     while i < last_idx {
         let line = fn_lines[i]
-        let t = line.trim()
-        if !t.starts_with(";")
-            && !t.contains("musttail ")
-            && !t.contains("asm ")
-            && !t.contains("invoke ")
-            && t.contains("call ")
-        {
-            let cp = line.find("call ") catch { NotFound => 0 }
-            let cp_ok = cp == 0 || line.byte(cp - 1) == ' ' || line.byte(cp - 1) == '\t'
-            if cp_ok {
-                let at_pos = line.find_from("@", cp + 5) catch { NotFound => 0 }
-                if at_pos > cp + 5 && !line[cp..at_pos].contains("(") && !line[cp..at_pos].contains("\"") {
-                    let lp = line.find_from("(", at_pos + 1) catch { NotFound => 0 }
-                    if lp > at_pos + 1 {
-                        let callee = line[(at_pos + 1)..lp].clone()
-                        if !callee.contains(" ") && !callee.contains("\t") && candidates.contains(callee) {
-                            let idx = icall_lookup_or_add(mut used_callees, callee)
-                            let enc_idx = (idx ^ idx_mask).to_i64()
-                            let fp_reg = "%curdle_icf_${uid}"
-                            out.push("  ${fp_reg} = call fastcc ptr ${get_sym}(i64 ${enc_idx})")
-                            out.push("${line[0..at_pos]}${fp_reg}${line[lp..line.len()]}")
-                            uid += 1
-                            icall_count += 1
-                            i += 1
-                            continue
-                        }
-                    }
+        let code = strip_ir_line_comment(line)
+        if parse_direct_call_site(code, rt_group_ids) is .Some((at_pos, lp)) {
+            let callee = code[(at_pos + 1)..lp].clone()
+            if candidates.contains(callee) {
+                let idx = icall_lookup_or_add(mut used_callees, callee)
+                let enc_idx = (idx ^ idx_mask).to_i64()
+                let fp_reg = "%curdle_icf_${uid}"
+                while fn_uses_ssa_name(fn_lines, fp_reg) {
+                    uid += 1
+                    fp_reg = "%curdle_icf_${uid}"
                 }
+                out.push("  ${fp_reg} = call fastcc ptr ${get_sym}(i64 ${enc_idx})")
+                out.push("${line[0..at_pos]}${fp_reg}${line[lp..line.len()]}")
+                uid += 1
+                icall_count += 1
+                i += 1
+                continue
             }
         }
         out.push(line.clone())

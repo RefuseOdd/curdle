@@ -377,6 +377,10 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
         std.sys.Stdio.eprintln("curdle verify: --protect / protect cannot be used with preset 'noop'")
         return 1
     }
+    if cfg.preset == .Noop && cfg.anti_debug {
+        std.sys.Stdio.eprintln("curdle verify: --anti-debug / anti_debug cannot be used with preset 'noop'")
+        return 1
+    }
 
     let cases: Vec<Vec<str>> = []
     if case_specs.is_empty() {

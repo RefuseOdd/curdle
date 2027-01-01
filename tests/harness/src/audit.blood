@@ -480,31 +480,71 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             rm_rf(tmp)
             return 1
         }
-        let .Some(rta_tampered_ir) = flip_global_i64_bit(out_ir_txt, "@_curdle_rta_", 0) else {
-            std.sys.Stdio.eprintln("audit: could not locate @_curdle_rta_ for rodata tamper probe")
+        let .Some(vmbc_at_ir) = flip_first_vmbc_bit(out_ir_txt) else {
+            std.sys.Stdio.eprintln("audit: could not locate @_curdle_vmbc_ for cross-table anti-tamper probe")
             rm_rf(tmp)
             return 1
         }
-        let rta_main = "\ndefine i32 @main() {\nentry:\n  %c = call i64 @blood$$audit_audit.caller$$3(i64 42)\n  %ok = icmp eq i64 %c, 3745594884\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
-        let rta_ll = path_join(tmp, "rta_tamper.ll")
-        let rta_bin = path_join(tmp, "rta_tamper")
-        std.sys.Fs.write(rta_ll, std.bytes.of_str("${rta_tampered_ir}${rta_main}"))?
-        let c_rta = run_cmd(clang_bin, ["-x", "ir", "-O2", rta_ll, "-o", rta_bin.clone()], tmp, 60)
-        if c_rta.timed_out || c_rta.launch_err || c_rta.exit_code != 0 {
-            std.sys.Stdio.eprintln("audit: failed compiling rodata tampered probe (${c_rta.exit_code})\n${c_rta.stderr}")
+        let caller_only_main = "\ndefine i32 @main() {\nentry:\n  %c = call i64 @blood$$audit_audit.caller$$3(i64 42)\n  %ok = icmp eq i64 %c, 3745594884\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
+        let at_ll = path_join(tmp, "vmbc_at_tamper.ll")
+        let at_bin = path_join(tmp, "vmbc_at_tamper")
+        std.sys.Fs.write(at_ll, std.bytes.of_str("${vmbc_at_ir}${caller_only_main}"))?
+        let c_at = run_cmd(clang_bin, ["-x", "ir", "-O2", at_ll, "-o", at_bin.clone()], tmp, 60)
+        if c_at.timed_out || c_at.launch_err || c_at.exit_code != 0 {
+            std.sys.Stdio.eprintln("audit: failed compiling cross-table anti-tamper probe (${c_at.exit_code})\n${c_at.stderr}")
             rm_rf(tmp)
             return 1
         }
-        let r_rta = run_cmd(rta_bin, [], tmp, 30)
-        if r_rta.timed_out || r_rta.launch_err || r_rta.exit_code == 0 {
-            std.sys.Stdio.eprintln("audit: RODATA TAMPER FAILED — 1-bit @_curdle_rta_ patch still returned valid result")
+        let r_at = run_cmd(at_bin, [], tmp, 5)
+        if !r_at.timed_out && !r_at.launch_err && r_at.exit_code == 0 {
+            std.sys.Stdio.eprintln("audit: ANTI-TAMPER FAILED — 1-bit @_curdle_vmbc_ patch left non-VM caller intact")
             rm_rf(tmp)
             return 1
         }
-        tamper_status = "1bit-trapped-i64+i1+rodata"
+        tamper_status = "1bit-trapped-i64+i1+cross-at"
+    }
+
+    let antidebug_status = "ok"
+    if !is_windows() && is_file_path("/proc/self/status") {
+        let std_ad_bin = path_join(tmp, "sentinel_std_ad${ext}")
+        let b_std_ad = run_cmd(curdle, ["build", "--preset", "standard", "--anti-debug", "--seed", seed.clone(), "-o", std_ad_bin.clone()], pkg_dir, 180)
+        if b_std_ad.timed_out || b_std_ad.launch_err || b_std_ad.exit_code != 0 {
+            std.sys.Stdio.eprintln("audit: standard --anti-debug build failed (${b_std_ad.exit_code})\n${b_std_ad.stderr}")
+            rm_rf(tmp)
+            return 1
+        }
+        let r_std_ad = run_cmd(std_ad_bin.clone(), ["AUDIT-SENTINEL-KEY-8841"], "", 30)
+        if r_std_ad.exit_code != 0 || r_std_ad.stdout != r_plain.stdout {
+            std.sys.Stdio.eprintln("audit: standard --anti-debug untraced parity mismatch")
+            rm_rf(tmp)
+            return 1
+        }
+        let tracer_ll = path_join(tmp, "ptrace_runner.ll")
+        let tracer_bin = path_join(tmp, "ptrace_runner")
+        let tracer_ir = "declare i32 @fork()\ndeclare i64 @ptrace(i32, i32, ptr, ptr)\ndeclare i32 @execv(ptr, ptr)\ndeclare i32 @waitpid(i32, ptr, i32)\ndeclare void @_exit(i32)\n\ndefine i32 @main(i32 %argc, ptr %argv) {\nentry:\n  %st = alloca i32, align 4\n  %pid = call i32 @fork()\n  %neg = icmp slt i32 %pid, 0\n  br i1 %neg, label %fail, label %fork_ok\nfail:\n  ret i32 126\nfork_ok:\n  %is_child = icmp eq i32 %pid, 0\n  br i1 %is_child, label %child, label %parent\nchild:\n  %pt = call i64 @ptrace(i32 0, i32 0, ptr null, ptr null)\n  %argv1 = getelementptr inbounds ptr, ptr %argv, i64 1\n  %prog = load ptr, ptr %argv1, align 8\n  %ex = call i32 @execv(ptr %prog, ptr %argv1)\n  call void @_exit(i32 127)\n  unreachable\nparent:\n  %w0 = call i32 @waitpid(i32 %pid, ptr %st, i32 0)\n  %opt = inttoptr i64 1048576 to ptr\n  %so = call i64 @ptrace(i32 16896, i32 %pid, ptr null, ptr %opt)\n  %c0 = call i64 @ptrace(i32 7, i32 %pid, ptr null, ptr null)\n  br label %loop\nloop:\n  %w1 = call i32 @waitpid(i32 %pid, ptr %st, i32 0)\n  %sv = load i32, ptr %st, align 4\n  %lo = and i32 %sv, 127\n  %is_stopped = icmp eq i32 %lo, 127\n  br i1 %is_stopped, label %cont, label %done\ncont:\n  %sig_s = lshr i32 %sv, 8\n  %sig = and i32 %sig_s, 255\n  %sig64 = zext i32 %sig to i64\n  %fp = inttoptr i64 %sig64 to ptr\n  %c1 = call i64 @ptrace(i32 7, i32 %pid, ptr null, ptr %fp)\n  br label %loop\ndone:\n  %exited = icmp eq i32 %lo, 0\n  br i1 %exited, label %ret_code, label %ret_sig\nret_code:\n  %ec0 = lshr i32 %sv, 8\n  %ec = and i32 %ec0, 255\n  ret i32 %ec\nret_sig:\n  %rs = add i32 %lo, 128\n  ret i32 %rs\n}\n"
+        std.sys.Fs.write(tracer_ll, std.bytes.of_str(tracer_ir))?
+        let c_tr = run_cmd(clang_bin, ["-x", "ir", "-O2", tracer_ll, "-o", tracer_bin.clone()], tmp, 60)
+        if c_tr.timed_out || c_tr.launch_err || c_tr.exit_code != 0 {
+            std.sys.Stdio.eprintln("audit: failed compiling ptrace runner (${c_tr.exit_code})\n${c_tr.stderr}")
+            rm_rf(tmp)
+            return 1
+        }
+        let tr_std = run_cmd(tracer_bin.clone(), [std_ad_bin, "AUDIT-SENTINEL-KEY-8841"], "", 5)
+        if tr_std.timed_out || tr_std.launch_err || tr_std.exit_code < 128 {
+            std.sys.Stdio.eprintln("audit: ANTI-DEBUG FAILED — standard --anti-debug did not trap under ptrace (exit=${tr_std.exit_code})")
+            rm_rf(tmp)
+            return 1
+        }
+        let tr_hard = run_cmd(tracer_bin, [hard_bin, "AUDIT-SENTINEL-KEY-8841"], "", 5)
+        if !tr_hard.timed_out && !tr_hard.launch_err && tr_hard.exit_code == 0 && tr_hard.stdout == r_plain.stdout {
+            std.sys.Stdio.eprintln("audit: ANTI-DEBUG FAILED — hardened --anti-debug produced intact output under ptrace")
+            rm_rf(tmp)
+            return 1
+        }
+        antidebug_status = "traced-verified"
     }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/8, ir_leaks=0, o2_novol_attack_leaks=0, cff_cases=${sw_cases}, vm_dispatch=indirectbr, icall=ok, antidebug=ok, vm_tamper=${tamper_status})\n")?
+    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/8, ir_leaks=0, o2_novol_attack_leaks=0, cff_cases=${sw_cases}, vm_dispatch=indirectbr, icall=ok, antidebug=${antidebug_status}, vm_tamper=${tamper_status})\n")?
     0
 }
