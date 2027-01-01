@@ -488,6 +488,12 @@ priv fn emit_svm_cold_handlers(
     seed: str,
     fn_name: str,
     rtk: RtkTable,
+    chk_sym: str,
+    bc_sym: str,
+    num_words: u64,
+    brd_sym: str,
+    brd_len: u64,
+    text_verify_sym: str,
 ) {
     out.push("svm_ov:")
     if used_ov_kinds.is_empty() {
@@ -687,6 +693,19 @@ priv fn emit_svm_cold_handlers(
         out.push("  unreachable")
     } else {
         emit_svm_load_op(mut out, "%svc_a1", 1)
+        emit_vm_full_sweep(mut out, "svc_sw", chk_sym, bc_sym, num_words, brd_sym, brd_len, "%svm_civ", "%svm_cmul", "%svm_expchk", "%svc_swd")
+        if !text_verify_sym.is_empty() {
+            out.push("  %svc_txd = call fastcc i64 ${text_verify_sym}()")
+            out.push("  %svc_badv = or i64 %svc_swd, %svc_txd")
+        } else {
+            out.push("  %svc_badv = add i64 %svc_swd, 0")
+        }
+        out.push("  %svc_rk0 = load i64, ptr %svm_rk, align 8")
+        out.push("  %svc_rk1 = xor i64 %svc_rk0, %svc_badv")
+        out.push("  store i64 %svc_rk1, ptr %svm_rk, align 8")
+        out.push("  %svc_bad = icmp ne i64 %svc_badv, 0")
+        out.push("  br i1 %svc_bad, label %svm_tamper_exit, label %svm_call_go")
+        out.push("svm_call_go:")
         out.push("  switch i64 %svc_a1, label %svm_unreach [")
         let dci: u64 = 0
         while dci < direct_calls.len() {
@@ -794,7 +813,7 @@ priv fn emit_svm_cold_handlers(
 
 }
 
-priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmResult {
+priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_attr: str, text_verify_sym: str) -> VmResult {
     let header = lowered.header
     let ret_ty = lowered.ret_ty
     let ret_field_tys = lowered.ret_field_tys
@@ -997,7 +1016,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -
     vm_shuffle_strs(mut indbr_targets, seed, fn_name, "sindbr")
     let indbr_csv = std.text.join(indbr_targets, ", ")
 
-    let clean_hdr = vm_clean_and_rename_header(header, params)
+    let clean_hdr = ir_attach_section_attr(vm_clean_and_rename_header(header, params), sec_attr)
 
     let rtk = make_rtk_table(seed)
     let out: Vec<str> = []
@@ -1007,7 +1026,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -
     }
     out.push("${ht_sym} = internal global [64 x i64] zeroinitializer, align 8")
 
-    emit_vm_chk_fn(mut out, chk_sym)
+    emit_vm_chk_fn(mut out, chk_sym, sec_attr)
     emit_vm_ht_init_fn(mut out, init_sym, fn_name, ht_sym, ht_lbls, ht_key, ht_stride, seed, rtk, "shtfill")
 
     out.push(clean_hdr)
@@ -1048,7 +1067,14 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -
     emit_vm_unmask_i64(mut out, "%svm_rk0m", rk0_masked, seed, fn_name, 6, "%svm_kb1a", rtk.vals[vb1_0], "%svm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%svm_rm", reg_mask, seed, fn_name, 7, "%svm_kb1b", rtk.vals[vb1_1], "%svm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%svm_rms", reg_mask_stride, seed, fn_name, 8, "%svm_kb1a", rtk.vals[vb1_0], "%svm_kb2a", rtk.vals2[vb2_0])
-    emit_vm_unmask_i64(mut out, "%svm_htk", ht_key, seed, fn_name, 9, "%svm_kb1b", rtk.vals[vb1_1], "%svm_kb2a", rtk.vals2[vb2_0])
+    emit_vm_unmask_i64(mut out, "%svm_htk_raw", ht_key, seed, fn_name, 9, "%svm_kb1b", rtk.vals[vb1_1], "%svm_kb2a", rtk.vals2[vb2_0])
+    if !text_verify_sym.is_empty() {
+        out.push("  %svm_txd0 = call fastcc i64 ${text_verify_sym}()")
+        out.push("  %svm_htk = xor i64 %svm_htk_raw, %svm_txd0")
+    } else {
+        out.push("  %svm_txd0 = add i64 0, 0")
+        out.push("  %svm_htk = add i64 %svm_htk_raw, 0")
+    }
     emit_vm_unmask_i64(mut out, "%svm_hts", ht_stride, seed, fn_name, 10, "%svm_kb1a", rtk.vals[vb1_0], "%svm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%svm_dm", k_dm, seed, fn_name, 11, "%svm_kb1b", rtk.vals[vb1_1], "%svm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%svm_ds", k_ds, seed, fn_name, 12, "%svm_kb1a", rtk.vals[vb1_0], "%svm_kb2a", rtk.vals2[vb2_0])
@@ -1068,10 +1094,11 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -
     out.push("  %svm_chk1 = call fastcc i64 ${chk_sym}(ptr ${bc_sym}, i64 ${num_words}, i64 %svm_civ, i64 %svm_cmul)")
     if !br_deltas.is_empty() {
         out.push("  %svm_chk = call fastcc i64 ${chk_sym}(ptr ${brd_sym}, i64 ${br_deltas.len()}, i64 %svm_chk1, i64 %svm_cmul)")
-        out.push("  %svm_rk0 = xor i64 %svm_rk0m, %svm_chk")
+        out.push("  %svm_rk0_p = xor i64 %svm_rk0m, %svm_chk")
     } else {
-        out.push("  %svm_rk0 = xor i64 %svm_rk0m, %svm_chk1")
+        out.push("  %svm_rk0_p = xor i64 %svm_rk0m, %svm_chk1")
     }
+    out.push("  %svm_rk0 = xor i64 %svm_rk0_p, %svm_txd0")
     out.push("  store i64 %svm_rk0, ptr %svm_rk, align 8")
 
     let reg_cur: u64 = 0
@@ -1459,18 +1486,31 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -
     emit_svm_threaded_dispatch(mut out, "sdt_s51", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
-    emit_svm_cold_handlers(mut out, mut relay_seq, n_regs, used_ov_kinds, has_mem_load, has_mem_store, used_f64_subops, used_f32_subops, used_fcmp_keys, used_fconv_kinds, direct_calls, trap_calls, seed, fn_name, rtk)
+    emit_svm_cold_handlers(mut out, mut relay_seq, n_regs, used_ov_kinds, has_mem_load, has_mem_store, used_f64_subops, used_f32_subops, used_fcmp_keys, used_fconv_kinds, direct_calls, trap_calls, seed, fn_name, rtk, chk_sym, bc_sym, num_words, brd_sym, br_deltas.len(), text_verify_sym)
 
     out.push("svm_ret_op:")
     emit_svm_acc_load(mut out, "%srt_v", "srt_l")
-    out.push("  store i64 %srt_v, ptr %svm_ret, align 8")
     emit_vm_full_sweep(mut out, "srt_sw", chk_sym, bc_sym, num_words, brd_sym, br_deltas.len(), "%svm_civ", "%svm_cmul", "%svm_expchk", "%srt_swd")
-    out.push("  %srt_bad = icmp ne i64 %srt_swd, 0")
+    if !text_verify_sym.is_empty() {
+        out.push("  %srt_txd = call fastcc i64 ${text_verify_sym}()")
+        out.push("  %srt_all = or i64 %srt_swd, %srt_txd")
+    } else {
+        out.push("  %srt_all = add i64 %srt_swd, 0")
+    }
+    out.push("  %srt_vm = xor i64 %srt_v, %srt_all")
+    out.push("  store i64 %srt_vm, ptr %svm_ret, align 8")
+    out.push("  %srt_bad = icmp ne i64 %srt_all, 0")
     out.push("  br i1 %srt_bad, label %svm_tamper_exit, label %svm_exit")
 
     out.push("svm_retv_op:")
     emit_vm_full_sweep(mut out, "srtv_sw", chk_sym, bc_sym, num_words, brd_sym, br_deltas.len(), "%svm_civ", "%svm_cmul", "%svm_expchk", "%srtv_swd")
-    out.push("  %srtv_bad = icmp ne i64 %srtv_swd, 0")
+    if !text_verify_sym.is_empty() {
+        out.push("  %srtv_txd = call fastcc i64 ${text_verify_sym}()")
+        out.push("  %srtv_all = or i64 %srtv_swd, %srtv_txd")
+    } else {
+        out.push("  %srtv_all = add i64 %srtv_swd, 0")
+    }
+    out.push("  %srtv_bad = icmp ne i64 %srtv_all, 0")
     out.push("  br i1 %srtv_bad, label %svm_tamper_exit, label %svm_exit")
 
     out.push("svm_unreach:")

@@ -16,10 +16,11 @@ priv fn at_avalanche_fold(acc_in: u64, words: Vec<u64>, mul_k: u64) -> u64 {
     acc
 }
 
-priv fn emit_at_checksum_fn(tag: str) -> (Vec<str>, str) {
+priv fn emit_at_checksum_fn(tag: str, sec_attr: str) -> (Vec<str>, str) {
     let sym = "@_curdle_at_chk_${tag}"
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
     let out: Vec<str> = []
-    out.push("define internal fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {")
+    out.push("define internal fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline${sec_part} {")
     out.push("entry:")
     out.push("  %ip = alloca i64, align 8")
     out.push("  %ap = alloca i64, align 8")
@@ -900,11 +901,13 @@ priv fn emit_icall_table_and_helpers(
     seed: str,
     rtk: RtkTable,
     used_callees: Vec<str>,
+    sec_attr: str,
 ) -> (Vec<str>, str) {
     let out: Vec<str> = []
     if used_callees.is_empty() {
         return (out, "")
     }
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
     let tag = rtk.tag
     let k = used_callees.len()
     let tbl_sym = "@_curdle_icall_${tag}"
@@ -941,7 +944,7 @@ priv fn emit_icall_table_and_helpers(
     out.push("  ret void")
     out.push("}")
 
-    out.push("define internal fastcc ptr ${get_sym}(i64 %enc_idx) noinline {")
+    out.push("define internal fastcc ptr ${get_sym}(i64 %enc_idx) noinline${sec_part} {")
     out.push("entry:")
     out.push("  %rdy = load atomic i8, ptr ${ready_sym} acquire, align 1")
     out.push("  %need = icmp ne i8 %rdy, 2")

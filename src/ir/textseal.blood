@@ -1,0 +1,227 @@
+namespace curdle
+
+priv struct TextSealParams {
+    pub tag: str,
+    pub magic0: u64,
+    pub magic1: u64,
+    pub seal_k0: u64,
+    pub seal_k1: u64,
+    pub seal_k2: u64,
+    pub text_iv: u64,
+    pub text_mul: u64,
+}
+
+priv fn make_text_seal_params(seed: str) -> TextSealParams {
+    let rtk = make_rtk_table(seed)
+    TextSealParams {
+        tag: rtk.tag,
+        magic0: derive_u64_mask(seed, "textseal:m0", 0) | 1,
+        magic1: derive_u64_mask(seed, "textseal:m1", 1) | 1,
+        seal_k0: derive_u64_mask(seed, "textseal:k0", 2) | 1,
+        seal_k1: derive_u64_mask(seed, "textseal:k1", 3) | 1,
+        seal_k2: derive_u64_mask(seed, "textseal:k2", 4) | 1,
+        text_iv: derive_u64_mask(seed, "textseal:iv", 5) | 1,
+        text_mul: derive_u64_mask(seed, "textseal:mul", 6) | 1,
+    }
+}
+
+priv fn text_seal_avalanche(data: [u8], iv: u64, mul_k: u64) -> u64 {
+    let acc = iv
+    let n = data.len()
+    let i: u64 = 0
+    while i + 8 <= n {
+        let w: u64 = data[i].to_u64()
+            | (data[i + 1].to_u64() << 8)
+            | (data[i + 2].to_u64() << 16)
+            | (data[i + 3].to_u64() << 24)
+            | (data[i + 4].to_u64() << 32)
+            | (data[i + 5].to_u64() << 40)
+            | (data[i + 6].to_u64() << 48)
+            | (data[i + 7].to_u64() << 56)
+        let x0 = acc ^ w
+        let x1 = x0 ^ (x0 >> 29)
+        let a1 = x1.wrapping_mul(mul_k)
+        acc = a1 ^ (a1 >> 33)
+        i += 8
+    }
+    while i < n {
+        let b = data[i].to_u64()
+        let x0 = acc ^ b
+        let x1 = x0 ^ (x0 >> 29)
+        let a1 = x1.wrapping_mul(mul_k)
+        acc = a1 ^ (a1 >> 33)
+        i += 1
+    }
+    acc
+}
+
+priv fn text_section_attr(target_os: str, seal_text: bool) -> str {
+    if !seal_text {
+        return ""
+    }
+    if target_os == "linux" {
+        return "section \"curdle_x\""
+    }
+    if target_os == "macos" {
+        return "section \"__TEXT,__curdle_x,regular,pure_instructions\""
+    }
+    if target_os == "windows" {
+        return "section \".curdx$$m\""
+    }
+    ""
+}
+
+priv fn ir_attach_section_attr(header: str, sec_attr: str) -> str {
+    if sec_attr.is_empty() {
+        return header.clone()
+    }
+    let at_pos = header.find("@") catch { NotFound => return header.clone() }
+    let lp = header.find_from("(", at_pos) catch { NotFound => return header.clone() }
+    let .Some(rp) = vm_find_matching_paren(header, lp) else {
+        return header.clone()
+    }
+    let tail = header[(rp + 1)..header.len()]
+    if line_contains_word_outside_quotes(tail, "section") || line_contains_word_outside_quotes(tail, "comdat") {
+        return header.clone()
+    }
+    let brace = tail.len()
+    let bi = tail.len()
+    while bi > 0 {
+        bi -= 1
+        if tail.byte(bi) == '{' {
+            brace = bi
+            break
+        }
+    }
+    if brace == tail.len() {
+        return header.clone()
+    }
+    let ins_at = brace
+    let cut_markers: Vec<str> = [" gc ", " prefix ", " prologue ", " personality ", " !"]
+    for cm in cut_markers {
+        let pos = tail.find(cm) catch { NotFound => ins_at }
+        if pos < ins_at {
+            ins_at = pos
+        }
+    }
+    let abs_ins = rp + 1 + ins_at
+    let left = header[0..abs_ins].trim_end()
+    let right = header[abs_ins..header.len()].trim_start()
+    "${left} ${sec_attr} ${right}"
+}
+
+priv fn emit_text_seal_and_verify_ir(
+    seed: str,
+    target_os: str,
+    seal_text: bool,
+) -> (Vec<str>, str) {
+    let sec_attr = text_section_attr(target_os, seal_text)
+    if sec_attr.is_empty() {
+        return ([], "")
+    }
+    let p = make_text_seal_params(seed)
+    let seal_sym = "@_curdle_text_seal_${p.tag}"
+    let verify_sym = "@_curdle_text_verify_${p.tag}"
+    let out: Vec<str> = []
+
+    if target_os == "windows" {
+        out.push("$$_curdle_text_seal_${p.tag} = comdat any")
+        out.push("${seal_sym} = linkonce_odr hidden global [4 x i64] [ i64 ${p.magic0.to_i64()}, i64 ${p.magic1.to_i64()}, i64 0, i64 0 ], comdat, align 8")
+        out.push("$$__curdle_x_start = comdat any")
+        out.push("define linkonce_odr hidden i64 @__curdle_x_start() optnone noinline section \".curdx$$a\" comdat align 1 {")
+        out.push("entry:")
+        out.push("  %v = load volatile i64, ptr ${seal_sym}, align 8")
+        out.push("  ret i64 %v")
+        out.push("}")
+    } else {
+        out.push("${seal_sym} = linkonce_odr hidden global [4 x i64] [ i64 ${p.magic0.to_i64()}, i64 ${p.magic1.to_i64()}, i64 0, i64 0 ], align 8")
+        if target_os == "linux" {
+            out.push("@__start_curdle_x = external hidden global i8")
+        } else {
+            out.push("@\"\\01section$$start$$__TEXT$$__curdle_x\" = external hidden global i8")
+        }
+    }
+
+    let start_sym = if target_os == "linux" {
+        "@__start_curdle_x"
+    } else if target_os == "macos" {
+        "@\"\\01section$$start$$__TEXT$$__curdle_x\""
+    } else {
+        "@__curdle_x_start"
+    }
+
+    let sealed_m0 = p.magic0 ^ p.seal_k0
+    let sealed_m1 = p.magic1 ^ p.seal_k2
+
+    out.push("define internal fastcc i64 ${verify_sym}() optnone noinline ${sec_attr} {")
+    out.push("entry:")
+    out.push("  %ip = alloca i64, align 8")
+    out.push("  %ap = alloca i64, align 8")
+    out.push("  %p0 = getelementptr inbounds [4 x i64], ptr ${seal_sym}, i64 0, i64 0")
+    out.push("  %p1 = getelementptr inbounds [4 x i64], ptr ${seal_sym}, i64 0, i64 1")
+    out.push("  %p2 = getelementptr inbounds [4 x i64], ptr ${seal_sym}, i64 0, i64 2")
+    out.push("  %p3 = getelementptr inbounds [4 x i64], ptr ${seal_sym}, i64 0, i64 3")
+    out.push("  %s0 = load volatile i64, ptr %p0, align 8")
+    out.push("  %s1 = load volatile i64, ptr %p1, align 8")
+    out.push("  %s2 = load volatile i64, ptr %p2, align 8")
+    out.push("  %s3 = load volatile i64, ptr %p3, align 8")
+    out.push("  %dm0 = xor i64 %s0, ${sealed_m0.to_i64()}")
+    out.push("  %dm1 = xor i64 %s1, ${sealed_m1.to_i64()}")
+    out.push("  %bad_m = or i64 %dm0, %dm1")
+    out.push("  %exp_h = xor i64 %s2, ${p.seal_k0.to_i64()}")
+    out.push("  %clen = xor i64 %s3, ${p.seal_k1.to_i64()}")
+    out.push("  %m_bad = icmp ne i64 %bad_m, 0")
+    out.push("  %l_zero = icmp eq i64 %clen, 0")
+    out.push("  %hdr_bad = or i1 %m_bad, %l_zero")
+    out.push("  br i1 %hdr_bad, label %fail_hdr, label %start_hash")
+    out.push("fail_hdr:")
+    out.push("  %fp = or i64 %bad_m, 1")
+    out.push("  ret i64 %fp")
+    out.push("start_hash:")
+    out.push("  store i64 0, ptr %ip, align 8")
+    out.push("  store i64 ${p.text_iv.to_i64()}, ptr %ap, align 8")
+    out.push("  br label %loop8")
+    out.push("loop8:")
+    out.push("  %i8 = load i64, ptr %ip, align 8")
+    out.push("  %i8n = add i64 %i8, 8")
+    out.push("  %ok8 = icmp ule i64 %i8n, %clen")
+    out.push("  br i1 %ok8, label %body8, label %loop1")
+    out.push("body8:")
+    out.push("  %bp8 = getelementptr inbounds i8, ptr ${start_sym}, i64 %i8")
+    out.push("  %w8 = load volatile i64, ptr %bp8, align 1")
+    out.push("  %a8_0 = load i64, ptr %ap, align 8")
+    out.push("  %x8_0 = xor i64 %a8_0, %w8")
+    out.push("  %x8_s = lshr i64 %x8_0, 29")
+    out.push("  %x8_1 = xor i64 %x8_0, %x8_s")
+    out.push("  %a8_1 = mul i64 %x8_1, ${p.text_mul.to_i64()}")
+    out.push("  %a8_s = lshr i64 %a8_1, 33")
+    out.push("  %a8_2 = xor i64 %a8_1, %a8_s")
+    out.push("  store i64 %a8_2, ptr %ap, align 8")
+    out.push("  store i64 %i8n, ptr %ip, align 8")
+    out.push("  br label %loop8")
+    out.push("loop1:")
+    out.push("  %i1 = load i64, ptr %ip, align 8")
+    out.push("  %ok1 = icmp ult i64 %i1, %clen")
+    out.push("  br i1 %ok1, label %body1, label %done")
+    out.push("body1:")
+    out.push("  %bp1 = getelementptr inbounds i8, ptr ${start_sym}, i64 %i1")
+    out.push("  %b1 = load volatile i8, ptr %bp1, align 1")
+    out.push("  %w1 = zext i8 %b1 to i64")
+    out.push("  %a1_0 = load i64, ptr %ap, align 8")
+    out.push("  %x1_0 = xor i64 %a1_0, %w1")
+    out.push("  %x1_s = lshr i64 %x1_0, 29")
+    out.push("  %x1_1 = xor i64 %x1_0, %x1_s")
+    out.push("  %a1_1 = mul i64 %x1_1, ${p.text_mul.to_i64()}")
+    out.push("  %a1_s = lshr i64 %a1_1, 33")
+    out.push("  %a1_2 = xor i64 %a1_1, %a1_s")
+    out.push("  store i64 %a1_2, ptr %ap, align 8")
+    out.push("  %ni1 = add i64 %i1, 1")
+    out.push("  store i64 %ni1, ptr %ip, align 8")
+    out.push("  br label %loop1")
+    out.push("done:")
+    out.push("  %fin = load i64, ptr %ap, align 8")
+    out.push("  %diff = xor i64 %fin, %exp_h")
+    out.push("  ret i64 %diff")
+    out.push("}")
+    (out, verify_sym)
+}

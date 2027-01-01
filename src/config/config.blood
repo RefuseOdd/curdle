@@ -1,6 +1,6 @@
 namespace curdle
 
-pub const CURDLE_VERSION: str = "0.5.7"
+pub const CURDLE_VERSION: str = "0.5.8"
 
 @derive(std.Eq, Copy)
 pub enum VmIsa {
@@ -59,6 +59,7 @@ pub struct CurdleConfig {
     pub rename_pub: bool,
     pub encrypt_strings: bool,
     pub anti_debug: bool,
+    pub seal_text: bool,
     pub vm_isa: VmIsa,
     pub exclude: Vec<str>,
     pub protect_functions: Vec<str>,
@@ -90,6 +91,7 @@ pub fn default_config() -> CurdleConfig {
         rename_pub: false,
         encrypt_strings: true,
         anti_debug: false,
+        seal_text: false,
         vm_isa: .Auto,
         exclude: default_excludes(),
         protect_functions: [],

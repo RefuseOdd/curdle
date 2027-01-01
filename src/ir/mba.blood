@@ -36,6 +36,8 @@ priv fn format_rtk_globals_and_ctor(
     extra_tables: Vec<TamperTable>,
     ad_check_sym: str,
     ad_trap_on_detect: bool,
+    text_verify_sym: str,
+    sec_attr: str,
 ) -> (Vec<str>, str) {
     let tag = rtk.tag
     let rta_sym = "@_curdle_rta_${tag}"
@@ -84,7 +86,8 @@ priv fn format_rtk_globals_and_ctor(
     for tbl in extra_tables {
         at_exp = at_avalanche_fold(at_exp, tbl.words, at_mul)
     }
-    let (at_fn_lines, at_chk_sym) = emit_at_checksum_fn(tag)
+    let (at_fn_lines, at_chk_sym) = emit_at_checksum_fn(tag, sec_attr)
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
 
     let out: Vec<str> = []
     out.push("${rtk.sym} = internal global [8 x i64] zeroinitializer, align 8")
@@ -97,7 +100,7 @@ priv fn format_rtk_globals_and_ctor(
     for afl in at_fn_lines {
         out.push(afl.clone())
     }
-    out.push("define internal void ${ctor_sym}() optnone noinline cold {")
+    out.push("define internal void ${ctor_sym}() optnone noinline cold${sec_part} {")
     out.push("entry:")
     out.push("  %i_p = alloca i64, align 8")
     out.push("  %acc_p = alloca i64, align 8")
@@ -169,9 +172,15 @@ priv fn format_rtk_globals_and_ctor(
             out.push("  unreachable")
             out.push("ad_ok:")
         }
-        out.push("  %poison = or i64 %at_diff, %ad_diff")
+        out.push("  %poison0 = or i64 %at_diff, %ad_diff")
     } else {
-        out.push("  %poison = add i64 %at_diff, 0")
+        out.push("  %poison0 = add i64 %at_diff, 0")
+    }
+    if !text_verify_sym.is_empty() {
+        out.push("  %tx_diff = call fastcc i64 ${text_verify_sym}()")
+        out.push("  %poison = or i64 %poison0, %tx_diff")
+    } else {
+        out.push("  %poison = add i64 %poison0, 0")
     }
     out.push("  store i64 0, ptr %i_p, align 8")
     out.push("  br label %at_loop")
@@ -201,7 +210,7 @@ priv fn format_rtk_globals_and_ctor(
     out.push("}")
 
     let init2_iv = derive_u64_mask(seed, "rtk2:iv", 0) | 1
-    out.push("define internal void ${init2_sym}() optnone noinline cold {")
+    out.push("define internal void ${init2_sym}() optnone noinline cold${sec_part} {")
     out.push("entry:")
     out.push("  %j_p = alloca i64, align 8")
     out.push("  %a2_p = alloca i64, align 8")
@@ -242,9 +251,15 @@ priv fn format_rtk_globals_and_ctor(
     out.push("  %at2_diff = xor i64 ${prev_at2}, ${at_exp.to_i64()}")
     if !ad_check_sym.is_empty() {
         out.push("  %ad2_diff = call fastcc i64 ${ad_check_sym}()")
-        out.push("  %p2_val = or i64 %at2_diff, %ad2_diff")
+        out.push("  %p2_val0 = or i64 %at2_diff, %ad2_diff")
     } else {
-        out.push("  %p2_val = add i64 %at2_diff, 0")
+        out.push("  %p2_val0 = add i64 %at2_diff, 0")
+    }
+    if !text_verify_sym.is_empty() {
+        out.push("  %tx2_diff = call fastcc i64 ${text_verify_sym}()")
+        out.push("  %p2_val = or i64 %p2_val0, %tx2_diff")
+    } else {
+        out.push("  %p2_val = add i64 %p2_val0, 0")
     }
     out.push("  store i64 0, ptr %j_p, align 8")
     out.push("  store i64 ${init2_iv.to_i64()}, ptr %a2_p, align 8")
@@ -1956,7 +1971,7 @@ test "hides i8, i16, and user call argument constants" {
 test "startup RTK constructor derives keys from zeroinitializer and encoded shares" {
     let rtk = make_rtk_table("rtk-unit-seed")
     assert rtk.vals.len() == 8
-    let (lines, ctor) = format_rtk_globals_and_ctor("rtk-unit-seed", rtk, [], [], "", false)
+    let (lines, ctor) = format_rtk_globals_and_ctor("rtk-unit-seed", rtk, [], [], "", false, "", "")
     let txt = std.text.join(lines, "\n")
     assert ctor.starts_with("@_curdle_rtk_init_")
     assert txt.contains("= internal global [8 x i64] zeroinitializer, align 8")

@@ -311,6 +311,7 @@ priv fn run_curdle_build(
     overrides.push((ENV_VM_FUNCS, std.text.join(cfg.vm_functions, ",")))
     overrides.push((ENV_PROTECT_FUNCS, std.text.join(cfg.protect_functions, ",")))
     overrides.push((ENV_ANTI_DEBUG, if cfg.anti_debug { "1" } else { "0" }))
+    overrides.push((ENV_SEAL_TEXT, if cfg.preset != .Noop { "1" } else { "0" }))
     overrides.push((ENV_VM_ISA, vm_isa_name(cfg.vm_isa)))
     overrides.push((ENV_PKG_NAME, pkg_name_detected.clone()))
     if std.sys.Fs.exists("curdle.toml")? {
@@ -380,6 +381,11 @@ priv fn run_curdle_build(
             }
             if !staged_out.is_empty() && !final_output.is_empty() {
                 let _ = std.sys.Fs.copy_file(staged_out, final_output)?
+            }
+            let (_, seal_err) = seal_binary_file(final_output, seed)?
+            if !seal_err.is_empty() {
+                std.sys.Stdio.eprintln("curdle build: text seal failed: ${seal_err}")
+                return 1
             }
             let bin_bytes = std.sys.Fs.read(final_output)?
             let out_size = bin_bytes.len()

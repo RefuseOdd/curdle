@@ -248,6 +248,140 @@ priv fn flip_first_vmbc_bit(ir: str) -> Option<str> {
     flip_nth_vmbc_bit(ir, 0)
 }
 
+priv fn audit_read_u16_le(buf: [u8], off: u64) -> Option<u64> {
+    if off + 2 > buf.len() {
+        return .None
+    }
+    .Some(buf[off].to_u64() | (buf[off + 1].to_u64() << 8))
+}
+
+priv fn audit_read_u32_le(buf: [u8], off: u64) -> Option<u64> {
+    if off + 4 > buf.len() {
+        return .None
+    }
+    .Some(
+        buf[off].to_u64()
+            | (buf[off + 1].to_u64() << 8)
+            | (buf[off + 2].to_u64() << 16)
+            | (buf[off + 3].to_u64() << 24),
+    )
+}
+
+priv fn audit_read_u64_le(buf: [u8], off: u64) -> Option<u64> {
+    if off + 8 > buf.len() {
+        return .None
+    }
+    .Some(
+        buf[off].to_u64()
+            | (buf[off + 1].to_u64() << 8)
+            | (buf[off + 2].to_u64() << 16)
+            | (buf[off + 3].to_u64() << 24)
+            | (buf[off + 4].to_u64() << 32)
+            | (buf[off + 5].to_u64() << 40)
+            | (buf[off + 6].to_u64() << 48)
+            | (buf[off + 7].to_u64() << 56),
+    )
+}
+
+priv fn audit_match_cstr(buf: [u8], off: u64, max_len: u64, name: str) -> bool {
+    let nlen = name.len()
+    if off + nlen > buf.len() || nlen > max_len {
+        return false
+    }
+    let i: u64 = 0
+    while i < nlen {
+        if buf[off + i] != name.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    if nlen == max_len {
+        return true
+    }
+    off + nlen < buf.len() && buf[off + nlen] == 0
+}
+
+priv fn audit_find_curdle_x_section(buf: [u8]) -> Option<(u64, u64)> {
+    if buf.len() >= 64 && buf[0] == 127 && buf[1] == 69 && buf[2] == 76 && buf[3] == 70 && buf[4] == 2 && buf[5] == 1 {
+        let .Some(shoff) = audit_read_u64_le(buf, 40) else { return .None }
+        let .Some(shentsize) = audit_read_u16_le(buf, 58) else { return .None }
+        let .Some(shnum) = audit_read_u16_le(buf, 60) else { return .None }
+        let .Some(shstrndx) = audit_read_u16_le(buf, 62) else { return .None }
+        if shoff > 0 && shentsize >= 64 && shstrndx < shnum {
+            let str_ent = shoff + shstrndx * shentsize
+            let .Some(str_off) = audit_read_u64_le(buf, str_ent + 24) else { return .None }
+            let .Some(str_sz) = audit_read_u64_le(buf, str_ent + 32) else { return .None }
+            let si: u64 = 0
+            while si < shnum {
+                let ent = shoff + si * shentsize
+                let .Some(sh_name) = audit_read_u32_le(buf, ent) else { return .None }
+                if sh_name < str_sz && audit_match_cstr(buf, str_off + sh_name, str_sz - sh_name, "curdle_x") {
+                    let .Some(sec_off) = audit_read_u64_le(buf, ent + 24) else { return .None }
+                    let .Some(sec_sz) = audit_read_u64_le(buf, ent + 32) else { return .None }
+                    if sec_sz > 0 && sec_off + sec_sz <= buf.len() {
+                        return .Some((sec_off, sec_sz))
+                    }
+                }
+                si += 1
+            }
+        }
+        return .None
+    }
+    if buf.len() >= 32 && (audit_read_u32_le(buf, 0) ?? 0) == 0xfeedfacf {
+        let .Some(ncmds) = audit_read_u32_le(buf, 16) else { return .None }
+        let off: u64 = 32
+        let ci: u64 = 0
+        while ci < ncmds {
+            let .Some(cmd) = audit_read_u32_le(buf, off) else { return .None }
+            let .Some(cmdsize) = audit_read_u32_le(buf, off + 4) else { return .None }
+            if cmdsize < 8 || off + cmdsize > buf.len() {
+                return .None
+            }
+            if cmd == 25 && cmdsize >= 72 && audit_match_cstr(buf, off + 8, 16, "__TEXT") {
+                let .Some(nsects) = audit_read_u32_le(buf, off + 64) else { return .None }
+                let si: u64 = 0
+                while si < nsects {
+                    let s_off = off + 72 + si * 80
+                    if s_off + 80 <= off + cmdsize && audit_match_cstr(buf, s_off, 16, "__curdle_x") {
+                        let .Some(sec_sz) = audit_read_u64_le(buf, s_off + 40) else { return .None }
+                        let .Some(sec_off) = audit_read_u32_le(buf, s_off + 48) else { return .None }
+                        if sec_sz > 0 && sec_off + sec_sz <= buf.len() {
+                            return .Some((sec_off, sec_sz))
+                        }
+                    }
+                    si += 1
+                }
+            }
+            off += cmdsize
+            ci += 1
+        }
+        return .None
+    }
+    if buf.len() >= 64 && buf[0] == 77 && buf[1] == 90 {
+        let .Some(pe_off) = audit_read_u32_le(buf, 60) else { return .None }
+        if pe_off + 24 <= buf.len() && buf[pe_off] == 80 && buf[pe_off + 1] == 69 && buf[pe_off + 2] == 0 && buf[pe_off + 3] == 0 {
+            let .Some(num_secs) = audit_read_u16_le(buf, pe_off + 6) else { return .None }
+            let .Some(opt_sz) = audit_read_u16_le(buf, pe_off + 20) else { return .None }
+            let sec_tab = pe_off + 24 + opt_sz
+            let si: u64 = 0
+            while si < num_secs {
+                let ent = sec_tab + si * 40
+                if ent + 40 <= buf.len() && audit_match_cstr(buf, ent, 8, ".curdx") {
+                    let .Some(virt_sz) = audit_read_u32_le(buf, ent + 8) else { return .None }
+                    let .Some(raw_sz) = audit_read_u32_le(buf, ent + 16) else { return .None }
+                    let .Some(raw_ptr) = audit_read_u32_le(buf, ent + 20) else { return .None }
+                    let eff_len = if virt_sz > 0 && virt_sz < raw_sz { virt_sz } else { raw_sz }
+                    if eff_len > 0 && raw_ptr + eff_len <= buf.len() {
+                        return .Some((raw_ptr, eff_len))
+                    }
+                }
+                si += 1
+            }
+        }
+    }
+    .None
+}
+
 pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let curdle = ""
     let seed = "a1b2c3d4e5f60718"
@@ -325,6 +459,38 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     let plain_bytes = std.sys.Fs.read(plain_bin)?
     let hard_bytes = std.sys.Fs.read(hard_bin)?
+
+    let .Some((cx_off, cx_sz)) = audit_find_curdle_x_section(hard_bytes.view_of()) else {
+        std.sys.Stdio.eprintln("audit: missing sealed curdle_x executable section in hardened binary")
+        rm_rf(tmp)
+        return 1
+    }
+    if cx_sz < 512 {
+        std.sys.Stdio.eprintln("audit: curdle_x executable section unexpectedly small (${cx_sz}B)")
+        rm_rf(tmp)
+        return 1
+    }
+    let text_seal_status = "sealed(${cx_sz}B)"
+    if is_windows() || is_file_path("/proc/self/status") {
+        let tt_bin = path_join(tmp, "sentinel_text_tamper${ext}")
+        let _ = std.sys.Fs.copy_file(hard_bin, tt_bin)?
+        let patched_bin = std.sys.Fs.read(tt_bin)?
+        let flip_pos = cx_off + (cx_sz / 2)
+        patched_bin[flip_pos] = patched_bin[flip_pos] ^ 1u8
+        std.sys.Fs.write(tt_bin, patched_bin)?
+        let r_tt = run_cmd(tt_bin, ["AUDIT-SENTINEL-KEY-8841"], "", 5)
+        if r_tt.launch_err {
+            std.sys.Stdio.eprintln("audit: failed launching native .text tamper probe")
+            rm_rf(tmp)
+            return 1
+        }
+        if !r_tt.timed_out && r_tt.exit_code == 0 && r_tt.stdout == r_plain.stdout {
+            std.sys.Stdio.eprintln("audit: NATIVE .text TAMPER FAILED — 1-bit patch in curdle_x produced intact output")
+            rm_rf(tmp)
+            return 1
+        }
+        text_seal_status = "1bit-patched-caught(${cx_sz}B)"
+    }
 
     let c64s: Vec<u64> = [0x4a5b6c7d1e2f3a4b, 0x3141592653589793, 0x5f6e7d8c9b0a1c2d]
     let c32s: Vec<u64> = [0x2b3c4d5e, 0x19283746, 0x27182818, 0x3e4d5c6b]
@@ -616,7 +782,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             }
 
             let vm_if_in = path_join(tmp, "vm_if_in.ll")
-            let vm_if_src = "declare void @mid_patch()\ndefine i64 @blood$$audit_audit.vmloop$$5(i64 %n) {\nentry_alloca:\n  %i = alloca i64, align 8\n  %acc = alloca i64, align 8\n  store i64 0, ptr %i, align 8\n  store i64 0, ptr %acc, align 8\n  br label %bb_loop\nbb_loop:\n  %iv = load i64, ptr %i, align 8\n  %c = icmp slt i64 %iv, %n\n  br i1 %c, label %bb_body, label %bb_done\nbb_body:\n  call void @mid_patch()\n  %a0 = load i64, ptr %acc, align 8\n  %x = xor i64 %iv, 12345\n  %a1 = add i64 %a0, %x\n  store i64 %a1, ptr %acc, align 8\n  %ni = add i64 %iv, 1\n  store i64 %ni, ptr %i, align 8\n  br label %bb_loop\nbb_done:\n  %res = load i64, ptr %acc, align 8\n  ret i64 %res\n}\n"
+            let vm_if_src = "declare void @mid_patch()\ndefine i64 @blood$$audit_audit.vmloop$$5(i64 %n) {\nentry_alloca:\n  %i = alloca i64, align 8\n  %acc = alloca i64, align 8\n  store i64 0, ptr %i, align 8\n  store i64 0, ptr %acc, align 8\n  br label %bb_loop\nbb_loop:\n  %iv = load i64, ptr %i, align 8\n  %c = icmp slt i64 %iv, %n\n  br i1 %c, label %bb_body, label %bb_done\nbb_body:\n  %is0 = icmp eq i64 %iv, 0\n  br i1 %is0, label %bb_patch, label %bb_cont\nbb_patch:\n  call void @mid_patch()\n  br label %bb_cont\nbb_cont:\n  %a0 = load i64, ptr %acc, align 8\n  %x = xor i64 %iv, 12345\n  %a1 = add i64 %a0, %x\n  store i64 %a1, ptr %acc, align 8\n  %ni = add i64 %iv, 1\n  store i64 %ni, ptr %i, align 8\n  br label %bb_loop\nbb_done:\n  %res = load i64, ptr %acc, align 8\n  ret i64 %res\n}\n"
             std.sys.Fs.write(vm_if_in, std.bytes.of_str(vm_if_src))?
             let isa_modes: Vec<str> = ["reg", "stack"]
             for isa_m in isa_modes {
@@ -725,7 +891,50 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                     fi_p += 1
                 }
             }
-            tamper_status = "1bit-trapped-i64+i1+cross-at+full-inflight-o2(reg+stack)"
+            let eff_in = path_join(tmp, "vm_eff_in.ll")
+            let eff_src = "declare void @mid_patch()\ndeclare void @side_effect(i64)\ndefine i64 @blood$$audit_audit.effvm$$6(i64 %n) {\nentry:\n  call void @mid_patch()\n  %v = add i64 %n, 4200\n  call void @side_effect(i64 %v)\n  ret i64 %v\n}\n"
+            std.sys.Fs.write(eff_in, std.bytes.of_str(eff_src))?
+            for isa_e in isa_modes {
+                let eff_out = path_join(tmp, "vm_eff_${isa_e}_out.ll")
+                let r_eff_ir = run_cmd(curdle, ["ir", eff_in.clone(), "--preset", "hardened", "--vm", "effvm", "--vm-isa", isa_e.clone(), "--seed", seed.clone(), "-o", eff_out.clone()], tmp, 60)
+                if r_eff_ir.timed_out || r_eff_ir.launch_err || r_eff_ir.exit_code != 0 {
+                    std.sys.Stdio.eprintln("audit: curdle ir failed on pre-call probe (${isa_e})")
+                    rm_rf(tmp)
+                    return 1
+                }
+                let eff_txt = std.sys.Fs.read_text(eff_out) catch { _ => "" }
+                let ebc_pos = eff_txt.find("@_curdle_vmbc_") catch { NotFound => 0 }
+                if ebc_pos == 0 || ebc_pos + 30 > eff_txt.len() {
+                    std.sys.Stdio.eprintln("audit: missing @_curdle_vmbc_ in pre-call probe (${isa_e})")
+                    rm_rf(tmp)
+                    return 1
+                }
+                let ebc_sym = eff_txt[ebc_pos..(ebc_pos + 30)]
+                let ebc_eol = eff_txt.find_from("\n", ebc_pos) catch { NotFound => eff_txt.len() }
+                let ebc_line = eff_txt[ebc_pos..ebc_eol]
+                let elb = ebc_line.find("[") catch { NotFound => 0 }
+                let exp = ebc_line.find_from(" x i64]", elb) catch { NotFound => 0 }
+                let enw = if elb > 0 && exp > elb + 1 { std.num.parse_u64(ebc_line[(elb + 1)..exp].trim()) catch { _ => 4 } } else { 4 }
+                let emid = enw / 2
+                let eff_clean = eff_txt.replace("declare void @mid_patch()\n", "").replace("declare void @side_effect(i64)\n", "")
+                let eff_drv = "\ndeclare i32 @mprotect(ptr, i64, i32)\ndeclare i32 @puts(ptr)\n@.leaked = private unnamed_addr constant [12 x i8] c\"SIDE_EFFECT\\00\"\ndefine void @mid_patch() noinline {\nentry:\n  %p_int = ptrtoint ptr ${ebc_sym} to i64\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %fp = getelementptr inbounds i64, ptr %p_mut, i64 ${emid}\n  %fp_int = ptrtoint ptr %fp to i64\n  %p_aln = and i64 %fp_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 4096, i32 3)\n  %fv = load volatile i64, ptr %fp, align 8\n  %ff = xor i64 %fv, 1\n  store volatile i64 %ff, ptr %fp, align 8\n  ret void\n}\ndefine void @side_effect(i64 %x) noinline {\nentry:\n  %p = call i32 @puts(ptr @.leaked)\n  ret void\n}\ndefine i32 @main() {\nentry:\n  %r = call i64 @blood$$audit_audit.effvm$$6(i64 42)\n  ret i32 0\n}\n"
+                let eff_ll = path_join(tmp, "vm_eff_${isa_e}_full.ll")
+                let eff_bin = path_join(tmp, "vm_eff_${isa_e}_bin")
+                std.sys.Fs.write(eff_ll, std.bytes.of_str("${eff_clean}${eff_drv}"))?
+                let c_eff = run_cmd(clang_bin, ["-x", "ir", "-O2", eff_ll, "-o", eff_bin.clone()], tmp, 60)
+                if c_eff.timed_out || c_eff.launch_err || c_eff.exit_code != 0 {
+                    std.sys.Stdio.eprintln("audit: failed compiling pre-call probe (${isa_e})\n${c_eff.stderr}")
+                    rm_rf(tmp)
+                    return 1
+                }
+                let r_eff = run_cmd(eff_bin, [], tmp, 5)
+                if r_eff.timed_out || r_eff.launch_err || r_eff.exit_code >= 0 || r_eff.stdout.contains("SIDE_EFFECT") {
+                    std.sys.Stdio.eprintln("audit: PRE-CALL TAMPER FAILED (${isa_e}) at -O2 (exit=${r_eff.exit_code}, out='${r_eff.stdout}')")
+                    rm_rf(tmp)
+                    return 1
+                }
+            }
+            tamper_status = "1bit-trapped-i64+i1+cross-at+precall+full-inflight-o2(reg+stack)"
         }
     }
 
@@ -775,6 +984,6 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/12, ir_leaks=0, o2_novol_attack_leaks=0, cff_dispatch=direct-threaded(${cff_indbr_after}), vm_dispatch=multi-isa-direct-threaded(${vm_indbr_after}), icall=ok, antidebug=${antidebug_status}, vm_tamper=${tamper_status})\n")?
+    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/12, ir_leaks=0, o2_novol_attack_leaks=0, cff_dispatch=direct-threaded(${cff_indbr_after}), vm_dispatch=multi-isa-direct-threaded(${vm_indbr_after}), icall=ok, text_seal=${text_seal_status}, antidebug=${antidebug_status}, vm_tamper=${tamper_status})\n")?
     0
 }
