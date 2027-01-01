@@ -1191,7 +1191,7 @@ priv fn apply_mba_and_const_hiding(
             if parse_ir_store(t) is .Some(st) {
                 let is_curdle_enc_buf = st.ty == "i8" && i < skip_enc_i8.len() && skip_enc_i8[i]
                 if is_hideable_int_ty(st.ty) && !is_curdle_enc_buf {
-                    let ma: i64 = if st.ty == "i8" || st.ty == "i16" { 16 } else { 2 }
+                    let ma: i64 = if st.ty == "i16" { 16 } else { 2 }
                     let (hv, hid_v) = maybe_hide_const(mut out, st.val, st.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                     if hid_v {
                         out.push("  store ${st.ty} ${hv}${st.tail}")
@@ -1875,7 +1875,7 @@ priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> 
         } else if in_phi {
             if ct.is_empty() {
                 res.push(cur.clone())
-            } else if bracket_depth > 0 || prev_comma || ct.starts_with("[") || ct.starts_with(",") {
+            } else if bracket_depth > 0 || brace_depth > 0 || paren_depth > 0 || angle_depth > 0 || prev_comma || ct.starts_with("[") || ct.starts_with(",") {
                 res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut bracket_depth, mut brace_depth, mut paren_depth, mut angle_depth, mut expect_pred))
                 prev_comma = ct.ends_with(",")
             } else {
