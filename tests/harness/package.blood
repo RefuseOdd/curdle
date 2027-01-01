@@ -1,6 +1,6 @@
 Package {
     name: "curdle_harness"
-    version: "0.5.6"
+    version: "0.5.7"
     entry: "curdle_harness.main"
     src: "src"
     ffi: Ffi {}

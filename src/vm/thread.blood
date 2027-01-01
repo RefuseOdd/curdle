@@ -289,7 +289,7 @@ priv fn emit_vm_threaded_dispatch(
 
     let rkn = emit_vm_rk_advance(mut out, t, "%${t}_rkc", "%${t}_op", rk_mode)
 
-    let mid1 = "  store i64 ~RK, ptr %vm_rk, align 8\n  %T_x1a = add i64 %T_x0, %vm_kl\n  %T_x1 = xor i64 %T_x1a, %T_op\n  %T_s1 = lshr i64 %T_x1, %vm_rsh\n  %T_y1 = xor i64 %T_x1, %T_s1\n  %T_k1 = mul i64 %T_y1, %vm_kx\n  %T_w1 = xor i64 ~E1, %T_k1\n  store i64 %T_w1, ptr %vm_w1, align 8\n  %T_x2a = add i64 %T_x1, %vm_kl\n  %T_x2 = xor i64 %T_x2a, %T_op\n  %T_s2 = lshr i64 %T_x2, %vm_rsh\n  %T_y2 = xor i64 %T_x2, %T_s2\n  %T_k2 = mul i64 %T_y2, %vm_kx\n  %T_w2 = xor i64 ~E2, %T_k2\n  store i64 %T_w2, ptr %vm_w2, align 8\n  %T_x3a = add i64 %T_x2, %vm_kl\n  %T_x3 = xor i64 %T_x3a, %T_op\n  %T_s3 = lshr i64 %T_x3, %vm_rsh\n  %T_y3 = xor i64 %T_x3, %T_s3\n  %T_k3 = mul i64 %T_y3, %vm_kx\n  %T_w3 = xor i64 ~E3, %T_k3\n  store i64 %T_w3, ptr %vm_w3, align 8\n  %T_oob = icmp uge i64 %T_op, 63\n  %T_idx = select i1 %T_oob, i64 63, i64 %T_op\n  %T_htp = getelementptr inbounds [64 x i64], ptr ~H, i64 0, i64 %T_idx\n  %T_hte = load i64, ptr %T_htp, align 8\n  %T_htm = mul i64 %T_idx, %vm_hts\n  %T_sz = mul i64 %vm_zp, ~S"
+    let mid1 = "  store i64 ~RK, ptr %vm_rk, align 8\n  %T_x1a = add i64 %T_x0, %vm_kl\n  %T_x1 = xor i64 %T_x1a, %T_op\n  %T_s1 = lshr i64 %T_x1, %vm_rsh\n  %T_y1 = xor i64 %T_x1, %T_s1\n  %T_k1 = mul i64 %T_y1, %vm_kx\n  %T_w1 = xor i64 ~E1, %T_k1\n  %T_w1m = xor i64 %T_w1, %vm_om1\n  store i64 %T_w1m, ptr %vm_w1, align 8\n  %T_x2a = add i64 %T_x1, %vm_kl\n  %T_x2 = xor i64 %T_x2a, %T_op\n  %T_s2 = lshr i64 %T_x2, %vm_rsh\n  %T_y2 = xor i64 %T_x2, %T_s2\n  %T_k2 = mul i64 %T_y2, %vm_kx\n  %T_w2 = xor i64 ~E2, %T_k2\n  %T_w2m = xor i64 %T_w2, %vm_om2\n  store i64 %T_w2m, ptr %vm_w2, align 8\n  %T_x3a = add i64 %T_x2, %vm_kl\n  %T_x3 = xor i64 %T_x3a, %T_op\n  %T_s3 = lshr i64 %T_x3, %vm_rsh\n  %T_y3 = xor i64 %T_x3, %T_s3\n  %T_k3 = mul i64 %T_y3, %vm_kx\n  %T_w3 = xor i64 ~E3, %T_k3\n  %T_w3m = xor i64 %T_w3, %vm_om3\n  store i64 %T_w3m, ptr %vm_w3, align 8\n  %T_oob = icmp uge i64 %T_op, 63\n  %T_idx = select i1 %T_oob, i64 63, i64 %T_op\n  %T_htp = getelementptr inbounds [64 x i64], ptr ~H, i64 0, i64 %T_idx\n  %T_hte = load i64, ptr %T_htp, align 8\n  %T_htm = mul i64 %T_idx, %vm_hts\n  %T_sz = mul i64 %vm_zp, ~S"
     vm_push_lines(mut out, mid1.replace("%T", "%${t}").replace("~RK", rkn).replace("~E1", ew_w1).replace("~E2", ew_w2).replace("~E3", ew_w3).replace("~H", ht_sym).replace("~S", "${site_salt}"))
 
     let tail = if (site_id & 1) == 0 {
@@ -307,7 +307,7 @@ priv fn vm_clean_and_rename_header(header: str, params: Vec<VmParam>) -> str {
     let hdr_rp = vm_find_matching_paren(clean_hdr, hdr_lp) ?? 0
     if hdr_lp > 0 && hdr_rp > hdr_lp && !params.is_empty() {
         let p_slice = clean_hdr[(hdr_lp + 1)..hdr_rp].clone()
-        let p_items = p_slice.split(",")
+        let p_items = vm_split_top_level_commas(p_slice)
         let new_items: Vec<str> = []
         let ri: u64 = 0
         while ri < p_items.len() {
@@ -331,8 +331,74 @@ priv fn vm_push_lines(mut out: Vec<str>, txt: str) {
     }
 }
 
+priv fn emit_vm_load_op(mut out: Vec<str>, dst: str, slot_num: u64) {
+    out.push("  ${dst}_r = load i64, ptr %vm_w${slot_num}, align 8")
+    out.push("  ${dst} = xor i64 ${dst}_r, %vm_om${slot_num}")
+}
+
+priv fn emit_vm_load_ops(mut out: Vec<str>, pfx: str, mask: u64) {
+    let s: u64 = 1
+    while s <= 3 {
+        if ((mask >> (s - 1)) & 1) == 1 {
+            emit_vm_load_op(mut out, "%${pfx}_w${s}", s)
+        }
+        s += 1
+    }
+}
+
+priv fn emit_svm_load_op(mut out: Vec<str>, dst: str, slot_num: u64) {
+    out.push("  ${dst}_r = load i64, ptr %svm_a${slot_num}, align 8")
+    out.push("  ${dst} = xor i64 ${dst}_r, %svm_om${slot_num}")
+}
+
+priv fn emit_vm_full_sweep(
+    mut out: Vec<str>,
+    pfx: str,
+    chk_sym: str,
+    bc_sym: str,
+    num_words: u64,
+    brd_sym: str,
+    brd_len: u64,
+    civ_reg: str,
+    cmul_reg: str,
+    expchk_reg: str,
+    diff_dst: str,
+) {
+    out.push("  %${pfx}_c1 = call fastcc i64 ${chk_sym}(ptr ${bc_sym}, i64 ${num_words}, i64 ${civ_reg}, i64 ${cmul_reg})")
+    if brd_len > 0 {
+        out.push("  %${pfx}_c2 = call fastcc i64 ${chk_sym}(ptr ${brd_sym}, i64 ${brd_len}, i64 %${pfx}_c1, i64 ${cmul_reg})")
+        out.push("  ${diff_dst} = xor i64 %${pfx}_c2, ${expchk_reg}")
+    } else {
+        out.push("  ${diff_dst} = xor i64 %${pfx}_c1, ${expchk_reg}")
+    }
+}
+
+priv fn emit_vm_periodic_sweep(
+    mut out: Vec<str>,
+    pfx: str,
+    ifcnt_ptr: str,
+    chk_sym: str,
+    bc_sym: str,
+    num_words: u64,
+    brd_sym: str,
+    brd_len: u64,
+    civ_reg: str,
+    cmul_reg: str,
+    expchk_reg: str,
+    diff_dst: str,
+) {
+    let tpl = "  %T_ic0 = load i64, ptr ~IP, align 8\n  %T_ic1 = add i64 %T_ic0, 1\n  store i64 %T_ic1, ptr ~IP, align 8\n  %T_icm = and i64 %T_ic1, 63\n  %T_dosw = icmp eq i64 %T_icm, 0\n  br i1 %T_dosw, label %~P_sw_do, label %~P_sw_skip\n~P_sw_do:"
+    vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~IP", ifcnt_ptr).replace("~P", pfx))
+    emit_vm_full_sweep(mut out, "${pfx}_sw", chk_sym, bc_sym, num_words, brd_sym, brd_len, civ_reg, cmul_reg, expchk_reg, "%${pfx}_swd")
+    out.push("  br label %${pfx}_sw_done")
+    out.push("${pfx}_sw_skip:")
+    out.push("  br label %${pfx}_sw_done")
+    out.push("${pfx}_sw_done:")
+    out.push("  ${diff_dst} = phi i64 [ %${pfx}_swd, %${pfx}_sw_do ], [ 0, %${pfx}_sw_skip ]")
+}
+
 priv fn emit_vm_chk_fn(mut out: Vec<str>, chk_sym: str) {
-    let tpl = "define internal fastcc i64 ~C(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {\nentry:\n  %ip = alloca i64, align 8\n  %ap = alloca i64, align 8\n  store i64 0, ptr %ip, align 8\n  store i64 %iv, ptr %ap, align 8\n  br label %loop\nloop:\n  %i = load i64, ptr %ip, align 8\n  %done = icmp uge i64 %i, %n\n  br i1 %done, label %exit, label %body\nbody:\n  %wp = getelementptr inbounds i64, ptr %p, i64 %i\n  %wv = load i64, ptr %wp, align 8\n  %a0 = load i64, ptr %ap, align 8\n  %x0 = xor i64 %a0, %wv\n  %xs = lshr i64 %x0, 29\n  %x1 = xor i64 %x0, %xs\n  %a1 = mul i64 %x1, %m\n  %as = lshr i64 %a1, 33\n  %a2 = xor i64 %a1, %as\n  store i64 %a2, ptr %ap, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %ip, align 8\n  br label %loop\nexit:\n  %res = load i64, ptr %ap, align 8\n  ret i64 %res\n}"
+    let tpl = "define internal fastcc i64 ~C(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {\nentry:\n  %ip = alloca i64, align 8\n  %ap = alloca i64, align 8\n  store i64 0, ptr %ip, align 8\n  store i64 %iv, ptr %ap, align 8\n  br label %loop\nloop:\n  %i = load i64, ptr %ip, align 8\n  %done = icmp uge i64 %i, %n\n  br i1 %done, label %exit, label %body\nbody:\n  %wp = getelementptr inbounds i64, ptr %p, i64 %i\n  %wv = load volatile i64, ptr %wp, align 8\n  %a0 = load i64, ptr %ap, align 8\n  %x0 = xor i64 %a0, %wv\n  %xs = lshr i64 %x0, 29\n  %x1 = xor i64 %x0, %xs\n  %a1 = mul i64 %x1, %m\n  %as = lshr i64 %a1, 33\n  %a2 = xor i64 %a1, %as\n  store i64 %a2, ptr %ap, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %ip, align 8\n  br label %loop\nexit:\n  %res = load i64, ptr %ap, align 8\n  ret i64 %res\n}"
     vm_push_lines(mut out, tpl.replace("~C", chk_sym))
 }
 

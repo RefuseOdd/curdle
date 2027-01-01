@@ -5,7 +5,11 @@ priv struct VmLowered {
     pub error: str,
     pub header: str,
     pub ret_ty: str,
+    pub ret_field_tys: Vec<str>,
+    pub ret_loc_base: u64,
     pub params: Vec<VmParam>,
+    pub stack_allocas: Vec<VmStackAlloca>,
+    pub num_param_regs: u64,
     pub code: Vec<VmInstr>,
     pub used_ov_kinds: Vec<u64>,
     pub trap_calls: Vec<VmTrapCall>,
@@ -26,7 +30,11 @@ priv fn vm_lower_err(msg: str) -> VmLowered {
         error: msg.clone(),
         header: "",
         ret_ty: "",
+        ret_field_tys: [],
+        ret_loc_base: 0,
         params: [],
+        stack_allocas: [],
+        num_param_regs: 0,
         code: [],
         used_ov_kinds: [],
         trap_calls: [],
@@ -42,29 +50,73 @@ priv fn vm_lower_err(msg: str) -> VmLowered {
     }
 }
 
-priv fn vm_parse_phi_line(
-    block_lbl: str,
-    dst_reg: u64,
-    rhs: str,
-) -> Option<VmPhiNode> {
-    if !rhs.starts_with("phi ") {
-        return .None
+priv fn vm_resolve_agg_operand(
+    tok: str,
+    ftys: Vec<str>,
+    agg_names: Vec<str>,
+    agg_field_regs: Vec<Vec<u64>>,
+    mut reg_names: Vec<str>,
+    mut code: Vec<VmInstr>,
+) -> Option<Vec<u64>> {
+    let t = tok.trim()
+    if t == "zeroinitializer" || t == "undef" || t == "poison" {
+        let out: Vec<u64> = []
+        let fi: u64 = 0
+        while fi < ftys.len() {
+            let zreg = vm_new_tmp_reg(mut reg_names)
+            code.push(VmInstr { op: 1, w1: zreg.to_i64(), w2: 0, w3: 0, patch_lbl1: "", patch_lbl3: "" })
+            out.push(zreg)
+            fi += 1
+        }
+        return .Some(out)
     }
-    let rest = rhs[4..rhs.len()].trim()
-    let lb = rest.find("[") catch { NotFound => return .None }
-    let ty = rest[0..lb].trim()
-    let .Some(bits) = vm_val_bits(ty) else { return .None }
+    if vm_lookup_str(agg_names, t) is .Some(ai) {
+        if agg_field_regs[ai].len() == ftys.len() {
+            let out: Vec<u64> = []
+            for r in agg_field_regs[ai] {
+                out.push(r)
+            }
+            return .Some(out)
+        }
+    }
+    .None
+}
 
+priv fn vm_parse_phi_entries(rest_after_ty: str) -> Option<(Vec<str>, Vec<str>)> {
     let vals: Vec<str> = []
     let preds: Vec<str> = []
-    let pos = lb
-    while pos < rest.len() {
-        let open = rest.find_from("[", pos) catch { NotFound => break }
-        let close = rest.find_from("]", open + 1) catch { NotFound => return .None }
-        let inner = rest[(open + 1)..close].trim()
-        let cm = inner.find(",") catch { NotFound => return .None }
-        let val_s = inner[0..cm].trim()
-        let pred_s = inner[(cm + 1)..inner.len()].trim()
+    let pos: u64 = 0
+    let n = rest_after_ty.len()
+    while pos < n {
+        let open = rest_after_ty.find_from("[", pos) catch { NotFound => break }
+        let depth: u64 = 0
+        let close: u64 = 0
+        let found_c = false
+        let i = open
+        while i < n {
+            let ch = rest_after_ty.byte(i)
+            if ch == '[' {
+                depth += 1
+            } else if ch == ']' {
+                depth -= 1
+                if depth == 0 {
+                    close = i
+                    found_c = true
+                    break
+                }
+            }
+            i += 1
+        }
+        if !found_c {
+            return .None
+        }
+        let inner = rest_after_ty[(open + 1)..close].trim()
+        let parts = vm_split_top_level_commas(inner)
+        if parts.len() != 2 {
+            return .None
+        }
+        let val_s = parts[0].trim()
+        let pred_s = parts[1].trim()
         if !pred_s.starts_with("%") {
             return .None
         }
@@ -75,14 +127,72 @@ priv fn vm_parse_phi_line(
     if vals.is_empty() {
         return .None
     }
-    .Some(VmPhiNode {
-        block_lbl: block_lbl.clone(),
-        dst_reg: dst_reg,
-        ty: ty.clone(),
-        bits: bits,
-        vals: vals,
-        preds: preds,
-    })
+    .Some((vals, preds))
+}
+
+priv fn vm_parse_phi_nodes(
+    block_lbl: str,
+    dst_name: str,
+    rhs: str,
+    mut reg_names: Vec<str>,
+    mut agg_names: Vec<str>,
+    mut agg_field_tys: Vec<Vec<str>>,
+    mut agg_field_regs: Vec<Vec<u64>>,
+) -> Option<Vec<VmPhiNode>> {
+    if !rhs.starts_with("phi ") {
+        return .None
+    }
+    let rest = rhs[4..rhs.len()].trim()
+    let lb = rest.find("[") catch { NotFound => return .None }
+    let ty = rest[0..lb].trim()
+    let .Some((vals, preds)) = vm_parse_phi_entries(rest[lb..rest.len()]) else {
+        return .None
+    }
+    if vm_val_bits(ty) is .Some(bits) {
+        let dreg = vm_alloc_reg(mut reg_names, dst_name)
+        return .Some([VmPhiNode {
+            block_lbl: block_lbl.clone(),
+            dst_reg: dreg,
+            ty: ty.clone(),
+            bits: bits,
+            field_idx: -1,
+            vals: vals,
+            preds: preds,
+        }])
+    }
+    if vm_parse_agg_fields(ty) is .Some(ftys) {
+        let fregs: Vec<u64> = []
+        let nodes: Vec<VmPhiNode> = []
+        let fi: u64 = 0
+        while fi < ftys.len() {
+            let .Some(fbits) = vm_val_bits(ftys[fi]) else { return .None }
+            let dr = vm_new_tmp_reg(mut reg_names)
+            fregs.push(dr)
+            let v_copy: Vec<str> = []
+            for vv in vals {
+                v_copy.push(vv.clone())
+            }
+            let p_copy: Vec<str> = []
+            for pp in preds {
+                p_copy.push(pp.clone())
+            }
+            nodes.push(VmPhiNode {
+                block_lbl: block_lbl.clone(),
+                dst_reg: dr,
+                ty: ftys[fi].clone(),
+                bits: fbits,
+                field_idx: fi.to_i64(),
+                vals: v_copy,
+                preds: p_copy,
+            })
+            fi += 1
+        }
+        agg_names.push(dst_name.clone())
+        agg_field_tys.push(ftys)
+        agg_field_regs.push(fregs)
+        return .Some(nodes)
+    }
+    .None
 }
 
 priv fn vm_has_phi_for_edge(phis: Vec<VmPhiNode>, pred_lbl: str, tgt_lbl: str) -> bool {
@@ -104,6 +214,8 @@ priv fn vm_emit_phi_edge_moves(
     tgt_lbl: str,
     alias_names: Vec<str>,
     alias_regs: Vec<u64>,
+    agg_names: Vec<str>,
+    agg_field_regs: Vec<Vec<u64>>,
     mut reg_names: Vec<str>,
     mut code: Vec<VmInstr>,
 ) -> bool {
@@ -116,8 +228,27 @@ priv fn vm_emit_phi_edge_moves(
         let pi: u64 = 0
         while pi < p.preds.len() {
             if p.preds[pi] == pred_lbl {
-                let .Some(src_r) = vm_resolve_operand(p.vals[pi], p.ty, alias_names, alias_regs, mut reg_names, mut code) else {
-                    return false
+                let src_r: u64 = 0
+                if p.field_idx < 0 {
+                    let .Some(sr) = vm_resolve_operand(p.vals[pi], p.ty, alias_names, alias_regs, mut reg_names, mut code) else {
+                        return false
+                    }
+                    src_r = sr
+                } else {
+                    let vtok = p.vals[pi].trim()
+                    if vtok == "zeroinitializer" || vtok == "undef" || vtok == "poison" {
+                        let zr = vm_new_tmp_reg(mut reg_names)
+                        code.push(VmInstr { op: 1, w1: zr.to_i64(), w2: 0, w3: 0, patch_lbl1: "", patch_lbl3: "" })
+                        src_r = zr
+                    } else if vm_lookup_str(agg_names, vtok) is .Some(ai) {
+                        let fi = p.field_idx.to_u64()
+                        if fi >= agg_field_regs[ai].len() {
+                            return false
+                        }
+                        src_r = agg_field_regs[ai][fi]
+                    } else {
+                        return false
+                    }
                 }
                 let masked = vm_emit_mask(p.bits, src_r, mut reg_names, mut code)
                 let tmp = vm_new_tmp_reg(mut reg_names)
@@ -167,6 +298,9 @@ priv fn vm_parse_direct_call(
     has_ret: bool,
     alias_names: Vec<str>,
     alias_regs: Vec<u64>,
+    mut agg_names: Vec<str>,
+    mut agg_field_tys: Vec<Vec<str>>,
+    mut agg_field_regs: Vec<Vec<u64>>,
     mut reg_names: Vec<str>,
     mut code: Vec<VmInstr>,
 ) -> Option<VmDirectCall> {
@@ -189,30 +323,22 @@ priv fn vm_parse_direct_call(
     if callee.is_empty() || callee.contains(" ") {
         return .None
     }
-    if (callee.starts_with("@llvm.") && !vm_is_safe_scalar_intrinsic(callee)) || callee.starts_with("@__blood_trap_") {
+    let is_mem_intr = vm_is_mem_intrinsic(callee)
+    if (callee.starts_with("@llvm.") && !vm_is_safe_scalar_intrinsic(callee) && !is_mem_intr) || callee.starts_with("@__blood_trap_") {
         return .None
     }
 
     let before_at = s[5..at_pos].trim()
-    let btoks = split_ws_tokens(before_at)
     let cc = ""
-    let ret_ty = ""
-    for bt in btoks {
-        if bt == "fastcc" || bt == "ccc" {
-            cc = bt.clone()
-        } else if bt == "noundef" || bt == "signext" || bt == "zeroext" || bt == "noalias" || bt == "nonnull" {
-            continue
-        } else if ret_ty.is_empty() {
-            if bt == "void" || (vm_val_bits(bt) is .Some(_)) {
-                ret_ty = bt.clone()
-            } else {
-                return .None
-            }
-        } else {
-            return .None
-        }
+    let rest_before = before_at
+    if rest_before.starts_with("fastcc ") {
+        cc = "fastcc"
+        rest_before = rest_before[7..rest_before.len()].trim()
+    } else if rest_before.starts_with("ccc ") {
+        cc = "ccc"
+        rest_before = rest_before[4..rest_before.len()].trim()
     }
-    if ret_ty.is_empty() {
+    let .Some((ret_ty, ret_ftys)) = vm_extract_ret_type(rest_before) else {
         return .None
     }
     if has_ret && ret_ty == "void" {
@@ -221,47 +347,206 @@ priv fn vm_parse_direct_call(
     if !has_ret && ret_ty != "void" {
         return .None
     }
-
-    let arg_tys: Vec<str> = []
-    let arg_regs: Vec<u64> = []
-    let args_s = s[(lp + 1)..rp].trim()
-    if !args_s.is_empty() {
-        let items = args_s.split(",")
-        for item in items {
-            let it = item.trim()
-            let toks = split_ws_tokens(it)
-            if toks.len() < 2 {
-                return .None
-            }
-            let aty = toks[0]
-            let .Some(abits) = vm_val_bits(aty) else { return .None }
-            let val_tok = toks[toks.len() - 1]
-            let .Some(areg) = vm_resolve_operand(val_tok, aty, alias_names, alias_regs, mut reg_names, mut code) else {
-                return .None
-            }
-            let mareg = vm_emit_mask(abits, areg, mut reg_names, mut code)
-            arg_tys.push(aty.clone())
-            arg_regs.push(mareg)
-        }
-    }
-    if arg_tys.len() > 8 {
+    if is_mem_intr && (has_ret || ret_ty != "void") {
         return .None
     }
 
-    let dst_reg: u64 = if has_ret {
-        vm_alloc_reg(mut reg_names, dst_name)
-    } else {
-        0
+    let arg_tys: Vec<str> = []
+    let arg_field_counts: Vec<u64> = []
+    let arg_field_tys: Vec<str> = []
+    let arg_regs: Vec<u64> = []
+    let imm_tail_arg = ""
+    let args_s = s[(lp + 1)..rp].trim()
+    if !args_s.is_empty() {
+        let items = vm_split_top_level_commas(args_s)
+        let parse_limit = items.len()
+        if is_mem_intr {
+            if items.len() != 4 {
+                return .None
+            }
+            let tail_it = items[3].trim()
+            if tail_it != "i1 false" && tail_it != "i1 true" {
+                return .None
+            }
+            imm_tail_arg = tail_it.clone()
+            parse_limit = 3
+        }
+        let ii: u64 = 0
+        while ii < parse_limit {
+            let it = items[ii].trim()
+            if it.starts_with("{") {
+                let rb = it.find("}") catch { NotFound => return .None }
+                let aty = it[0..(rb + 1)].trim()
+                let .Some(aftys) = vm_parse_agg_fields(aty) else { return .None }
+                let rest_a = it[(rb + 1)..it.len()].trim()
+                let rtoks = split_ws_tokens(rest_a)
+                if rtoks.is_empty() {
+                    return .None
+                }
+                let val_tok = rtoks[rtoks.len() - 1]
+                let .Some(fregs) = vm_resolve_agg_operand(val_tok, aftys, agg_names, agg_field_regs, mut reg_names, mut code) else {
+                    return .None
+                }
+                arg_tys.push(aty.clone())
+                arg_field_counts.push(aftys.len())
+                let fi: u64 = 0
+                while fi < aftys.len() {
+                    let .Some(fbits) = vm_val_bits(aftys[fi]) else { return .None }
+                    let mf = vm_emit_mask(fbits, fregs[fi], mut reg_names, mut code)
+                    arg_field_tys.push(aftys[fi].clone())
+                    arg_regs.push(mf)
+                    fi += 1
+                }
+            } else {
+                let toks = split_ws_tokens(it)
+                if toks.len() < 2 {
+                    return .None
+                }
+                let aty = toks[0]
+                let .Some(abits) = vm_val_bits(aty) else { return .None }
+                let val_tok = toks[toks.len() - 1]
+                let .Some(areg) = vm_resolve_operand(val_tok, aty, alias_names, alias_regs, mut reg_names, mut code) else {
+                    return .None
+                }
+                let mareg = vm_emit_mask(abits, areg, mut reg_names, mut code)
+                arg_tys.push(aty.clone())
+                arg_field_counts.push(1)
+                arg_field_tys.push(aty.clone())
+                arg_regs.push(mareg)
+            }
+            ii += 1
+        }
+    } else if is_mem_intr {
+        return .None
+    }
+    if arg_tys.len() > 8 || arg_regs.len() > 16 {
+        return .None
+    }
+
+    let dst_regs: Vec<u64> = []
+    if has_ret {
+        if ret_ftys.is_empty() {
+            dst_regs.push(vm_alloc_reg(mut reg_names, dst_name))
+        } else {
+            let fregs: Vec<u64> = []
+            let fi: u64 = 0
+            while fi < ret_ftys.len() {
+                let r = vm_new_tmp_reg(mut reg_names)
+                dst_regs.push(r)
+                fregs.push(r)
+                fi += 1
+            }
+            let ft_copy: Vec<str> = []
+            for ft in ret_ftys {
+                ft_copy.push(ft.clone())
+            }
+            agg_names.push(dst_name.clone())
+            agg_field_tys.push(ft_copy)
+            agg_field_regs.push(fregs)
+        }
     }
     .Some(VmDirectCall {
         cc: cc,
         ret_ty: ret_ty,
+        ret_field_tys: ret_ftys,
         callee: callee.clone(),
         arg_tys: arg_tys,
+        arg_field_counts: arg_field_counts,
+        arg_field_tys: arg_field_tys,
         arg_regs: arg_regs,
-        dst_reg: dst_reg,
+        dst_regs: dst_regs,
         has_ret: has_ret,
+        imm_tail_arg: imm_tail_arg,
     })
+}
+
+priv fn vm_scan_entry_allocas(
+    orig_name: str,
+    fn_lines: Vec<str>,
+    last_idx: u64,
+    mut reg_names: Vec<str>,
+    mut local_slots: Vec<str>,
+    mut local_widths: Vec<u64>,
+    mut unit_slots: Vec<str>,
+    mut agg_slot_names: Vec<str>,
+    mut agg_slot_bases: Vec<u64>,
+    mut agg_slot_ftys: Vec<Vec<str>>,
+    mut stack_allocas: Vec<VmStackAlloca>,
+) -> Option<str> {
+    let stack_alloca_names: Vec<str> = []
+    let in_entry_scan = true
+    let seen_entry_item = false
+    let ai_scan: u64 = 1
+    while ai_scan < last_idx {
+        let aln = fn_lines[ai_scan]
+        let at = aln.trim()
+        if extract_block_label(aln) is .Some(_) {
+            if seen_entry_item {
+                in_entry_scan = false
+            } else {
+                seen_entry_item = true
+            }
+        } else if !at.is_empty() && !at.starts_with(";") {
+            seen_entry_item = true
+            if at.starts_with("%") && at.contains(" = alloca ") {
+                if !in_entry_scan {
+                    return .Some("vm_functions '${orig_name}': non-entry alloca not supported '${at}'")
+                }
+                let eq = at.find(" = alloca ") catch { NotFound => 0 }
+                let slot_name = at[0..eq].trim()
+                let rest = at[(eq + 10)..at.len()].trim()
+                let .Some((aty, al_s)) = vm_parse_alloca_spec(rest) else {
+                    return .Some("vm_functions '${orig_name}': unsupported alloca '${at}'")
+                }
+                let used_any = false
+                let all_pure = true
+                let scalar_bits_opt = vm_val_bits(aty)
+                let agg_ftys_opt: Option<Vec<str>> = if scalar_bits_opt is .None { vm_parse_agg_fields(aty) } else { .None }
+                let can_be_local = (scalar_bits_opt is .Some(_)) || (agg_ftys_opt is .Some(_))
+                let ui: u64 = 1
+                while ui < last_idx {
+                    if ui != ai_scan {
+                        let ul = fn_lines[ui]
+                        if vm_line_uses_ssa_ident(ul, slot_name) {
+                            used_any = true
+                            if can_be_local && !vm_is_pure_local_line(ul, slot_name, aty) {
+                                all_pure = false
+                            }
+                        }
+                    }
+                    ui += 1
+                }
+                if aty == "{}" && !used_any {
+                    unit_slots.push(slot_name.clone())
+                } else if can_be_local && all_pure {
+                    if scalar_bits_opt is .Some(abits) {
+                        local_slots.push(slot_name.clone())
+                        local_widths.push(abits)
+                    } else if agg_ftys_opt is .Some(aftys) {
+                        let base_s = local_slots.len()
+                        let fi: u64 = 0
+                        while fi < aftys.len() {
+                            let .Some(fb) = vm_val_bits(aftys[fi]) else {
+                                return .Some("vm_functions '${orig_name}': unsupported alloca field '${aftys[fi]}'")
+                            }
+                            local_slots.push("${slot_name}#${fi}")
+                            local_widths.push(fb)
+                            fi += 1
+                        }
+                        agg_slot_names.push(slot_name.clone())
+                        agg_slot_bases.push(base_s)
+                        agg_slot_ftys.push(aftys)
+                    }
+                } else {
+                    let sreg = vm_alloc_reg(mut reg_names, slot_name)
+                    stack_alloca_names.push(slot_name.clone())
+                    stack_allocas.push(VmStackAlloca { ty: aty, align: al_s, reg: sreg })
+                }
+            }
+        }
+        ai_scan += 1
+    }
+    .None
 }
 
 priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
@@ -270,19 +555,58 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
     }
     let header = fn_lines[0]
     let .Some(parsed_hdr) = vm_parse_header(header) else {
-        return vm_lower_err("vm_functions '${orig_name}': unsupported signature (only scalar integer/float/double/ptr params and returns or void are supported)")
+        return vm_lower_err("vm_functions '${orig_name}': unsupported signature (only scalar integer/float/double/ptr and flat 2-4 field scalar aggregate params/returns or void are supported)")
     }
-    let (ret_ty, params) = parsed_hdr
+    let (ret_ty, ret_ftys, params) = parsed_hdr
 
     let reg_names: Vec<str> = []
     let local_slots: Vec<str> = []
     let local_widths: Vec<u64> = []
     let unit_slots: Vec<str> = []
+    let agg_names: Vec<str> = []
+    let agg_field_tys: Vec<Vec<str>> = []
+    let agg_field_regs: Vec<Vec<u64>> = []
+    let agg_slot_names: Vec<str> = []
+    let agg_slot_bases: Vec<u64> = []
+    let agg_slot_ftys: Vec<Vec<str>> = []
+
     for p in params {
-        let _ = vm_alloc_reg(mut reg_names, p.reg)
+        if p.field_tys.is_empty() {
+            let _ = vm_alloc_reg(mut reg_names, p.reg)
+        } else {
+            let fregs: Vec<u64> = []
+            let ft_copy: Vec<str> = []
+            for ft in p.field_tys {
+                let r = vm_new_tmp_reg(mut reg_names)
+                fregs.push(r)
+                ft_copy.push(ft.clone())
+            }
+            agg_names.push(p.reg.clone())
+            agg_field_tys.push(ft_copy)
+            agg_field_regs.push(fregs)
+        }
+    }
+    let last_idx = fn_lines.len() - 1
+    let stack_allocas: Vec<VmStackAlloca> = []
+    if vm_scan_entry_allocas(orig_name, fn_lines, last_idx, mut reg_names, mut local_slots, mut local_widths, mut unit_slots, mut agg_slot_names, mut agg_slot_bases, mut agg_slot_ftys, mut stack_allocas) is .Some(aerr) {
+        return vm_lower_err(aerr)
+    }
+    let num_param_regs = reg_names.len()
+
+    let ret_loc_base: u64 = 0
+    if !ret_ftys.is_empty() {
+        ret_loc_base = local_slots.len()
+        let ri_l: u64 = 0
+        while ri_l < ret_ftys.len() {
+            let .Some(rb) = vm_val_bits(ret_ftys[ri_l]) else {
+                return vm_lower_err("vm_functions '${orig_name}': unsupported aggregate return field")
+            }
+            local_slots.push("__vm_ret_f${ri_l}")
+            local_widths.push(rb)
+            ri_l += 1
+        }
     }
 
-    let last_idx = fn_lines.len() - 1
     let phis: Vec<VmPhiNode> = []
     let scan_lbl = ""
     let si: u64 = 1
@@ -295,11 +619,12 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
             let eq = st.find(" = ") catch { NotFound => 0 }
             let dst_name = st[0..eq].trim()
             let rhs = vm_strip_trailing_meta(st[(eq + 3)..st.len()])
-            let dreg = vm_alloc_reg(mut reg_names, dst_name)
-            let .Some(pnode) = vm_parse_phi_line(scan_lbl, dreg, rhs) else {
+            let .Some(pnodes) = vm_parse_phi_nodes(scan_lbl, dst_name, rhs, mut reg_names, mut agg_names, mut agg_field_tys, mut agg_field_regs) else {
                 return vm_lower_err("vm_functions '${orig_name}': unsupported phi '${st}'")
             }
-            phis.push(pnode)
+            for pn in pnodes {
+                phis.push(pn.clone())
+            }
         }
         si += 1
     }
@@ -308,10 +633,6 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
     let ov_val_regs: Vec<u64> = []
     let ov_flg_regs: Vec<u64> = []
     let used_ov_kinds: Vec<u64> = []
-    let str3_names: Vec<str> = []
-    let str3_r0: Vec<u64> = []
-    let str3_r1: Vec<u64> = []
-    let str3_r2: Vec<u64> = []
     let alias_names: Vec<str> = []
     let alias_regs: Vec<u64> = []
 
@@ -354,23 +675,8 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
         }
 
         if t.starts_with("%") && t.contains(" = alloca ") {
-            let eq = t.find(" = alloca ") catch { NotFound => 0 }
-            let slot_name = t[0..eq].trim()
-            let rest = t[(eq + 10)..t.len()].trim()
-            let comma = rest.find(",") catch { NotFound => rest.len() }
-            let aty = rest[0..comma].trim()
-            if aty == "{}" {
-                unit_slots.push(slot_name.clone())
-                i += 1
-                continue
-            }
-            if vm_val_bits(aty) is .Some(abits) {
-                local_slots.push(slot_name.clone())
-                local_widths.push(abits)
-                i += 1
-                continue
-            }
-            return vm_lower_err("vm_functions '${orig_name}': unsupported alloca type '${aty}'")
+            i += 1
+            continue
         }
 
         if t.starts_with("store ") {
@@ -378,6 +684,67 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
             if rest.starts_with("{} ") {
                 i += 1
                 continue
+            }
+            if rest.starts_with("{") {
+                let rb = rest.find("}") catch { NotFound => 0 }
+                if rb > 0 {
+                    let sty = rest[0..(rb + 1)].trim()
+                    if vm_parse_agg_fields(sty) is .Some(sftys) {
+                        let after_ty = rest[(rb + 1)..rest.len()].trim()
+                        let p_ptr = after_ty.find(", ptr ") catch {
+                            NotFound => return vm_lower_err("vm_functions '${orig_name}': unsupported aggregate store '${t}'")
+                        }
+                        let val_tok = after_ty[0..p_ptr].trim()
+                        let ptr_rest = after_ty[(p_ptr + 6)..after_ty.len()].trim()
+                        let pc = ptr_rest.find(",") catch { NotFound => ptr_rest.len() }
+                        let slot_name = ptr_rest[0..pc].trim()
+                        let .Some(fregs) = vm_resolve_agg_operand(val_tok, sftys, agg_names, agg_field_regs, mut reg_names, mut code) else {
+                            return vm_lower_err("vm_functions '${orig_name}': unresolved aggregate store operand '${val_tok}'")
+                        }
+                        if vm_lookup_str(agg_slot_names, slot_name) is .Some(asi) {
+                            if agg_slot_ftys[asi].len() != sftys.len() {
+                                return vm_lower_err("vm_functions '${orig_name}': aggregate store width mismatch on '${slot_name}'")
+                            }
+                            let base_s = agg_slot_bases[asi]
+                            let fi: u64 = 0
+                            while fi < sftys.len() {
+                                let .Some(fb) = vm_val_bits(sftys[fi]) else {
+                                    return vm_lower_err("vm_functions '${orig_name}': bad aggregate store field")
+                                }
+                                if local_widths[base_s + fi] != fb {
+                                    return vm_lower_err("vm_functions '${orig_name}': aggregate store field type mismatch on '${slot_name}'")
+                                }
+                                let mf = vm_emit_mask(fb, fregs[fi], mut reg_names, mut code)
+                                code.push(VmInstr { op: 3, w1: (base_s + fi).to_i64(), w2: mf.to_i64(), w3: 0, patch_lbl1: "", patch_lbl3: "" })
+                                fi += 1
+                            }
+                            i += 1
+                            continue
+                        }
+                        if vm_agg_all_8byte(sftys) {
+                            if vm_resolve_operand(slot_name, "ptr", alias_names, alias_regs, mut reg_names, mut code) is .Some(preg) {
+                                has_mem_store = true
+                                let fi: u64 = 0
+                                while fi < sftys.len() {
+                                    let target_p = if fi == 0 {
+                                        preg
+                                    } else {
+                                        let off_r = vm_new_tmp_reg(mut reg_names)
+                                        code.push(VmInstr { op: 1, w1: off_r.to_i64(), w2: 0, w3: (fi * 8).to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                        let pf_r = vm_new_tmp_reg(mut reg_names)
+                                        code.push(VmInstr { op: 4, w1: pf_r.to_i64(), w2: preg.to_i64(), w3: off_r.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                        pf_r
+                                    }
+                                    code.push(VmInstr { op: 38, w1: target_p.to_i64(), w2: fregs[fi].to_i64(), w3: 64, patch_lbl1: "", patch_lbl3: "" })
+                                    fi += 1
+                                }
+                                i += 1
+                                continue
+                            }
+                        }
+                    }
+                }
+                return vm_lower_err("vm_functions '${orig_name}': unsupported aggregate store '${t}'")
             }
             let sp = rest.find(" ") catch { NotFound => 0 }
             let sty = rest[0..sp].trim()
@@ -557,6 +924,33 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
 
         if t.starts_with("ret ") {
             let rest = vm_strip_trailing_meta(t[4..t.len()])
+            if rest.starts_with("{") {
+                let rb = rest.find("}") catch { NotFound => 0 }
+                if rb > 0 && !ret_ftys.is_empty() {
+                    let rty = rest[0..(rb + 1)].trim()
+                    if vm_parse_agg_fields(rty) is .Some(rftys) {
+                        if rftys.len() == ret_ftys.len() {
+                            let val_tok = rest[(rb + 1)..rest.len()].trim()
+                            let .Some(fregs) = vm_resolve_agg_operand(val_tok, rftys, agg_names, agg_field_regs, mut reg_names, mut code) else {
+                                return vm_lower_err("vm_functions '${orig_name}': unresolved aggregate ret operand '${val_tok}'")
+                            }
+                            let fi: u64 = 0
+                            while fi < rftys.len() {
+                                let .Some(fb) = vm_val_bits(rftys[fi]) else {
+                                    return vm_lower_err("vm_functions '${orig_name}': bad aggregate ret field")
+                                }
+                                let mf = vm_emit_mask(fb, fregs[fi], mut reg_names, mut code)
+                                code.push(VmInstr { op: 3, w1: (ret_loc_base + fi).to_i64(), w2: mf.to_i64(), w3: 0, patch_lbl1: "", patch_lbl3: "" })
+                                fi += 1
+                            }
+                            code.push(VmInstr { op: 32, w1: 0, w2: 0, w3: 0, patch_lbl1: "", patch_lbl3: "" })
+                            i += 1
+                            continue
+                        }
+                    }
+                }
+                return vm_lower_err("vm_functions '${orig_name}': unsupported aggregate ret '${t}'")
+            }
             let sp = rest.find(" ") catch { NotFound => 0 }
             let rty = rest[0..sp].trim()
             let .Some(rbits) = vm_val_bits(rty) else {
@@ -616,9 +1010,14 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
             continue
         }
 
+        if t.starts_with("call void @llvm.lifetime.start.") || t.starts_with("call void @llvm.lifetime.end.") {
+            i += 1
+            continue
+        }
+
         if t.starts_with("call ") || t.starts_with("tail call ") {
             let clean_call = vm_strip_trailing_meta(t)
-            if vm_parse_direct_call(clean_call, "", false, alias_names, alias_regs, mut reg_names, mut code) is .Some(dc) {
+            if vm_parse_direct_call(clean_call, "", false, alias_names, alias_regs, mut agg_names, mut agg_field_tys, mut agg_field_regs, mut reg_names, mut code) is .Some(dc) {
                 let cid = direct_calls.len()
                 direct_calls.push(dc)
                 code.push(VmInstr { op: 36, w1: cid.to_i64(), w2: 0, w3: 0, patch_lbl1: "", patch_lbl3: "" })
@@ -646,34 +1045,72 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                     i += 1
                     continue
                 }
-                if rest.starts_with("{ ptr, i64, i64 }, ptr ") {
-                    let ptr_rest = rest[23..rest.len()].trim()
-                    let pc = ptr_rest.find(",") catch { NotFound => ptr_rest.len() }
-                    let ptr_tok = ptr_rest[0..pc].trim()
-                    let .Some(preg) = vm_resolve_operand(ptr_tok, "ptr", alias_names, alias_regs, mut reg_names, mut code) else {
-                        return vm_lower_err("vm_functions '${orig_name}': unresolved str load ptr '${ptr_tok}'")
+                if rest.starts_with("{") {
+                    let rb = rest.find("}") catch { NotFound => 0 }
+                    if rb > 0 {
+                        let lty = rest[0..(rb + 1)].trim()
+                        if vm_parse_agg_fields(lty) is .Some(lftys) {
+                            let after_ty = rest[(rb + 1)..rest.len()].trim()
+                            if after_ty.starts_with(", ptr ") {
+                                let ptr_rest = after_ty[6..after_ty.len()].trim()
+                                let pc = ptr_rest.find(",") catch { NotFound => ptr_rest.len() }
+                                let ptr_tok = ptr_rest[0..pc].trim()
+                                if vm_lookup_str(agg_slot_names, ptr_tok) is .Some(asi) {
+                                    if agg_slot_ftys[asi].len() == lftys.len() {
+                                        let base_s = agg_slot_bases[asi]
+                                        let fregs: Vec<u64> = []
+                                        let fi: u64 = 0
+                                        while fi < lftys.len() {
+                                            let .Some(fb) = vm_val_bits(lftys[fi]) else {
+                                                return vm_lower_err("vm_functions '${orig_name}': bad agg load field")
+                                            }
+                                            if local_widths[base_s + fi] != fb {
+                                                return vm_lower_err("vm_functions '${orig_name}': agg load field type mismatch on '${ptr_tok}'")
+                                            }
+                                            let fr = vm_new_tmp_reg(mut reg_names)
+                                            code.push(VmInstr { op: 2, w1: fr.to_i64(), w2: (base_s + fi).to_i64(), w3: 0, patch_lbl1: "", patch_lbl3: "" })
+                                            let mf = vm_emit_mask(fb, fr, mut reg_names, mut code)
+                                            fregs.push(mf)
+                                            fi += 1
+                                        }
+                                        agg_names.push(dst_name.clone())
+                                        agg_field_tys.push(lftys)
+                                        agg_field_regs.push(fregs)
+                                        i += 1
+                                        continue
+                                    }
+                                }
+                                if vm_agg_all_8byte(lftys) {
+                                    if vm_resolve_operand(ptr_tok, "ptr", alias_names, alias_regs, mut reg_names, mut code) is .Some(preg) {
+                                        has_mem_load = true
+                                        let fregs: Vec<u64> = []
+                                        let fi: u64 = 0
+                                        while fi < lftys.len() {
+                                            let src_p = if fi == 0 {
+                                                preg
+                                            } else {
+                                                let off_r = vm_new_tmp_reg(mut reg_names)
+                                                code.push(VmInstr { op: 1, w1: off_r.to_i64(), w2: 0, w3: (fi * 8).to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                                let pf_r = vm_new_tmp_reg(mut reg_names)
+                                                code.push(VmInstr { op: 4, w1: pf_r.to_i64(), w2: preg.to_i64(), w3: off_r.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                                pf_r
+                                            }
+                                            let fr = vm_new_tmp_reg(mut reg_names)
+                                            code.push(VmInstr { op: 35, w1: fr.to_i64(), w2: src_p.to_i64(), w3: 64, patch_lbl1: "", patch_lbl3: "" })
+                                            fregs.push(fr)
+                                            fi += 1
+                                        }
+                                        agg_names.push(dst_name.clone())
+                                        agg_field_tys.push(lftys)
+                                        agg_field_regs.push(fregs)
+                                        i += 1
+                                        continue
+                                    }
+                                }
+                            }
+                        }
                     }
-                    has_mem_load = true
-                    let r0 = vm_new_tmp_reg(mut reg_names)
-                    let r1 = vm_new_tmp_reg(mut reg_names)
-                    let r2 = vm_new_tmp_reg(mut reg_names)
-                    let off8 = vm_new_tmp_reg(mut reg_names)
-                    let p8 = vm_new_tmp_reg(mut reg_names)
-                    let off16 = vm_new_tmp_reg(mut reg_names)
-                    let p16 = vm_new_tmp_reg(mut reg_names)
-                    code.push(VmInstr { op: 35, w1: r0.to_i64(), w2: preg.to_i64(), w3: 64, patch_lbl1: "", patch_lbl3: "" })
-                    code.push(VmInstr { op: 1, w1: off8.to_i64(), w2: 0, w3: 8, patch_lbl1: "", patch_lbl3: "" })
-                    code.push(VmInstr { op: 4, w1: p8.to_i64(), w2: preg.to_i64(), w3: off8.to_i64(), patch_lbl1: "", patch_lbl3: "" })
-                    code.push(VmInstr { op: 35, w1: r1.to_i64(), w2: p8.to_i64(), w3: 64, patch_lbl1: "", patch_lbl3: "" })
-                    code.push(VmInstr { op: 1, w1: off16.to_i64(), w2: 0, w3: 16, patch_lbl1: "", patch_lbl3: "" })
-                    code.push(VmInstr { op: 4, w1: p16.to_i64(), w2: preg.to_i64(), w3: off16.to_i64(), patch_lbl1: "", patch_lbl3: "" })
-                    code.push(VmInstr { op: 35, w1: r2.to_i64(), w2: p16.to_i64(), w3: 64, patch_lbl1: "", patch_lbl3: "" })
-                    str3_names.push(dst_name.clone())
-                    str3_r0.push(r0)
-                    str3_r1.push(r1)
-                    str3_r2.push(r2)
-                    i += 1
-                    continue
+                    return vm_lower_err("vm_functions '${orig_name}': unsupported aggregate load '${t}'")
                 }
                 let comma = rest.find(", ptr ") catch {
                     NotFound => return vm_lower_err("vm_functions '${orig_name}': unsupported load '${t}'")
@@ -720,44 +1157,112 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                     NotFound => return vm_lower_err("vm_functions '${orig_name}': unsupported gep '${t}'")
                 }
                 let ety = rest[0..c1].trim()
-                let .Some(esz) = vm_elem_size(ety) else {
-                    return vm_lower_err("vm_functions '${orig_name}': unsupported gep element type '${ety}'")
-                }
                 let after1 = rest[(c1 + 6)..rest.len()].trim()
                 let c2 = after1.find(",") catch {
                     NotFound => return vm_lower_err("vm_functions '${orig_name}': unsupported gep syntax '${t}'")
                 }
                 let base_tok = after1[0..c2].trim()
                 let idx_part = after1[(c2 + 1)..after1.len()].trim()
-                if idx_part.contains(",") {
-                    return vm_lower_err("vm_functions '${orig_name}': multi-index gep not supported '${t}'")
-                }
-                let isp = idx_part.find(" ") catch { NotFound => 0 }
-                let ity = idx_part[0..isp].trim()
-                let .Some(ibits) = vm_int_bits(ity) else {
-                    return vm_lower_err("vm_functions '${orig_name}': unsupported gep index type '${ity}'")
-                }
-                let idx_tok = idx_part[(isp + 1)..idx_part.len()].trim()
                 let .Some(breg) = vm_resolve_operand(base_tok, "ptr", alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved gep base '${base_tok}'")
                 }
-                let .Some(ireg) = vm_resolve_operand(idx_tok, ity, alias_names, alias_regs, mut reg_names, mut code) else {
-                    return vm_lower_err("vm_functions '${orig_name}': unresolved gep idx '${idx_tok}'")
+                let idx_items = vm_split_top_level_commas(idx_part)
+                if idx_items.len() == 1 {
+                    let .Some(esz) = vm_elem_size(ety) else {
+                        return vm_lower_err("vm_functions '${orig_name}': unsupported gep element type '${ety}'")
+                    }
+                    let ip0 = idx_items[0].trim()
+                    let isp = ip0.find(" ") catch { NotFound => 0 }
+                    let ity = ip0[0..isp].trim()
+                    let .Some(ibits) = vm_int_bits(ity) else {
+                        return vm_lower_err("vm_functions '${orig_name}': unsupported gep index type '${ity}'")
+                    }
+                    let idx_tok = ip0[(isp + 1)..ip0.len()].trim()
+                    let .Some(ireg) = vm_resolve_operand(idx_tok, ity, alias_names, alias_regs, mut reg_names, mut code) else {
+                        return vm_lower_err("vm_functions '${orig_name}': unresolved gep idx '${idx_tok}'")
+                    }
+                    let sidx = vm_emit_sext(ibits, ireg, mut reg_names, mut code)
+                    let scaled = if esz == 1 {
+                        sidx
+                    } else {
+                        let sreg = vm_new_tmp_reg(mut reg_names)
+                        code.push(VmInstr { op: 1, w1: sreg.to_i64(), w2: 0, w3: esz.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                        let mreg = vm_new_tmp_reg(mut reg_names)
+                        code.push(VmInstr { op: 6, w1: mreg.to_i64(), w2: sidx.to_i64(), w3: sreg.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                        mreg
+                    }
+                    let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                    code.push(VmInstr { op: 4, w1: dreg.to_i64(), w2: breg.to_i64(), w3: scaled.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                    i += 1
+                    continue
                 }
-                let sidx = vm_emit_sext(ibits, ireg, mut reg_names, mut code)
-                let scaled = if esz == 1 {
-                    sidx
-                } else {
-                    let sreg = vm_new_tmp_reg(mut reg_names)
-                    code.push(VmInstr { op: 1, w1: sreg.to_i64(), w2: 0, w3: esz.to_i64(), patch_lbl1: "", patch_lbl3: "" })
-                    let mreg = vm_new_tmp_reg(mut reg_names)
-                    code.push(VmInstr { op: 6, w1: mreg.to_i64(), w2: sidx.to_i64(), w3: sreg.to_i64(), patch_lbl1: "", patch_lbl3: "" })
-                    mreg
+                if idx_items.len() == 2 {
+                    let ip0 = idx_items[0].trim()
+                    let ip1 = idx_items[1].trim()
+                    let sp0 = ip0.find(" ") catch { NotFound => 0 }
+                    let sp1 = ip1.find(" ") catch { NotFound => 0 }
+                    let ity0 = ip0[0..sp0].trim()
+                    let tok0 = ip0[(sp0 + 1)..ip0.len()].trim()
+                    let ity1 = ip1[0..sp1].trim()
+                    let tok1 = ip1[(sp1 + 1)..ip1.len()].trim()
+                    if vm_parse_agg_fields(ety) is .Some(aftys) {
+                        if vm_agg_all_8byte(aftys) && (vm_int_bits(ity0) is .Some(ib0)) && ity1 == "i32" {
+                            if parse_i64_literal(tok1) is .Some(fidx_i) {
+                                if fidx_i >= 0 && fidx_i.to_u64() < aftys.len() {
+                                    let f_off = fidx_i * 8
+                                    let stride = (aftys.len() * 8).to_i64()
+                                    let cur_p = breg
+                                    if tok0 != "0" {
+                                        let .Some(ir0) = vm_resolve_operand(tok0, ity0, alias_names, alias_regs, mut reg_names, mut code) else {
+                                            return vm_lower_err("vm_functions '${orig_name}': unresolved gep outer idx '${tok0}'")
+                                        }
+                                        let si0 = vm_emit_sext(ib0, ir0, mut reg_names, mut code)
+                                        let st_r = vm_new_tmp_reg(mut reg_names)
+                                        code.push(VmInstr { op: 1, w1: st_r.to_i64(), w2: 0, w3: stride, patch_lbl1: "", patch_lbl3: "" })
+                                        let mul_r = vm_new_tmp_reg(mut reg_names)
+                                        code.push(VmInstr { op: 6, w1: mul_r.to_i64(), w2: si0.to_i64(), w3: st_r.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                        let add_r = vm_new_tmp_reg(mut reg_names)
+                                        code.push(VmInstr { op: 4, w1: add_r.to_i64(), w2: cur_p.to_i64(), w3: mul_r.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                        cur_p = add_r
+                                    }
+                                    let fo_r = vm_new_tmp_reg(mut reg_names)
+                                    code.push(VmInstr { op: 1, w1: fo_r.to_i64(), w2: 0, w3: f_off, patch_lbl1: "", patch_lbl3: "" })
+                                    let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                                    code.push(VmInstr { op: 4, w1: dreg.to_i64(), w2: cur_p.to_i64(), w3: fo_r.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                    i += 1
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                    if ety.starts_with("[") && ety.ends_with("]") && tok0 == "0" && (vm_int_bits(ity0) is .Some(_)) && (vm_int_bits(ity1) is .Some(ib1)) {
+                        let inner_a = ety[1..(ety.len() - 1)].trim()
+                        let xp = inner_a.find(" x ") catch { NotFound => 0 }
+                        if xp > 0 {
+                            let elem_ty = inner_a[(xp + 3)..inner_a.len()].trim()
+                            if vm_elem_size(elem_ty) is .Some(esz) {
+                                let .Some(ir1) = vm_resolve_operand(tok1, ity1, alias_names, alias_regs, mut reg_names, mut code) else {
+                                    return vm_lower_err("vm_functions '${orig_name}': unresolved array gep idx '${tok1}'")
+                                }
+                                let si1 = vm_emit_sext(ib1, ir1, mut reg_names, mut code)
+                                let scaled = if esz == 1 {
+                                    si1
+                                } else {
+                                    let sr = vm_new_tmp_reg(mut reg_names)
+                                    code.push(VmInstr { op: 1, w1: sr.to_i64(), w2: 0, w3: esz.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                    let mr = vm_new_tmp_reg(mut reg_names)
+                                    code.push(VmInstr { op: 6, w1: mr.to_i64(), w2: si1.to_i64(), w3: sr.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                    mr
+                                }
+                                let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                                code.push(VmInstr { op: 4, w1: dreg.to_i64(), w2: breg.to_i64(), w3: scaled.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                i += 1
+                                continue
+                            }
+                        }
+                    }
                 }
-                let dreg = vm_alloc_reg(mut reg_names, dst_name)
-                code.push(VmInstr { op: 4, w1: dreg.to_i64(), w2: breg.to_i64(), w3: scaled.to_i64(), patch_lbl1: "", patch_lbl3: "" })
-                i += 1
-                continue
+                return vm_lower_err("vm_functions '${orig_name}': unsupported gep '${t}'")
             }
 
             if rhs.starts_with("call ") && rhs.contains(".with.overflow.") {
@@ -800,7 +1305,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
             }
 
             if rhs.starts_with("call ") || rhs.starts_with("tail call ") {
-                if vm_parse_direct_call(rhs, dst_name, true, alias_names, alias_regs, mut reg_names, mut code) is .Some(dc) {
+                if vm_parse_direct_call(rhs, dst_name, true, alias_names, alias_regs, mut agg_names, mut agg_field_tys, mut agg_field_regs, mut reg_names, mut code) is .Some(dc) {
                     let cid = direct_calls.len()
                     direct_calls.push(dc)
                     code.push(VmInstr { op: 36, w1: cid.to_i64(), w2: 0, w3: 0, patch_lbl1: "", patch_lbl3: "" })
@@ -808,6 +1313,60 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                     continue
                 }
                 return vm_lower_err("vm_functions '${orig_name}': unsupported call '${t}'")
+            }
+
+            if rhs.starts_with("insertvalue ") {
+                let rest = rhs[12..rhs.len()].trim()
+                if rest.starts_with("{") {
+                    let rb = rest.find("}") catch { NotFound => 0 }
+                    if rb > 0 {
+                        let aty = rest[0..(rb + 1)].trim()
+                        if vm_parse_agg_fields(aty) is .Some(aftys) {
+                            let after_ty = rest[(rb + 1)..rest.len()].trim()
+                            let parts = vm_split_top_level_commas(after_ty)
+                            if parts.len() == 3 {
+                                let base_tok = parts[0].trim()
+                                let val_part = parts[1].trim()
+                                let idx_s = parts[2].trim()
+                                if parse_i64_literal(idx_s) is .Some(fidx_i) {
+                                    if fidx_i >= 0 && fidx_i.to_u64() < aftys.len() {
+                                        let fidx = fidx_i.to_u64()
+                                        let vsp = val_part.find(" ") catch { NotFound => 0 }
+                                        if vsp > 0 {
+                                            let vty = val_part[0..vsp].trim()
+                                            let vtok = val_part[(vsp + 1)..val_part.len()].trim()
+                                            if vty == aftys[fidx] {
+                                                if vm_val_bits(vty) is .Some(vbits) {
+                                                    if vm_resolve_agg_operand(base_tok, aftys, agg_names, agg_field_regs, mut reg_names, mut code) is .Some(base_regs) {
+                                                        if vm_resolve_operand(vtok, vty, alias_names, alias_regs, mut reg_names, mut code) is .Some(vreg) {
+                                                            let mv = vm_emit_mask(vbits, vreg, mut reg_names, mut code)
+                                                            let new_regs: Vec<u64> = []
+                                                            let fi: u64 = 0
+                                                            while fi < base_regs.len() {
+                                                                if fi == fidx {
+                                                                    new_regs.push(mv)
+                                                                } else {
+                                                                    new_regs.push(base_regs[fi])
+                                                                }
+                                                                fi += 1
+                                                            }
+                                                            agg_names.push(dst_name.clone())
+                                                            agg_field_tys.push(aftys)
+                                                            agg_field_regs.push(new_regs)
+                                                            i += 1
+                                                            continue
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return vm_lower_err("vm_functions '${orig_name}': unsupported insertvalue '${t}'")
             }
 
             if rhs.starts_with("extractvalue ") {
@@ -829,22 +1388,14 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                             continue
                         }
                     }
-                    if vm_lookup_str(str3_names, agg) is .Some(si2) {
-                        if field_s == "0" {
-                            alias_names.push(dst_name.clone())
-                            alias_regs.push(str3_r0[si2])
-                            i += 1
-                            continue
-                        } else if field_s == "1" {
-                            alias_names.push(dst_name.clone())
-                            alias_regs.push(str3_r1[si2])
-                            i += 1
-                            continue
-                        } else if field_s == "2" {
-                            alias_names.push(dst_name.clone())
-                            alias_regs.push(str3_r2[si2])
-                            i += 1
-                            continue
+                    if vm_lookup_str(agg_names, agg) is .Some(ai) {
+                        if parse_i64_literal(field_s) is .Some(fi_i) {
+                            if fi_i >= 0 && fi_i.to_u64() < agg_field_regs[ai].len() {
+                                alias_names.push(dst_name.clone())
+                                alias_regs.push(agg_field_regs[ai][fi_i.to_u64()])
+                                i += 1
+                                continue
+                            }
                         }
                     }
                 }
@@ -1099,6 +1650,59 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 return vm_lower_err("vm_functions '${orig_name}': unsupported fp binop '${t}'")
             }
 
+            if rhs.starts_with("select i1 ") && rhs.contains("{") {
+                let parts = vm_split_top_level_commas(rhs[7..rhs.len()].trim())
+                if parts.len() == 3 {
+                    let c_tok = parts[0].trim()
+                    let cond_v = if c_tok.starts_with("i1 ") { c_tok[3..c_tok.len()].trim() } else { "" }
+                    let p1 = parts[1].trim()
+                    let p2 = parts[2].trim()
+                    if !cond_v.is_empty() && p1.starts_with("{") && p2.starts_with("{") {
+                        let rb1 = p1.find("}") catch { NotFound => 0 }
+                        let rb2 = p2.find("}") catch { NotFound => 0 }
+                        if rb1 > 0 && rb2 > 0 {
+                            let ty1 = p1[0..(rb1 + 1)].trim()
+                            let ty2 = p2[0..(rb2 + 1)].trim()
+                            if ty1 == ty2 {
+                                if vm_parse_agg_fields(ty1) is .Some(sftys) {
+                                    let t_tok = p1[(rb1 + 1)..p1.len()].trim()
+                                    let f_tok = p2[(rb2 + 1)..p2.len()].trim()
+                                    let .Some(rc) = vm_resolve_operand(cond_v, "i1", alias_names, alias_regs, mut reg_names, mut code) else {
+                                        return vm_lower_err("vm_functions '${orig_name}': unresolved aggregate select cond")
+                                    }
+                                    let .Some(t_regs) = vm_resolve_agg_operand(t_tok, sftys, agg_names, agg_field_regs, mut reg_names, mut code) else {
+                                        return vm_lower_err("vm_functions '${orig_name}': unresolved aggregate select true")
+                                    }
+                                    let .Some(f_regs) = vm_resolve_agg_operand(f_tok, sftys, agg_names, agg_field_regs, mut reg_names, mut code) else {
+                                        return vm_lower_err("vm_functions '${orig_name}': unresolved aggregate select false")
+                                    }
+                                    let out_regs: Vec<u64> = []
+                                    let fi: u64 = 0
+                                    while fi < sftys.len() {
+                                        let .Some(fb) = vm_val_bits(sftys[fi]) else {
+                                            return vm_lower_err("vm_functions '${orig_name}': bad agg select field")
+                                        }
+                                        let mt = vm_emit_mask(fb, t_regs[fi], mut reg_names, mut code)
+                                        let mf = vm_emit_mask(fb, f_regs[fi], mut reg_names, mut code)
+                                        let dr = vm_new_tmp_reg(mut reg_names)
+                                        let w3_pack = (mt << 32) | mf
+                                        code.push(VmInstr { op: 28, w1: dr.to_i64(), w2: rc.to_i64(), w3: w3_pack.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                                        out_regs.push(dr)
+                                        fi += 1
+                                    }
+                                    agg_names.push(dst_name.clone())
+                                    agg_field_tys.push(sftys)
+                                    agg_field_regs.push(out_regs)
+                                    i += 1
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                }
+                return vm_lower_err("vm_functions '${orig_name}': unsupported aggregate select '${t}'")
+            }
+
             if parse_ir_select(rhs) is .Some(sel) {
                 let .Some(sbits) = vm_val_bits(sel.ty) else {
                     return vm_lower_err("vm_functions '${orig_name}': unsupported select type '${sel.ty}'")
@@ -1154,7 +1758,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
     for tr in trampolines {
         label_names.push(tr.tramp_lbl.clone())
         label_pcs.push(code.len())
-        if !vm_emit_phi_edge_moves(phis, tr.pred_lbl, tr.tgt_lbl, alias_names, alias_regs, mut reg_names, mut code) {
+        if !vm_emit_phi_edge_moves(phis, tr.pred_lbl, tr.tgt_lbl, alias_names, alias_regs, agg_names, agg_field_regs, mut reg_names, mut code) {
             return vm_lower_err("vm_functions '${orig_name}': unresolved phi incoming value on edge ${tr.pred_lbl} -> ${tr.tgt_lbl}")
         }
         code.push(VmInstr { op: 29, w1: 0, w2: 0, w3: 0, patch_lbl1: tr.tgt_lbl.clone(), patch_lbl3: "" })
@@ -1184,7 +1788,11 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
         error: "",
         header: header.clone(),
         ret_ty: ret_ty,
+        ret_field_tys: ret_ftys,
+        ret_loc_base: ret_loc_base,
         params: params,
+        stack_allocas: stack_allocas,
+        num_param_regs: num_param_regs,
         code: code,
         used_ov_kinds: used_ov_kinds,
         trap_calls: trap_calls,
@@ -1255,7 +1863,22 @@ test "lower_ir_to_vm lowers phi, f32/f64 hex+dec, pointer store, and rejects agg
     assert found_f32_03
     assert found_f32_10
 
-    let bad_ir = "define internal fastcc { i64, i64 } @app.f(i64 %x) {\nentry:\n  ret { i64, i64 } zeroinitializer\n}\n"
+    let agg_ir = """
+        define internal fastcc { i64, i64 } @app.agg_fn({ ptr, i64, i64 } %s, i64 %x) {
+        entry:
+          %len = extractvalue { ptr, i64, i64 } %s, 1
+          %sum = add i64 %len, %x
+          %p0 = insertvalue { i64, i64 } poison, i64 %sum, 0
+          %p1 = insertvalue { i64, i64 } %p0, i64 %len, 1
+          ret { i64, i64 } %p1
+        }
+        """
+    let la = lower_ir_to_vm("agg_fn", agg_ir.lines())
+    assert la.ok
+    assert la.ret_field_tys.len() == 2
+    assert la.num_param_regs == 4
+
+    let bad_ir = "define internal fastcc { i64, i64, i64, i64, i64 } @app.f(i64 %x) {\nentry:\n  ret { i64, i64, i64, i64, i64 } zeroinitializer\n}\n"
     let lb = lower_ir_to_vm("f", bad_ir.lines())
     assert !lb.ok
     assert lb.error.contains("unsupported signature")

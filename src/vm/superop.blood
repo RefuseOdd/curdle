@@ -101,7 +101,9 @@ priv fn fuse_vm_superops(
                     inc_reg_count(mut reg_reads, ar.to_i64())
                 }
                 if dc.has_ret {
-                    inc_reg_count(mut reg_writes, dc.dst_reg.to_i64())
+                    for dr in dc.dst_regs {
+                        inc_reg_count(mut reg_writes, dr.to_i64())
+                    }
                 }
             }
         } else if op == 38 {
@@ -253,70 +255,30 @@ priv fn emit_vm_superop_handlers(
     rtk: RtkTable,
     mut site_id: u64,
 ) {
-    out.push("vm_sup_imm_xor:")
-    out.push("  %s53_w1 = load i64, ptr %vm_w1, align 8")
-    out.push("  %s53_c = load i64, ptr %vm_w2, align 8")
-    out.push("  %s53_dst = lshr i64 %s53_w1, 32")
-    out.push("  %s53_src = and i64 %s53_w1, 4294967295")
-    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s53_src", "%s53_va", "s53_l")
-    let v53 = vm_derive_u64(seed, fn_name, "sup_v53") % 7
-    emit_mba_op(mut out, "%s53_r", "i64", "%s53_va", "%s53_c", 0, v53, 9201, seed, fn_name, rtk)
-    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s53_dst", "%s53_r", "s53_s")
-    emit_vm_threaded_dispatch(mut out, "dt_s53", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
-    site_id += 1
-
-    out.push("vm_sup_imm_add:")
-    out.push("  %s54_w1 = load i64, ptr %vm_w1, align 8")
-    out.push("  %s54_c = load i64, ptr %vm_w2, align 8")
-    out.push("  %s54_dst = lshr i64 %s54_w1, 32")
-    out.push("  %s54_src = and i64 %s54_w1, 4294967295")
-    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s54_src", "%s54_va", "s54_l")
-    let v54 = vm_derive_u64(seed, fn_name, "sup_v54") % 7
-    emit_mba_op(mut out, "%s54_r", "i64", "%s54_va", "%s54_c", 1, v54, 9202, seed, fn_name, rtk)
-    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s54_dst", "%s54_r", "s54_s")
-    emit_vm_threaded_dispatch(mut out, "dt_s54", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
-    site_id += 1
-
-    out.push("vm_sup_imm_sub:")
-    out.push("  %s55_w1 = load i64, ptr %vm_w1, align 8")
-    out.push("  %s55_c = load i64, ptr %vm_w2, align 8")
-    out.push("  %s55_dst = lshr i64 %s55_w1, 32")
-    out.push("  %s55_src = and i64 %s55_w1, 4294967295")
-    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s55_src", "%s55_va", "s55_l")
-    let v55 = vm_derive_u64(seed, fn_name, "sup_v55") % 7
-    emit_mba_op(mut out, "%s55_r", "i64", "%s55_va", "%s55_c", 2, v55, 9203, seed, fn_name, rtk)
-    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s55_dst", "%s55_r", "s55_s")
-    emit_vm_threaded_dispatch(mut out, "dt_s55", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
-    site_id += 1
-
-    out.push("vm_sup_imm_and:")
-    out.push("  %s56_w1 = load i64, ptr %vm_w1, align 8")
-    out.push("  %s56_c = load i64, ptr %vm_w2, align 8")
-    out.push("  %s56_dst = lshr i64 %s56_w1, 32")
-    out.push("  %s56_src = and i64 %s56_w1, 4294967295")
-    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s56_src", "%s56_va", "s56_l")
-    let v56 = vm_derive_u64(seed, fn_name, "sup_v56") % 2
-    emit_mba_op(mut out, "%s56_r", "i64", "%s56_va", "%s56_c", 3, v56, 9204, seed, fn_name, rtk)
-    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s56_dst", "%s56_r", "s56_s")
-    emit_vm_threaded_dispatch(mut out, "dt_s56", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
-    site_id += 1
-
-    out.push("vm_sup_imm_mul:")
-    out.push("  %s57_w1 = load i64, ptr %vm_w1, align 8")
-    out.push("  %s57_c = load i64, ptr %vm_w2, align 8")
-    out.push("  %s57_dst = lshr i64 %s57_w1, 32")
-    out.push("  %s57_src = and i64 %s57_w1, 4294967295")
-    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s57_src", "%s57_va", "s57_l")
-    let v57 = vm_derive_u64(seed, fn_name, "sup_v57") % 3
-    emit_mba_op(mut out, "%s57_r", "i64", "%s57_va", "%s57_c", 5, v57, 9205, seed, fn_name, rtk)
-    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s57_dst", "%s57_r", "s57_s")
-    emit_vm_threaded_dispatch(mut out, "dt_s57", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
-    site_id += 1
+    let sim_lbls: Vec<str> = ["vm_sup_imm_xor", "vm_sup_imm_add", "vm_sup_imm_sub", "vm_sup_imm_and", "vm_sup_imm_mul"]
+    let sim_mba: Vec<u64> = [0, 1, 2, 3, 5]
+    let sim_mod: Vec<u64> = [7, 7, 7, 2, 3]
+    let sim_i: u64 = 0
+    while sim_i < 5 {
+        let oid = 53 + sim_i
+        out.push("${sim_lbls[sim_i]}:")
+        emit_vm_load_op(mut out, "%s${oid}_w1", 1)
+        emit_vm_load_op(mut out, "%s${oid}_c", 2)
+        out.push("  %s${oid}_dst = lshr i64 %s${oid}_w1, 32")
+        out.push("  %s${oid}_src = and i64 %s${oid}_w1, 4294967295")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s${oid}_src", "%s${oid}_va", "s${oid}_l")
+        let vv = vm_derive_u64(seed, fn_name, "sup_v${oid}") % sim_mod[sim_i]
+        emit_mba_op(mut out, "%s${oid}_r", "i64", "%s${oid}_va", "%s${oid}_c", sim_mba[sim_i], vv, 9201 + sim_i, seed, fn_name, rtk)
+        emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s${oid}_dst", "%s${oid}_r", "s${oid}_s")
+        emit_vm_threaded_dispatch(mut out, "dt_s${oid}", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
+        site_id += 1
+        sim_i += 1
+    }
 
     out.push("vm_sup_imm_cmp:")
-    out.push("  %s58_w1 = load i64, ptr %vm_w1, align 8")
-    out.push("  %s58_src = load i64, ptr %vm_w2, align 8")
-    out.push("  %s58_c = load i64, ptr %vm_w3, align 8")
+    emit_vm_load_op(mut out, "%s58_w1", 1)
+    emit_vm_load_op(mut out, "%s58_src", 2)
+    emit_vm_load_op(mut out, "%s58_c", 3)
     out.push("  %s58_pred = lshr i64 %s58_w1, 32")
     out.push("  %s58_dst = and i64 %s58_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s58_src", "%s58_va", "s58_l")
@@ -345,9 +307,8 @@ priv fn emit_vm_superop_handlers(
     site_id += 1
 
     out.push("vm_sup_bin_stloc:")
-    out.push("  %s59_w1 = load i64, ptr %vm_w1, align 8")
-    out.push("  %s59_w2 = load i64, ptr %vm_w2, align 8")
-    out.push("  %s59_rb = load i64, ptr %vm_w3, align 8")
+    emit_vm_load_ops(mut out, "s59", 3)
+    emit_vm_load_op(mut out, "%s59_rb", 3)
     out.push("  %s59_loc = lshr i64 %s59_w1, 32")
     out.push("  %s59_dst = and i64 %s59_w1, 4294967295")
     out.push("  %s59_sk = lshr i64 %s59_w2, 32")
@@ -376,9 +337,9 @@ priv fn emit_vm_superop_handlers(
     site_id += 1
 
     out.push("vm_sup_ldloc_bin:")
-    out.push("  %s60_w1 = load i64, ptr %vm_w1, align 8")
-    out.push("  %s60_loc = load i64, ptr %vm_w2, align 8")
-    out.push("  %s60_rb = load i64, ptr %vm_w3, align 8")
+    emit_vm_load_op(mut out, "%s60_w1", 1)
+    emit_vm_load_op(mut out, "%s60_loc", 2)
+    emit_vm_load_op(mut out, "%s60_rb", 3)
     out.push("  %s60_sk = lshr i64 %s60_w1, 32")
     out.push("  %s60_dst = and i64 %s60_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_locs", n_locs, "%s60_loc", "%s60_va", "s60_la")

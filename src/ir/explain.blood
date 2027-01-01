@@ -284,6 +284,12 @@ test "explain_llvm_ir reports vm eligibility, cff outcomes, exclusions, and miss
         bb_0:
           ret { i64, i64 } zeroinitializer
         }
+        define internal fastcc { i64, i64, i64, i64, i64 } @blood$$app_auth.wide_agg_fn$$4(i64 %x) {
+        entry_alloca:
+          br label %bb_0
+        bb_0:
+          ret { i64, i64, i64, i64, i64 } zeroinitializer
+        }
         define internal fastcc i64 @blood$$app_app.tiny_fn$$3(i64 %x) {
         entry_alloca:
           ret i64 %x
@@ -294,23 +300,27 @@ test "explain_llvm_ir reports vm eligibility, cff outcomes, exclusions, and miss
     cfg.package_name = "app"
     cfg.vm_functions.push("mix_key")
     cfg.vm_functions.push("agg_fn")
+    cfg.vm_functions.push("wide_agg_fn")
     cfg.vm_functions.push("missing_fn")
     let (entries, vm_m, prot_m) = explain_llvm_ir(cfg, sample)
     let rep = build_explain_report(cfg, entries, vm_m, prot_m, false, false)
     assert !rep.passed
-    assert rep.total_functions == 3
-    assert rep.vm_targets_matched == 2
+    assert rep.total_functions == 4
+    assert rep.vm_targets_matched == 3
     assert rep.vm_missing.len() == 1
     assert rep.vm_missing[0] == "missing_fn"
     assert rep.functions[0].name == "auth.mix_key"
     assert rep.functions[0].status == "vm"
     assert rep.functions[0].vm_eligible
     assert rep.functions[1].name == "auth.agg_fn"
-    assert rep.functions[1].status == "vm_ineligible"
-    assert !rep.functions[1].vm_eligible
-    assert !rep.functions[1].vm_reason.is_empty()
-    assert rep.functions[2].name == "app.tiny_fn"
-    assert rep.functions[2].cff_outcome == "skipped_small"
+    assert rep.functions[1].status == "vm"
+    assert rep.functions[1].vm_eligible
+    assert rep.functions[2].name == "auth.wide_agg_fn"
+    assert rep.functions[2].status == "vm_ineligible"
+    assert !rep.functions[2].vm_eligible
+    assert !rep.functions[2].vm_reason.is_empty()
+    assert rep.functions[3].name == "app.tiny_fn"
+    assert rep.functions[3].cff_outcome == "skipped_small"
 
     let dbg_ir = """
         define internal fastcc i64 @blood$$app_auth.mix_key$$1(i64 %x) {
@@ -328,11 +338,11 @@ test "explain_llvm_ir reports vm eligibility, cff outcomes, exclusions, and miss
           %r2 = xor i64 %x, 456, !dbg !15
           ret i64 %r2, !dbg !16
         }
-        define internal fastcc { i64, i64 } @blood$$app_auth.bad_vm$$2(i64 %x) {
+        define internal fastcc { i64, i64, i64, i64, i64 } @blood$$app_auth.bad_vm$$2(i64 %x) {
         entry_alloca:
           br label %bb_0
         bb_0:
-          ret { i64, i64 } zeroinitializer
+          ret { i64, i64, i64, i64, i64 } zeroinitializer
         }
         """
     let cfg_dbg = default_config()
