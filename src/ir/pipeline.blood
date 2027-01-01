@@ -18,6 +18,48 @@ pub struct IrObfResult {
     pub protect_matched: Vec<str>,
     pub vm_error: str,
 }
+priv fn parse_attr_group_id(line: str) -> Option<u64> {
+    if !line.starts_with("attributes #") {
+        return .None
+    }
+    let rest = line[12..line.len()]
+    let sp = rest.find(" ") catch { NotFound => return .None }
+    let id_s = rest[0..sp].trim()
+    let id = std.num.parse_u64(id_s) catch { _ => return .None }
+    .Some(id)
+}
+
+priv fn strip_inline_attrs_from_group(line: str, old_id: u64, new_id: u64) -> str {
+    let out = line.replace("attributes #${old_id} =", "attributes #${new_id} =")
+    out = out.replace(" alwaysinline", "")
+    out = out.replace("alwaysinline ", "")
+    out = out.replace(" inlinehint", "")
+    out = out.replace("inlinehint ", "")
+    out
+}
+
+priv fn find_header_attr_group_id(hdr: str) -> Option<(u64, u64, u64)> {
+    let at_pos = hdr.find("@") catch { NotFound => return .None }
+    let lp = hdr.find_from("(", at_pos) catch { NotFound => return .None }
+    let .Some(rp) = vm_find_matching_paren(hdr, lp) else { return .None }
+    let hp = hdr.find_from(" #", rp) catch { NotFound => return .None }
+    let start = hp + 2
+    let end = start
+    while end < hdr.len() {
+        let b = hdr.byte(end)
+        if b >= '0' && b <= '9' {
+            end += 1
+        } else {
+            break
+        }
+    }
+    if end <= start {
+        return .None
+    }
+    let id = std.num.parse_u64(hdr[start..end]) catch { _ => return .None }
+    .Some((id, hp + 1, end))
+}
+
 pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let lines = ir.lines()
     let rename_list: Vec<SymbolEntry> = []
@@ -87,6 +129,22 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let vm_err = ""
     let final_lines: Vec<str> = []
 
+    let attr_ids: Vec<u64> = []
+    let attr_lines: Vec<str> = []
+    let max_attr_id: u64 = 0
+    for cl in cleaned_lines {
+        if parse_attr_group_id(cl) is .Some(aid) {
+            attr_ids.push(aid)
+            attr_lines.push(cl.clone())
+            if aid >= max_attr_id {
+                max_attr_id = aid + 1
+            }
+        }
+    }
+    let cloned_src_ids: Vec<u64> = []
+    let cloned_dst_ids: Vec<u64> = []
+    let extra_attr_lines: Vec<str> = []
+
     if cfg.preset == .Hardened || !cfg.vm_functions.is_empty() || !cfg.protect_functions.is_empty() {
         let i: u64 = 0
         while i < cleaned_lines.len() {
@@ -137,8 +195,43 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                                 }
                             }
                         }
+                        let vm_fn_marker = "@${fn_name}("
                         for fl in vres.lines {
-                            final_lines.push(fl.clone())
+                            let cur_fl = fl.clone()
+                            if cur_fl.starts_with("define ") && cur_fl.contains(vm_fn_marker) {
+                                if find_header_attr_group_id(cur_fl) is .Some((aid, h_start, h_end)) {
+                                    let aidx: u64 = 0
+                                    while aidx < attr_ids.len() {
+                                        if attr_ids[aidx] == aid {
+                                            let aline = attr_lines[aidx]
+                                            if aline.contains("alwaysinline") || aline.contains("inlinehint") {
+                                                let new_id: u64 = 0
+                                                let found_clone = false
+                                                let ci_cl: u64 = 0
+                                                while ci_cl < cloned_src_ids.len() {
+                                                    if cloned_src_ids[ci_cl] == aid {
+                                                        new_id = cloned_dst_ids[ci_cl]
+                                                        found_clone = true
+                                                        break
+                                                    }
+                                                    ci_cl += 1
+                                                }
+                                                if !found_clone {
+                                                    new_id = max_attr_id
+                                                    max_attr_id += 1
+                                                    cloned_src_ids.push(aid)
+                                                    cloned_dst_ids.push(new_id)
+                                                    extra_attr_lines.push(strip_inline_attrs_from_group(aline, aid, new_id))
+                                                }
+                                                cur_fl = "${cur_fl[0..h_start]}#${new_id}${cur_fl[h_end..cur_fl.len()]}"
+                                            }
+                                            break
+                                        }
+                                        aidx += 1
+                                    }
+                                }
+                            }
+                            final_lines.push(cur_fl)
                         }
                         continue
                     }
@@ -186,6 +279,24 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     } else {
         for cl in cleaned_lines {
             final_lines.push(cl.clone())
+        }
+    }
+
+    for eal in extra_attr_lines {
+        final_lines.push(eal.clone())
+    }
+
+    if total_vm > 0 {
+        let has_trap_decl = false
+        for fl in final_lines {
+            let ft = fl.trim()
+            if ft.starts_with("declare ") && ft.contains("@llvm.trap(") {
+                has_trap_decl = true
+                break
+            }
+        }
+        if !has_trap_decl {
+            final_lines.push("declare void @llvm.trap()")
         }
     }
 
@@ -739,4 +850,30 @@ test "merges RTK constructor at priority 101 across empty, single-line, and mult
     assert r4.ir.contains("@user_ctor3")
     let ctor_hits = r4.ir.split("@llvm.global_ctors = ").len()
     assert ctor_hits == 2
+}
+
+test "vm clones alwaysinline attribute group without mutating sibling functions and declares llvm.trap" {
+    let ir = """
+        define internal fastcc i64 @blood$$app_app.vm_hot$$1(i64 %x) #0 {
+        entry:
+          %r = add i64 %x, 7
+          ret i64 %r
+        }
+        define internal fastcc i64 @blood$$app_app.keep_inline$$2(i64 %x) #0 {
+        entry:
+          ret i64 %x
+        }
+        attributes #0 = { alwaysinline nounwind }
+        """
+    let cfg = default_config()
+    cfg.preset = .Standard
+    cfg.vm_functions.push("vm_hot")
+    let res = obfuscate_llvm_ir(cfg, "attr-clone-seed", ir)
+    assert res.vm_error.is_empty()
+    assert res.functions_virtualized == 1
+    assert res.ir.contains("noinline #1 {")
+    assert res.ir.contains("attributes #0 = { alwaysinline nounwind }")
+    assert res.ir.contains("attributes #1 = { nounwind }")
+    assert res.ir.contains("declare void @llvm.trap()")
+    assert res.ir.contains("@_curdle_rtk_ready_")
 }

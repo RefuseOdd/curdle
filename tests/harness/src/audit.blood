@@ -192,26 +192,30 @@ priv fn count_switch_i32_cases(ir: str) -> u64 {
     max_cases
 }
 
-priv fn flip_first_vmbc_bit(ir: str) -> Option<str> {
+priv fn flip_nth_vmbc_bit(ir: str, target_idx: u64) -> Option<str> {
     let out: Vec<str> = []
+    let seen: u64 = 0
     let flipped = false
     for line in ir.lines() {
         if !flipped && line.starts_with("@_curdle_vmbc_") {
-            let p = line.find("[ i64 ") catch { NotFound => 0 }
-            if p > 0 {
-                let start = p + 6
-                let end = line.find_from(",", start) catch { NotFound => 0 }
-                if end > start {
-                    let num_s = line[start..end].trim()
-                    let parsed: Option<i64> = try std.num.parse_i64(num_s)
-                    if parsed is .Some(v) {
-                        let fv = v ^ 1
-                        out.push("${line[0..start]}${fv}${line[end..line.len()]}")
-                        flipped = true
-                        continue
+            if seen == target_idx {
+                let p = line.find("[ i64 ") catch { NotFound => 0 }
+                if p > 0 {
+                    let start = p + 6
+                    let end = line.find_from(",", start) catch { NotFound => 0 }
+                    if end > start {
+                        let num_s = line[start..end].trim()
+                        let parsed: Option<i64> = try std.num.parse_i64(num_s)
+                        if parsed is .Some(v) {
+                            let fv = v ^ 1
+                            out.push("${line[0..start]}${fv}${line[end..line.len()]}")
+                            flipped = true
+                            continue
+                        }
                     }
                 }
             }
+            seen += 1
         }
         out.push(line.clone())
     }
@@ -220,6 +224,10 @@ priv fn flip_first_vmbc_bit(ir: str) -> Option<str> {
     }
     let joined = std.text.join(out, "\n")
     .Some("${joined}\n")
+}
+
+priv fn flip_first_vmbc_bit(ir: str) -> Option<str> {
+    flip_nth_vmbc_bit(ir, 0)
 }
 
 pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
@@ -256,7 +264,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     let pkg_blood = "Package {\n    name: \"sentinel_app\"\n    version: \"0.1.0\"\n    entry: \"sentinel_app.main\"\n    src: \"src\"\n    ffi: Ffi {}\n}\n"
     let d = "$"
-    let main_blood = "namespace sentinel_app\n\npriv fn helper_mix(a: i64, b: i32, c: i16, dyn_v: i64) -> i64 {\n    let x: i64 = (a ^ dyn_v) ^ 0x4a5b6c7d1e2f3a4b\n    let y: i32 = (b ^ dyn_v.to_i32()).wrapping_add(0x2b3c4d5e)\n    let z: i16 = (c ^ dyn_v.to_i16()) ^ 23456\n    x.wrapping_add(y.to_i64()).wrapping_add(z.to_i64())\n}\n\npriv fn sentinel_vm(n: i64) -> i64 {\n    let acc: i64 = n ^ 0x3141592653589793\n    let i: i64 = 0\n    while i < 6 {\n        if (acc & 1) == 0 {\n            acc = acc.wrapping_add(0x19283746)\n        } else {\n            acc = acc ^ 0x27182818\n        }\n        i = i + 1\n    }\n    acc\n}\n\npriv fn sentinel_fp(a: f64, b: f32, n: i64) -> i64 {\n    let x: f64 = (a + b.to_f64() * 2.5) - (n.to_f64() * 0.25)\n    let y: f32 = (x.to_f32() + b) * 0.5f32\n    let res: f64 = if x > 5.0 && y != 0.0f32 { x + y.to_f64() } else { -x + y.to_f64() }\n    (res * 1000.0).to_i64()\n}\n\npriv fn check_tok(s: str) -> u64 {\n    match s {\n        \"AUDIT-SENTINEL-KEY-8841\" => 1,\n        \"AUDIT-BACKUP-TOK-9927\" => 2,\n        _ => 0,\n    }\n}\n\npub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {\n    let args = std.os.args()\n    let key = if args.len() > 0 { args[0] } else { \"DEFAULT\" }\n    let dyn_v = key.len().to_i64()\n    let h = helper_mix(0x5f6e7d8c9b0a1c2d, 0x3e4d5c6b, 19876, dyn_v)\n    let v = sentinel_vm(h ^ dyn_v)\n    let f = sentinel_fp(3.5, 1.5f32, dyn_v)\n    let k = check_tok(key)\n    std.sys.Stdio.write_out(\"h=${d}{h} v=${d}{v} f=${d}{f} k=${d}{k}\\n\")?\n    0\n}\n"
+    let main_blood = "namespace sentinel_app\n\npriv fn helper_mix(a: i64, b: i32, c: i16, dyn_v: i64) -> i64 {\n    let x: i64 = (a ^ dyn_v) ^ 0x4a5b6c7d1e2f3a4b\n    let y: i32 = (b ^ dyn_v.to_i32()).wrapping_add(0x2b3c4d5e)\n    let z: i16 = (c ^ dyn_v.to_i16()) ^ 23456\n    x.wrapping_add(y.to_i64()).wrapping_add(z.to_i64())\n}\n\npriv fn sentinel_vm(n: i64) -> i64 {\n    let acc: i64 = n ^ 0x3141592653589793\n    let i: i64 = 0\n    while i < 6 {\n        if (acc & 1) == 0 {\n            acc = acc.wrapping_add(0x19283746)\n        } else {\n            acc = acc ^ 0x27182818\n        }\n        i = i + 1\n    }\n    acc\n}\n\npriv fn sentinel_fp(a: f64, b: f32, n: i64, mut out: i64) -> i64 {\n    let x: f64 = (a + b.to_f64() * 2.5) - (n.to_f64() * 0.25)\n    let y: f32 = (x.to_f32() + b) * 0.5f32\n    let res: f64 = if x > 5.0 && y != 0.0f32 { x + y.to_f64() } else { -x + y.to_f64() }\n    let r = (res * 1000.0).to_i64()\n    out = r ^ n\n    r\n}\n\npriv fn check_tok(s: str) -> u64 {\n    match s {\n        \"AUDIT-SENTINEL-KEY-8841\" => 1,\n        \"AUDIT-BACKUP-TOK-9927\" => 2,\n        _ => 0,\n    }\n}\n\npub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {\n    let args = std.os.args()\n    let key = if args.len() > 0 { args[0] } else { \"DEFAULT\" }\n    let dyn_v = key.len().to_i64()\n    let h = helper_mix(0x5f6e7d8c9b0a1c2d, 0x3e4d5c6b, 19876, dyn_v)\n    let v = sentinel_vm(h ^ dyn_v)\n    let out_slot: i64 = 0\n    let f = sentinel_fp(3.5, 1.5f32, dyn_v, mut out_slot)\n    let k = check_tok(key)\n    std.sys.Stdio.write_out(\"h=${d}{h} v=${d}{v} f=${d}{f} s=${d}{out_slot} k=${d}{k}\\n\")?\n    0\n}\n"
 
     std.sys.Fs.write(path_join(pkg_dir, "package.blood"), std.bytes.of_str(pkg_blood))?
     std.sys.Fs.write(path_join(src_dir, "main.blood"), std.bytes.of_str(main_blood))?
@@ -348,9 +356,9 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let ir_out = path_join(tmp, "audit_out.ll")
     let ir_stripped = path_join(tmp, "audit_stripped.ll")
     let ir_o2 = path_join(tmp, "audit_o2.ll")
-    let sample_ir = "define i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %slot = alloca i64, align 8\n  br label %bb_0\nbb_0:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %m = mul i64 %a, %z\n  store i64 %m, ptr %slot, align 8\n  %cond = icmp sgt i32 %b, 0\n  br i1 %cond, label %bb_1, label %bb_2\nbb_1:\n  %v1 = load i64, ptr %slot, align 8\n  %r1 = add i64 %v1, %a\n  store i64 %r1, ptr %slot, align 8\n  br label %bb_3\nbb_2:\n  %v2 = load i64, ptr %slot, align 8\n  %r2 = sub i64 %v2, %a\n  store i64 %r2, ptr %slot, align 8\n  br label %bb_3\nbb_3:\n  %res = load i64, ptr %slot, align 8\n  ret i64 %res\n}\n\ndefine i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  %sum = add i64 %v, %n\n  ret i64 %sum\n}\n"
+    let sample_ir = "@early_ctor_res = internal global i64 0, align 8\n@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [ { i32, ptr, ptr } { i32 100, ptr @__early_vm_ctor, ptr null } ]\n\ndefine internal void @__early_vm_ctor() {\nentry:\n  %ev = call i64 @blood$$audit_audit.vmfn$$1(i64 42)\n  store i64 %ev, ptr @early_ctor_res, align 8\n  ret void\n}\n\ndefine i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %slot = alloca i64, align 8\n  br label %bb_0\nbb_0:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %m = mul i64 %a, %z\n  store i64 %m, ptr %slot, align 8\n  %cond = icmp sgt i32 %b, 0\n  br i1 %cond, label %bb_1, label %bb_2\nbb_1:\n  %v1 = load i64, ptr %slot, align 8\n  %r1 = add i64 %v1, %a\n  store i64 %r1, ptr %slot, align 8\n  br label %bb_3\nbb_2:\n  %v2 = load i64, ptr %slot, align 8\n  %r2 = sub i64 %v2, %a\n  store i64 %r2, ptr %slot, align 8\n  br label %bb_3\nbb_3:\n  %res = load i64, ptr %slot, align 8\n  ret i64 %res\n}\n\ndefine i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine i1 @blood$$audit_audit.vmauth$$4(i64 %k) {\nentry_alloca:\n  %ok = icmp eq i64 %k, 88776655\n  ret i1 %ok\n}\n\ndefine i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  %sum = add i64 %v, %n\n  ret i64 %sum\n}\n"
     std.sys.Fs.write(ir_in, std.bytes.of_str(sample_ir))?
-    let r_ir = run_cmd(curdle, ["ir", ir_in, "--preset", "hardened", "--vm", "vmfn", "--seed", seed.clone(), "-o", ir_out.clone()], tmp, 60)
+    let r_ir = run_cmd(curdle, ["ir", ir_in, "--preset", "hardened", "--vm", "vmfn", "--vm", "vmauth", "--seed", seed.clone(), "-o", ir_out.clone()], tmp, 60)
     if r_ir.timed_out || r_ir.launch_err || r_ir.exit_code != 0 {
         std.sys.Stdio.eprintln("audit: curdle ir failed (${r_ir.exit_code})\n${r_ir.stderr}")
         rm_rf(tmp)
@@ -410,11 +418,14 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     let tamper_status = "checked-ir"
     if !is_windows() {
-        let harness_main = "\ndefine i32 @main() {\nentry:\n  %v = call i64 @blood$$audit_audit.vmfn$$1(i64 42)\n  %ok = icmp eq i64 %v, 88776677\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
+        let harness_main = "\ndefine i32 @main() {\nentry:\n  %ev = load i64, ptr @early_ctor_res, align 8\n  %ok0 = icmp eq i64 %ev, 88776677\n  %v = call i64 @blood$$audit_audit.vmfn$$1(i64 42)\n  %ok1 = icmp eq i64 %v, 88776677\n  %a = call i1 @blood$$audit_audit.vmauth$$4(i64 42)\n  %ok2 = xor i1 %a, true\n  %ok01 = and i1 %ok0, %ok1\n  %ok = and i1 %ok01, %ok2\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
         let intact_ll = path_join(tmp, "vm_intact.ll")
         let intact_bin = path_join(tmp, "vm_intact")
         let tamper_ll = path_join(tmp, "vm_tamper.ll")
         let tamper_bin = path_join(tmp, "vm_tamper")
+        let auth_tamper_main = "\ndefine i32 @main() {\nentry:\n  %a = call i1 @blood$$audit_audit.vmauth$$4(i64 42)\n  %r = select i1 %a, i32 0, i32 1\n  ret i32 %r\n}\n"
+        let auth_ll = path_join(tmp, "vm_auth_tamper.ll")
+        let auth_bin = path_join(tmp, "vm_auth_tamper")
         std.sys.Fs.write(intact_ll, std.bytes.of_str("${out_ir_txt}${harness_main}"))?
         let c_intact = run_cmd(clang_bin, ["-x", "ir", "-O2", intact_ll, "-o", intact_bin.clone()], tmp, 60)
         if c_intact.timed_out || c_intact.launch_err || c_intact.exit_code != 0 {
@@ -423,7 +434,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             return 1
         }
         let r_intact = run_cmd(intact_bin, [], tmp, 30)
-        if r_intact.exit_code != 0 {
+        if r_intact.timed_out || r_intact.launch_err || r_intact.exit_code != 0 {
             std.sys.Stdio.eprintln("audit: intact VM probe returned unexpected exit ${r_intact.exit_code}")
             rm_rf(tmp)
             return 1
@@ -441,12 +452,30 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             return 1
         }
         let r_tamper = run_cmd(tamper_bin, [], tmp, 30)
-        if r_tamper.exit_code == 0 {
-            std.sys.Stdio.eprintln("audit: TAMPER FAILED — 1-bit bytecode patch still produced valid output")
+        if r_tamper.timed_out || r_tamper.launch_err || r_tamper.exit_code >= 0 {
+            std.sys.Stdio.eprintln("audit: TAMPER FAILED — 1-bit bytecode patch did not trap (exit=${r_tamper.exit_code})")
             rm_rf(tmp)
             return 1
         }
-        tamper_status = "1bit-broken"
+        let .Some(auth_tampered_ir) = flip_nth_vmbc_bit(out_ir_txt, 1) else {
+            std.sys.Stdio.eprintln("audit: could not locate second @_curdle_vmbc_ for i1 tamper probe")
+            rm_rf(tmp)
+            return 1
+        }
+        std.sys.Fs.write(auth_ll, std.bytes.of_str("${auth_tampered_ir}${auth_tamper_main}"))?
+        let c_auth = run_cmd(clang_bin, ["-x", "ir", "-O2", auth_ll, "-o", auth_bin.clone()], tmp, 60)
+        if c_auth.timed_out || c_auth.launch_err || c_auth.exit_code != 0 {
+            std.sys.Stdio.eprintln("audit: failed compiling i1 tampered VM probe (${c_auth.exit_code})\n${c_auth.stderr}")
+            rm_rf(tmp)
+            return 1
+        }
+        let r_auth = run_cmd(auth_bin, [], tmp, 30)
+        if r_auth.timed_out || r_auth.launch_err || r_auth.exit_code >= 0 {
+            std.sys.Stdio.eprintln("audit: i1 TAMPER FAILED — 1-bit bytecode patch failed open or did not trap (exit=${r_auth.exit_code})")
+            rm_rf(tmp)
+            return 1
+        }
+        tamper_status = "1bit-trapped-i64+i1"
     }
 
     rm_rf(tmp)

@@ -25,6 +25,7 @@ priv fn format_rtk_globals_and_ctor(seed: str, rtk: RtkTable, vm_init_syms: Vec<
     let tag = rtk.tag
     let rta_sym = "@_curdle_rta_${tag}"
     let rtb_sym = "@_curdle_rtb_${tag}"
+    let ready_sym = "@_curdle_rtk_ready_${tag}"
     let ctor_sym = "@_curdle_rtk_init_${tag}"
     let init_iv = derive_u64_mask(seed, "rtk:iv", 0) | 1
     let mix_m = derive_u64_mask(seed, "rtk:mix", 1) | 1
@@ -42,10 +43,17 @@ priv fn format_rtk_globals_and_ctor(seed: str, rtk: RtkTable, vm_init_syms: Vec<
     }
     let out: Vec<str> = []
     out.push("${rtk.sym} = internal global [8 x i64] zeroinitializer, align 8")
+    out.push("${ready_sym} = internal global i8 0, align 1")
     out.push("${rta_sym} = private unnamed_addr constant [8 x i64] [ ${std.text.join(a_strs, ", ")} ], align 8")
     out.push("${rtb_sym} = private unnamed_addr constant [8 x i64] [ ${std.text.join(b_strs, ", ")} ], align 8")
     out.push("define internal void ${ctor_sym}() optnone noinline {")
     out.push("entry:")
+    out.push("  %rdy = load i8, ptr ${ready_sym}, align 1")
+    out.push("  %already = icmp ne i8 %rdy, 0")
+    out.push("  br i1 %already, label %already_done, label %init_start")
+    out.push("already_done:")
+    out.push("  ret void")
+    out.push("init_start:")
     out.push("  %i_p = alloca i64, align 8")
     out.push("  %acc_p = alloca i64, align 8")
     out.push("  %aslr_p = alloca i64, align 8")
@@ -83,6 +91,7 @@ priv fn format_rtk_globals_and_ctor(seed: str, rtk: RtkTable, vm_init_syms: Vec<
             out.push("  call void ${vinit}()")
         }
     }
+    out.push("  store i8 1, ptr ${ready_sym}, align 1")
     out.push("  ret void")
     out.push("}")
     (out, ctor_sym)

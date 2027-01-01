@@ -41,6 +41,7 @@ priv struct VmTrapCall {
 priv struct VmPhiNode {
     pub block_lbl: str,
     pub dst_reg: u64,
+    pub ty: str,
     pub bits: u64,
     pub vals: Vec<str>,
     pub preds: Vec<str>,
@@ -155,7 +156,12 @@ priv fn vm_find_matching_paren(s: str, lp: u64) -> Option<u64> {
 }
 
 priv fn vm_parse_header(header: str) -> Option<(str, Vec<VmParam>)> {
-    if header.contains("returns_twice") || header.contains("sret(") || header.contains("...") {
+    if header.contains("returns_twice")
+        || header.contains("sret(")
+        || header.contains("...")
+        || header.contains("comdat")
+        || header.contains("available_externally")
+    {
         return .None
     }
     let at_pos = header.find("@") catch { NotFound => return .None }
@@ -275,6 +281,7 @@ priv fn vm_parse_hex_u64(s: str) -> Option<u64> {
 
 priv fn vm_resolve_operand(
     op_str: str,
+    ty: str,
     alias_names: Vec<str>,
     alias_regs: Vec<u64>,
     mut reg_names: Vec<str>,
@@ -287,12 +294,29 @@ priv fn vm_resolve_operand(
         }
         return vm_lookup_str(reg_names, t)
     }
-    let imm: i64 = if t == "true" {
+    let imm: i64 = if ty == "float" {
+        if t == "undef" || t == "poison" {
+            0
+        } else if vm_parse_hex_u64(t) is .Some(hv) {
+            let d = std.f64.from_bits(hv)
+            std.f32.to_bits(d.to_f32()).to_u64().to_i64()
+        } else {
+            let fv = std.num.parse_f32(t) catch { std.Malformed { .. } => return .None }
+            std.f32.to_bits(fv).to_u64().to_i64()
+        }
+    } else if ty == "double" {
+        if t == "undef" || t == "poison" {
+            0
+        } else if vm_parse_hex_u64(t) is .Some(hv) {
+            hv.to_i64()
+        } else {
+            let dv = std.num.parse_f64(t) catch { std.Malformed { .. } => return .None }
+            std.f64.to_bits(dv).to_i64()
+        }
+    } else if t == "true" {
         1
-    } else if t == "false" || t == "null" || t == "undef" || t == "poison" || t == "0.0" || t == "0.000000e+00" {
+    } else if t == "false" || t == "null" || t == "undef" || t == "poison" {
         0
-    } else if vm_parse_hex_u64(t) is .Some(hv) {
-        hv.to_i64()
     } else {
         let .Some(v) = parse_i64_literal(t) else { return .None }
         v
