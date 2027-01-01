@@ -186,7 +186,34 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     }
 
     if q_hidden_total > 0 || total_user > 0 || total_vm > 0 || total_const > 0 || total_mba > 0 {
-        final_lines.push(format_rtk_global(make_rtk_table(seed)))
+        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, make_rtk_table(seed))
+        for rl in rtk_lines {
+            final_lines.push(rl.clone())
+        }
+        let ctor_entry = "{ i32, ptr, ptr } { i32 65535, ptr ${ctor_sym}, ptr null }"
+        let merged_ctor = false
+        let ci: u64 = 0
+        while ci < final_lines.len() {
+            let fl = final_lines[ci]
+            if fl.starts_with("@llvm.global_ctors = ") && fl.contains("[") && fl.contains(" x ") {
+                let lb = fl.find("[") catch { NotFound => 0 }
+                let xp = fl.find_from(" x ", lb) catch { NotFound => 0 }
+                if xp > lb + 1 {
+                    let old_n = std.num.parse_u64(fl[(lb + 1)..xp].trim()) catch { _ => 0 }
+                    let last_rb = fl.rfind("]") catch { NotFound => 0 }
+                    if old_n > 0 && last_rb > xp {
+                        let new_n = old_n + 1
+                        final_lines[ci] = "${fl[0..(lb + 1)]}${new_n}${fl[xp..last_rb]}, ${ctor_entry} ${fl[last_rb..fl.len()]}"
+                        merged_ctor = true
+                        break
+                    }
+                }
+            }
+            ci += 1
+        }
+        if !merged_ctor {
+            final_lines.push("@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [ ${ctor_entry} ]")
+        }
     }
 
     let joined = std.text.join(final_lines, "\n")
