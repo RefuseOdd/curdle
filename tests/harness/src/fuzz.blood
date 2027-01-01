@@ -222,6 +222,10 @@ pub fn cmd_fuzz(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.P
         std.sys.Stdio.eprintln("diff_fuzz: curdle binary not found: ${curdle}")
         return 1
     }
+    curdle = resolve_existing_path(curdle)
+    if !keep_failures.is_empty() {
+        keep_failures = resolve_output_path(keep_failures)
+    }
 
     let seed_val: u64 = if seed_raw == "random" {
         std.sys.Clock.now() & 0xffffffff
