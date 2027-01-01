@@ -71,13 +71,13 @@ priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
             i += 1
             continue
         }
-        if b == ' ' && i + 2 < n && line.byte(i + 1) == '#' {
+        if (b == ' ' || b == '\t') && i + 2 < n && line.byte(i + 1) == '#' {
             let ds = i + 2
             let de = ds
             while de < n && line.byte(de) >= '0' && line.byte(de) <= '9' {
                 de += 1
             }
-            let after_ok = de == n || line.byte(de) == ' ' || line.byte(de) == '{' || line.byte(de) == ',' || line.byte(de) == ';'
+            let after_ok = de == n || line.byte(de) == ' ' || line.byte(de) == '\t' || line.byte(de) == '\r' || line.byte(de) == '{' || line.byte(de) == ',' || line.byte(de) == ';'
             if de > ds && after_ok {
                 let aid = std.num.parse_u64(line[ds..de]) catch { _ => std.u64.MAX }
                 if empty_ids.contains(aid) {
@@ -203,6 +203,11 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let attr_ids: Vec<u64> = []
     let attr_lines: Vec<str> = []
     let max_attr_id: u64 = 0
+    for eid in empty_attr_ids {
+        if eid >= max_attr_id {
+            max_attr_id = eid + 1
+        }
+    }
     for cl in cleaned_lines {
         if parse_attr_group_id(cl) is .Some(aid) {
             attr_ids.push(aid)
@@ -995,4 +1000,15 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert !res3.ir.contains(" #0")
     assert res3.ir.contains("declare i64 @ext_fn(i64) #10")
     assert res3.ir.contains("attributes #10 = { nounwind }")
+
+    let ir_quoted = "define internal fastcc i64 @blood$$app_app.qmem_vm$$1(i64 %x) #0 {\nentry:\n  %s = add i64 %x, 5\n  ret i64 %s\n}\ndefine internal fastcc i64 @blood$$app_app.qmem_call$$2(i64 %x)\t#1\r\n{\nentry:\n  %r = call i64 @\"log memory(bytes)\"(i64 %x)\t#1\r\n  ret i64 %r\n}\ndeclare i64 @\"log memory(bytes)\"(i64)\t#1\r\nattributes #0 = { alwaysinline nounwind }\nattributes #1 = { memory(write) }\n"
+    let cfg4 = default_config()
+    cfg4.preset = .Hardened
+    cfg4.vm_functions.push("qmem_vm")
+    let res4 = obfuscate_llvm_ir(cfg4, "qmem-seed", ir_quoted)
+    assert res4.vm_error.is_empty()
+    assert res4.ir.contains("@\"log memory(bytes)\"")
+    assert !res4.ir.contains("attributes #1 =")
+    assert !res4.ir.contains("\t#1")
+    assert res4.ir.contains("attributes #2 = { nounwind }")
 }
