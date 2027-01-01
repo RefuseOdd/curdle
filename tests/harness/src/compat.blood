@@ -55,6 +55,12 @@ pub fn cmd_compat(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys
         std.sys.Stdio.eprintln("run_compat: curdle binary not found: ${curdle}")
         return 1
     }
+    curdle = resolve_existing_path(curdle)
+    if !is_dir_path(repo) {
+        std.sys.Stdio.eprintln("run_compat: repo directory not found: ${repo}")
+        return 1
+    }
+    repo = resolve_existing_path(repo)
 
     let compat_src = path_join(path_join(repo, "tests"), "compat")
     if !is_dir_path(compat_src) {

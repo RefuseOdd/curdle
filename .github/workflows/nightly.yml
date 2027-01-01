@@ -1,0 +1,110 @@
+name: Nightly Fuzz
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      count:
+        description: 'Number of random programs to fuzz per OS'
+        required: false
+        default: '25'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang and LLD
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build Curdle and harness, and run random fuzzing (Linux)
+        env:
+          FUZZ_COUNT: ${{ inputs.count || '25' }}
+        run: |
+          set -euo pipefail
+          blood --version
+          blood build --release -o curdle
+          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
+          ./curdle-harness fuzz --curdle ./curdle --seed random --count "$FUZZ_COUNT" --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/nightly-fuzz-failures-linux"
+
+      - name: Upload fuzz failure fixtures (Linux)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-fuzz-failures-linux
+          path: nightly-fuzz-failures-linux
+          if-no-files-found: ignore
+
+  fuzz-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build Curdle and harness, and run random fuzzing (Windows)
+        shell: pwsh
+        env:
+          FUZZ_COUNT: ${{ inputs.count || '25' }}
+        run: |
+          blood --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood build --release -o curdle.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location tests\harness
+          blood check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood build --release -o "$env:GITHUB_WORKSPACE\curdle-harness.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          .\curdle-harness.exe fuzz --curdle .\curdle.exe --seed random --count "$env:FUZZ_COUNT" --curdle-seeds 2 --keep-failures "$env:GITHUB_WORKSPACE\nightly-fuzz-failures-windows"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload fuzz failure fixtures (Windows)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-fuzz-failures-windows
+          path: nightly-fuzz-failures-windows
+          if-no-files-found: ignore
+
+  fuzz-macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build Curdle and harness, and run random fuzzing (macOS)
+        env:
+          FUZZ_COUNT: ${{ inputs.count || '25' }}
+        run: |
+          set -euo pipefail
+          blood --version
+          blood build --release -o curdle
+          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
+          ./curdle-harness fuzz --curdle ./curdle --seed random --count "$FUZZ_COUNT" --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/nightly-fuzz-failures-macos"
+
+      - name: Upload fuzz failure fixtures (macOS)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-fuzz-failures-macos
+          path: nightly-fuzz-failures-macos
+          if-no-files-found: ignore

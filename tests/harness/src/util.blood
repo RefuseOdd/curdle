@@ -179,6 +179,38 @@ pub fn format_ratio_x1000(num: u64, den: u64) -> str {
     "${whole}.${f_str}"
 }
 
+pub fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+pub fn is_abs_path(p: str) -> bool {
+    if p.is_empty() {
+        return false
+    }
+    if p.starts_with("/") || p.starts_with("\\") {
+        return true
+    }
+    p.len() >= 3 && p.byte(1) == 58 && (p.byte(2) == 47 || p.byte(2) == 92)
+}
+
+pub fn resolve_existing_path(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() {
+        return ""
+    }
+    std.sys.Fs.resolve(path) catch { _ => path.clone() }
+}
+
+pub fn resolve_output_path(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() || is_abs_path(path) {
+        return path.clone()
+    }
+    let cwd = std.sys.Fs.resolve(".") catch { _ => "" }
+    if cwd.is_empty() {
+        return path.clone()
+    }
+    path_join(cwd, path)
+}
+
 pub fn format_ms_x100(ns: u64) -> str {
     let hundredths = ns / 10000
     let whole = hundredths / 100
