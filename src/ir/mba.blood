@@ -2,8 +2,10 @@ namespace curdle
 
 priv struct RtkTable {
     pub sym: str,
+    pub sym2: str,
     pub tag: str,
     pub vals: Vec<u64>,
+    pub vals2: Vec<u64>,
 }
 
 priv fn make_rtk_table(seed: str) -> RtkTable {
@@ -18,7 +20,13 @@ priv fn make_rtk_table(seed: str) -> RtkTable {
         derive_u64_mask(seed, "rtk", 6) | 1,
         derive_u64_mask(seed, "rtk", 7) | 1,
     ]
-    RtkTable { sym: "@_curdle_rtk_${tag}", tag: tag, vals: vals }
+    let vals2: Vec<u64> = [
+        derive_u64_mask(seed, "rtk2", 0) | 1,
+        derive_u64_mask(seed, "rtk2", 1) | 1,
+        derive_u64_mask(seed, "rtk2", 2) | 1,
+        derive_u64_mask(seed, "rtk2", 3) | 1,
+    ]
+    RtkTable { sym: "@_curdle_rtk_${tag}", sym2: "@_curdle_rtk2_${tag}", tag: tag, vals: vals, vals2: vals2 }
 }
 
 priv fn format_rtk_globals_and_ctor(
@@ -32,14 +40,20 @@ priv fn format_rtk_globals_and_ctor(
     let tag = rtk.tag
     let rta_sym = "@_curdle_rta_${tag}"
     let rtb_sym = "@_curdle_rtb_${tag}"
+    let rtc_sym = "@_curdle_rtc_${tag}"
     let ready_sym = "@_curdle_rtk_ready_${tag}"
+    let ready2_sym = "@_curdle_rtk2_ready_${tag}"
     let ctor_sym = "@_curdle_rtk_init_${tag}"
+    let init2_sym = "@_curdle_rtk2_init_${tag}"
     let init_iv = derive_u64_mask(seed, "rtk:iv", 0) | 1
     let mix_m = derive_u64_mask(seed, "rtk:mix", 1) | 1
+    let mix2_m = derive_u64_mask(seed, "rtk2:mix", 2) | 1
     let a_strs: Vec<str> = []
     let b_strs: Vec<str> = []
+    let c_strs: Vec<str> = []
     let rta_u64s: Vec<u64> = []
     let rtb_u64s: Vec<u64> = []
+    let rtc_u64s: Vec<u64> = []
     let acc = init_iv
     let i: u64 = 0
     while i < 8 {
@@ -52,10 +66,21 @@ priv fn format_rtk_globals_and_ctor(
         b_strs.push("i64 ${bv.to_i64()}")
         i += 1
     }
+    let acc2 = derive_u64_mask(seed, "rtk2:iv", 0) | 1
+    let j2: u64 = 0
+    while j2 < 4 {
+        let base_m = (rtk.vals[j2] ^ rtk.vals[j2 + 4]).wrapping_mul(mix2_m)
+        acc2 = (acc2 ^ base_m).wrapping_mul(mix2_m)
+        let cv = rtk.vals2[j2] ^ acc2
+        rtc_u64s.push(cv)
+        c_strs.push("i64 ${cv.to_i64()}")
+        j2 += 1
+    }
     let at_iv = derive_u64_mask(seed, "at:iv", 0) | 1
     let at_mul = derive_u64_mask(seed, "at:mul", 1) | 1
     let at_exp = at_avalanche_fold(at_iv, rta_u64s, at_mul)
     at_exp = at_avalanche_fold(at_exp, rtb_u64s, at_mul)
+    at_exp = at_avalanche_fold(at_exp, rtc_u64s, at_mul)
     for tbl in extra_tables {
         at_exp = at_avalanche_fold(at_exp, tbl.words, at_mul)
     }
@@ -63,23 +88,35 @@ priv fn format_rtk_globals_and_ctor(
 
     let out: Vec<str> = []
     out.push("${rtk.sym} = internal global [8 x i64] zeroinitializer, align 8")
+    out.push("${rtk.sym2} = internal global [4 x i64] zeroinitializer, align 8")
     out.push("${ready_sym} = internal global i8 0, align 1")
+    out.push("${ready2_sym} = internal global i8 0, align 1")
     out.push("${rta_sym} = private unnamed_addr constant [8 x i64] [ ${std.text.join(a_strs, ", ")} ], align 8")
     out.push("${rtb_sym} = private unnamed_addr constant [8 x i64] [ ${std.text.join(b_strs, ", ")} ], align 8")
+    out.push("${rtc_sym} = private unnamed_addr constant [4 x i64] [ ${std.text.join(c_strs, ", ")} ], align 8")
     for afl in at_fn_lines {
         out.push(afl.clone())
     }
     out.push("define internal void ${ctor_sym}() optnone noinline {")
     out.push("entry:")
-    out.push("  %rdy = load i8, ptr ${ready_sym}, align 1")
-    out.push("  %already = icmp ne i8 %rdy, 0")
-    out.push("  br i1 %already, label %already_done, label %init_start")
-    out.push("already_done:")
-    out.push("  ret void")
-    out.push("init_start:")
     out.push("  %i_p = alloca i64, align 8")
     out.push("  %acc_p = alloca i64, align 8")
     out.push("  %aslr_p = alloca i64, align 8")
+    out.push("  br label %spin")
+    out.push("spin:")
+    out.push("  %rdy = load atomic i8, ptr ${ready_sym} acquire, align 1")
+    out.push("  %already = icmp eq i8 %rdy, 2")
+    out.push("  br i1 %already, label %already_done, label %try_claim")
+    out.push("try_claim:")
+    out.push("  %busy = icmp eq i8 %rdy, 1")
+    out.push("  br i1 %busy, label %spin, label %do_cas")
+    out.push("do_cas:")
+    out.push("  %cas = cmpxchg ptr ${ready_sym}, i8 0, i8 1 acq_rel acquire")
+    out.push("  %won = extractvalue { i8, i1 } %cas, 1")
+    out.push("  br i1 %won, label %init_start, label %spin")
+    out.push("already_done:")
+    out.push("  ret void")
+    out.push("init_start:")
     out.push("  %aslr = ptrtoint ptr ${rtk.sym} to i64")
     out.push("  store i64 %aslr, ptr %aslr_p, align 8")
     out.push("  store i64 0, ptr %i_p, align 8")
@@ -111,7 +148,8 @@ priv fn format_rtk_globals_and_ctor(
     out.push("exit:")
     out.push("  %at_0 = call fastcc i64 ${at_chk_sym}(ptr ${rta_sym}, i64 8, i64 ${at_iv.to_i64()}, i64 ${at_mul.to_i64()})")
     out.push("  %at_1 = call fastcc i64 ${at_chk_sym}(ptr ${rtb_sym}, i64 8, i64 %at_0, i64 ${at_mul.to_i64()})")
-    let prev_at = "%at_1"
+    out.push("  %at_2 = call fastcc i64 ${at_chk_sym}(ptr ${rtc_sym}, i64 4, i64 %at_1, i64 ${at_mul.to_i64()})")
+    let prev_at = "%at_2"
     let ti: u64 = 0
     while ti < extra_tables.len() {
         let tbl = extra_tables[ti]
@@ -158,7 +196,89 @@ priv fn format_rtk_globals_and_ctor(
             out.push("  call void ${vinit}()")
         }
     }
-    out.push("  store i8 1, ptr ${ready_sym}, align 1")
+    out.push("  store atomic i8 2, ptr ${ready_sym} release, align 1")
+    out.push("  ret void")
+    out.push("}")
+
+    let init2_iv = derive_u64_mask(seed, "rtk2:iv", 0) | 1
+    out.push("define internal void ${init2_sym}() optnone noinline {")
+    out.push("entry:")
+    out.push("  %j_p = alloca i64, align 8")
+    out.push("  %a2_p = alloca i64, align 8")
+    out.push("  br label %spin2")
+    out.push("spin2:")
+    out.push("  %r2 = load atomic i8, ptr ${ready2_sym} acquire, align 1")
+    out.push("  %d2 = icmp eq i8 %r2, 2")
+    out.push("  br i1 %d2, label %done2, label %try2")
+    out.push("try2:")
+    out.push("  %busy2 = icmp eq i8 %r2, 1")
+    out.push("  br i1 %busy2, label %spin2, label %cas2")
+    out.push("cas2:")
+    out.push("  %c2_res = cmpxchg ptr ${ready2_sym}, i8 0, i8 1 acq_rel acquire")
+    out.push("  %won2 = extractvalue { i8, i1 } %c2_res, 1")
+    out.push("  br i1 %won2, label %chk1, label %spin2")
+    out.push("done2:")
+    out.push("  ret void")
+    out.push("chk1:")
+    out.push("  %r1 = load atomic i8, ptr ${ready_sym} acquire, align 1")
+    out.push("  %n1 = icmp ne i8 %r1, 2")
+    out.push("  br i1 %n1, label %run1, label %start2")
+    out.push("run1:")
+    out.push("  call void ${ctor_sym}()")
+    out.push("  br label %start2")
+    out.push("start2:")
+    out.push("  %c0 = call fastcc i64 ${at_chk_sym}(ptr ${rta_sym}, i64 8, i64 ${at_iv.to_i64()}, i64 ${at_mul.to_i64()})")
+    out.push("  %c1 = call fastcc i64 ${at_chk_sym}(ptr ${rtb_sym}, i64 8, i64 %c0, i64 ${at_mul.to_i64()})")
+    out.push("  %c2 = call fastcc i64 ${at_chk_sym}(ptr ${rtc_sym}, i64 4, i64 %c1, i64 ${at_mul.to_i64()})")
+    let prev_at2 = "%c2"
+    let ti2: u64 = 0
+    while ti2 < extra_tables.len() {
+        let tbl2 = extra_tables[ti2]
+        let cur_at2 = "%c_e_${ti2}"
+        out.push("  ${cur_at2} = call fastcc i64 ${at_chk_sym}(ptr ${tbl2.sym}, i64 ${tbl2.words.len()}, i64 ${prev_at2}, i64 ${at_mul.to_i64()})")
+        prev_at2 = cur_at2
+        ti2 += 1
+    }
+    out.push("  %at2_diff = xor i64 ${prev_at2}, ${at_exp.to_i64()}")
+    if !ad_check_sym.is_empty() {
+        out.push("  %ad2_diff = call fastcc i64 ${ad_check_sym}()")
+        out.push("  %p2_val = or i64 %at2_diff, %ad2_diff")
+    } else {
+        out.push("  %p2_val = add i64 %at2_diff, 0")
+    }
+    out.push("  store i64 0, ptr %j_p, align 8")
+    out.push("  store i64 ${init2_iv.to_i64()}, ptr %a2_p, align 8")
+    out.push("  br label %l2")
+    out.push("l2:")
+    out.push("  %j = load i64, ptr %j_p, align 8")
+    out.push("  %jdone = icmp uge i64 %j, 4")
+    out.push("  br i1 %jdone, label %fin2, label %b2")
+    out.push("b2:")
+    out.push("  %k1p = getelementptr inbounds [8 x i64], ptr ${rtk.sym}, i64 0, i64 %j")
+    out.push("  %j4 = add i64 %j, 4")
+    out.push("  %k2p = getelementptr inbounds [8 x i64], ptr ${rtk.sym}, i64 0, i64 %j4")
+    out.push("  %cp2 = getelementptr inbounds [4 x i64], ptr ${rtc_sym}, i64 0, i64 %j")
+    out.push("  %k1v = load i64, ptr %k1p, align 8")
+    out.push("  %k2v = load i64, ptr %k2p, align 8")
+    out.push("  %cv2 = load i64, ptr %cp2, align 8")
+    out.push("  %kx2 = xor i64 %k1v, %k2v")
+    out.push("  %bm2 = mul i64 %kx2, ${mix2_m.to_i64()}")
+    out.push("  %oa2 = load i64, ptr %a2_p, align 8")
+    out.push("  %xa2 = xor i64 %oa2, %bm2")
+    out.push("  %na2 = mul i64 %xa2, ${mix2_m.to_i64()}")
+    out.push("  store i64 %na2, ptr %a2_p, align 8")
+    out.push("  %kv2_0 = xor i64 %na2, %cv2")
+    out.push("  %jm2 = shl i64 %j, 1")
+    out.push("  %jmo = or i64 %jm2, 1")
+    out.push("  %jpm = mul i64 %p2_val, %jmo")
+    out.push("  %kv2 = xor i64 %kv2_0, %jpm")
+    out.push("  %dp2 = getelementptr inbounds [4 x i64], ptr ${rtk.sym2}, i64 0, i64 %j")
+    out.push("  store i64 %kv2, ptr %dp2, align 8")
+    out.push("  %nj = add i64 %j, 1")
+    out.push("  store i64 %nj, ptr %j_p, align 8")
+    out.push("  br label %l2")
+    out.push("fin2:")
+    out.push("  store atomic i8 2, ptr ${ready2_sym} release, align 1")
     out.push("  ret void")
     out.push("}")
     (out, ctor_sym)
@@ -166,6 +286,11 @@ priv fn format_rtk_globals_and_ctor(
 
 priv fn emit_rtk_load(mut out: Vec<str>, rtk: RtkTable, slot: u64, dst: str, pfx: str) {
     out.push("  %${pfx}_rp = getelementptr inbounds [8 x i64], ptr ${rtk.sym}, i64 0, i64 ${slot}")
+    out.push("  ${dst} = load volatile i64, ptr %${pfx}_rp, align 8")
+}
+
+priv fn emit_rtk2_load(mut out: Vec<str>, rtk: RtkTable, slot: u64, dst: str, pfx: str) {
+    out.push("  %${pfx}_rp = getelementptr inbounds [4 x i64], ptr ${rtk.sym2}, i64 0, i64 ${slot}")
     out.push("  ${dst} = load volatile i64, ptr %${pfx}_rp, align 8")
 }
 
@@ -218,6 +343,63 @@ priv fn emit_nonlinear_poly_wrap(
     out.push("  ${dst} = sub ${ty} %curdle_pu_${uid}, %curdle_pq_${uid}")
 }
 
+priv fn emit_feistel_poly_wrap(
+    mut out: Vec<str>,
+    dst: str,
+    ty: str,
+    src_reg: str,
+    z_reg: str,
+    uid: u64,
+    seed: str,
+    fn_name: str,
+) {
+    let pc = derive_u64_mask(seed, fn_name, uid + 0x6663) | 1
+    let pa1h = derive_u64_mask(seed, fn_name, uid + 0x6631) | 1
+    let pa2h = derive_u64_mask(seed, fn_name, uid + 0x6632) | 1
+    let half_s = if ty == "i32" { "16" } else { "32" }
+    let a1_s = if ty == "i32" {
+        "${((pa1h & 0xffff) << 16).to_i32()}"
+    } else {
+        "${(pa1h << 32).to_i64()}"
+    }
+    let a2_s = if ty == "i32" {
+        "${((pa2h & 0xffff) << 16).to_i32()}"
+    } else {
+        "${(pa2h << 32).to_i64()}"
+    }
+    let c_s = if ty == "i32" { "${(pc & 0xffffffff).to_i32()}" } else { "${pc.to_i64()}" }
+    let neg_c_s = if ty == "i32" {
+        let c32 = (pc & 0xffffffff).to_i32()
+        "${0i32.wrapping_sub(c32)}"
+    } else {
+        "${0u64.wrapping_sub(pc).to_i64()}"
+    }
+    out.push("  %curdle_fa1_${uid} = add ${ty} ${z_reg}, ${a1_s}")
+    out.push("  %curdle_fx2_${uid} = mul ${ty} ${src_reg}, ${src_reg}")
+    out.push("  %curdle_ft1_${uid} = mul ${ty} %curdle_fa1_${uid}, %curdle_fx2_${uid}")
+    out.push("  %curdle_fy_${uid} = add ${ty} ${src_reg}, %curdle_ft1_${uid}")
+    out.push("  %curdle_fl_${uid} = shl ${ty} %curdle_fy_${uid}, ${half_s}")
+    out.push("  %curdle_fr_${uid} = lshr ${ty} %curdle_fy_${uid}, ${half_s}")
+    out.push("  %curdle_fz_${uid} = or ${ty} %curdle_fl_${uid}, %curdle_fr_${uid}")
+    out.push("  %curdle_fa2_${uid} = xor ${ty} ${z_reg}, ${a2_s}")
+    out.push("  %curdle_fz2_${uid} = mul ${ty} %curdle_fz_${uid}, %curdle_fz_${uid}")
+    out.push("  %curdle_ft2_${uid} = mul ${ty} %curdle_fa2_${uid}, %curdle_fz2_${uid}")
+    out.push("  %curdle_fw0_${uid} = add ${ty} %curdle_fz_${uid}, %curdle_ft2_${uid}")
+    out.push("  %curdle_fcf_${uid} = add ${ty} ${z_reg}, ${c_s}")
+    out.push("  %curdle_fw_${uid} = add ${ty} %curdle_fw0_${uid}, %curdle_fcf_${uid}")
+    out.push("  %curdle_fcb_${uid} = xor ${ty} ${z_reg}, ${neg_c_s}")
+    out.push("  %curdle_fu2_${uid} = add ${ty} %curdle_fw_${uid}, %curdle_fcb_${uid}")
+    out.push("  %curdle_fu2s_${uid} = mul ${ty} %curdle_fu2_${uid}, %curdle_fu2_${uid}")
+    out.push("  %curdle_fq2_${uid} = mul ${ty} %curdle_fa2_${uid}, %curdle_fu2s_${uid}")
+    out.push("  %curdle_fzi_${uid} = sub ${ty} %curdle_fu2_${uid}, %curdle_fq2_${uid}")
+    out.push("  %curdle_fil_${uid} = shl ${ty} %curdle_fzi_${uid}, ${half_s}")
+    out.push("  %curdle_fir_${uid} = lshr ${ty} %curdle_fzi_${uid}, ${half_s}")
+    out.push("  %curdle_fyi_${uid} = or ${ty} %curdle_fil_${uid}, %curdle_fir_${uid}")
+    out.push("  %curdle_fyis_${uid} = mul ${ty} %curdle_fyi_${uid}, %curdle_fyi_${uid}")
+    out.push("  %curdle_fq1_${uid} = mul ${ty} %curdle_fa1_${uid}, %curdle_fyis_${uid}")
+    out.push("  ${dst} = sub ${ty} %curdle_fyi_${uid}, %curdle_fq1_${uid}")
+}
+
 priv fn emit_mba_op(
     mut out: Vec<str>,
     dst: str,
@@ -253,7 +435,7 @@ priv fn emit_mba_op(
         let aff_m = derive_u64_mask(seed, fn_name, uid + 0x6166) | 1
         let aff_inv = mod_inv_u64(aff_m)
         let aff_k = derive_u64_mask(seed, fn_name, uid + 0x616b) | 1
-        let mul_out = if variant == 1 { "%curdle_mm_r_${uid}" } else { dst.clone() }
+        let mul_out = if variant >= 1 { "%curdle_mm_r_${uid}" } else { dst.clone() }
         if ty == "i32" {
             let m32 = (aff_m & 0xffffffff).to_i32()
             let inv32 = (aff_inv & 0xffffffff).to_i32()
@@ -279,10 +461,12 @@ priv fn emit_mba_op(
         }
         if variant == 1 {
             emit_nonlinear_poly_wrap(mut out, dst, ty, mul_out, z_reg, uid, seed, fn_name)
+        } else if variant >= 2 {
+            emit_feistel_poly_wrap(mut out, dst, ty, mul_out, z_reg, uid, seed, fn_name)
         }
         return
     }
-    if variant == 5 && op_kind <= 2 {
+    if (variant == 5 || variant == 6) && op_kind <= 2 {
         let nl_mid = "%curdle_nl0_${uid}"
         if op_kind == 0 {
             out.push("  %curdle_nla_${uid} = add ${ty} ${h}, ${b}")
@@ -301,7 +485,11 @@ priv fn emit_mba_op(
             out.push("  %curdle_nls_${uid} = shl ${ty} %curdle_nln_${uid}, 1")
             out.push("  ${nl_mid} = sub ${ty} %curdle_nlx_${uid}, %curdle_nls_${uid}")
         }
-        emit_nonlinear_poly_wrap(mut out, dst, ty, nl_mid, z_reg, uid, seed, fn_name)
+        if variant == 6 {
+            emit_feistel_poly_wrap(mut out, dst, ty, nl_mid, z_reg, uid, seed, fn_name)
+        } else {
+            emit_nonlinear_poly_wrap(mut out, dst, ty, nl_mid, z_reg, uid, seed, fn_name)
+        }
         return
     }
     if variant == 4 && op_kind <= 2 {
@@ -770,7 +958,8 @@ priv fn apply_mba_and_const_hiding(
                     while oi < ov_regs.len() {
                         let pat = " ${ov_regs[oi]}, 0"
                         if rhs.ends_with(pat) {
-                            let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 6
+                            let v0 = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 6
+                            let variant = if v0 == 5 && (derive_u64_mask(seed, fn_name, uid + 0x4650) & 1) == 1 { 6 } else { v0 }
                             emit_mba_op(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, seed, fn_name, rtk)
                             uid += 1
                             mba_count += 1
@@ -806,7 +995,14 @@ priv fn apply_mba_and_const_hiding(
                                 5
                             }
                             let mod_n: u64 = if op_kind == 5 { 2 } else if op_kind >= 3 { 2 } else { 6 }
-                            let variant = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
+                            let v0 = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
+                            let variant = if op_kind == 5 && v0 == 1 && (derive_u64_mask(seed, fn_name, uid + 0x4650) & 1) == 1 {
+                                2
+                            } else if op_kind <= 2 && v0 == 5 && (derive_u64_mask(seed, fn_name, uid + 0x4650) & 1) == 1 {
+                                6
+                            } else {
+                                v0
+                            }
                             emit_mba_op(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, seed, fn_name, rtk)
                             uid += 1
                             mba_count += 1
@@ -1082,9 +1278,39 @@ test "non-linear degree-2 permutation polynomial MBA inverts exactly mod 2^64 an
     let out: Vec<str> = []
     emit_mba_op(mut out, "%r0", "i64", "%a", "%b", 0, 5, 10, "nl-mba-seed", "fn", rtk)
     emit_mba_op(mut out, "%r1", "i32", "%a", "%b", 5, 1, 11, "nl-mba-seed", "fn", rtk)
+    emit_mba_op(mut out, "%r2", "i64", "%a", "%b", 1, 6, 12, "nl-mba-seed", "fn", rtk)
+    emit_mba_op(mut out, "%r3", "i32", "%a", "%b", 5, 2, 13, "nl-mba-seed", "fn", rtk)
     let txt = std.text.join(out, "\n")
     assert txt.contains("%curdle_px2_10 = mul i64")
     assert txt.contains("%curdle_pu2_10 = mul i64")
     assert txt.contains("%curdle_px2_11 = mul i32")
     assert txt.contains("%curdle_pu2_11 = mul i32")
+    assert txt.contains("%curdle_fx2_12 = mul i64")
+    assert txt.contains("%curdle_fz2_12 = mul i64")
+    assert txt.contains("%curdle_fx2_13 = mul i32")
+    assert txt.contains("%curdle_fz2_13 = mul i32")
+    let pa1: u64 = 0x13579bdfu64 << 32
+    let pa2: u64 = 0x2468ace1u64 << 32
+    for x in xs64 {
+        let fy = x.wrapping_add(pa1.wrapping_mul(x.wrapping_mul(x)))
+        let fz = (fy << 32) | (fy >> 32)
+        let fw = fz.wrapping_add(pa2.wrapping_mul(fz.wrapping_mul(fz))).wrapping_add(pc)
+        let fu2 = fw.wrapping_add(0u64.wrapping_sub(pc))
+        let fzi = fu2.wrapping_sub(pa2.wrapping_mul(fu2.wrapping_mul(fu2)))
+        let fyi = (fzi << 32) | (fzi >> 32)
+        let fx = fyi.wrapping_sub(pa1.wrapping_mul(fyi.wrapping_mul(fyi)))
+        assert fx == x
+    }
+    let pa1_32: u32 = 0x1357u32 << 16
+    let pa2_32: u32 = 0x2469u32 << 16
+    for x in xs32 {
+        let fy = x.wrapping_add(pa1_32.wrapping_mul(x.wrapping_mul(x)))
+        let fz = (fy << 16) | (fy >> 16)
+        let fw = fz.wrapping_add(pa2_32.wrapping_mul(fz.wrapping_mul(fz))).wrapping_add(pc32)
+        let fu2 = fw.wrapping_add(0u32.wrapping_sub(pc32))
+        let fzi = fu2.wrapping_sub(pa2_32.wrapping_mul(fu2.wrapping_mul(fu2)))
+        let fyi = (fzi << 16) | (fzi >> 16)
+        let fx = fyi.wrapping_sub(pa1_32.wrapping_mul(fyi.wrapping_mul(fyi)))
+        assert fx == x
+    }
 }

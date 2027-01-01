@@ -259,7 +259,7 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s53_dst = lshr i64 %s53_w1, 32")
     out.push("  %s53_src = and i64 %s53_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s53_src", "%s53_va", "s53_l")
-    let v53 = vm_derive_u64(seed, fn_name, "sup_v53") % 6
+    let v53 = vm_derive_u64(seed, fn_name, "sup_v53") % 7
     emit_mba_op(mut out, "%s53_r", "i64", "%s53_va", "%s53_c", 0, v53, 9201, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s53_dst", "%s53_r", "s53_s")
     emit_vm_threaded_dispatch(mut out, "dt_s53", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -271,7 +271,7 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s54_dst = lshr i64 %s54_w1, 32")
     out.push("  %s54_src = and i64 %s54_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s54_src", "%s54_va", "s54_l")
-    let v54 = vm_derive_u64(seed, fn_name, "sup_v54") % 6
+    let v54 = vm_derive_u64(seed, fn_name, "sup_v54") % 7
     emit_mba_op(mut out, "%s54_r", "i64", "%s54_va", "%s54_c", 1, v54, 9202, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s54_dst", "%s54_r", "s54_s")
     emit_vm_threaded_dispatch(mut out, "dt_s54", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -283,7 +283,7 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s55_dst = lshr i64 %s55_w1, 32")
     out.push("  %s55_src = and i64 %s55_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s55_src", "%s55_va", "s55_l")
-    let v55 = vm_derive_u64(seed, fn_name, "sup_v55") % 6
+    let v55 = vm_derive_u64(seed, fn_name, "sup_v55") % 7
     emit_mba_op(mut out, "%s55_r", "i64", "%s55_va", "%s55_c", 2, v55, 9203, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s55_dst", "%s55_r", "s55_s")
     emit_vm_threaded_dispatch(mut out, "dt_s55", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -307,7 +307,7 @@ priv fn emit_vm_superop_handlers(
     out.push("  %s57_dst = lshr i64 %s57_w1, 32")
     out.push("  %s57_src = and i64 %s57_w1, 4294967295")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%s57_src", "%s57_va", "s57_l")
-    let v57 = vm_derive_u64(seed, fn_name, "sup_v57") % 2
+    let v57 = vm_derive_u64(seed, fn_name, "sup_v57") % 3
     emit_mba_op(mut out, "%s57_r", "i64", "%s57_va", "%s57_c", 5, v57, 9205, seed, fn_name, rtk)
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%s57_dst", "%s57_r", "s57_s")
     emit_vm_threaded_dispatch(mut out, "dt_s57", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -360,13 +360,13 @@ priv fn emit_vm_superop_handlers(
     out.push("    i64 2, label %vm_s59_xor")
     out.push("  ]")
     out.push("vm_s59_add:")
-    emit_mba_op(mut out, "%s59_r0", "i64", "%s59_va", "%s59_vb", 1, vm_derive_u64(seed, fn_name, "s59_0") % 6, 9206, seed, fn_name, rtk)
+    emit_mba_op(mut out, "%s59_r0", "i64", "%s59_va", "%s59_vb", 1, vm_derive_u64(seed, fn_name, "s59_0") % 7, 9206, seed, fn_name, rtk)
     out.push("  br label %vm_s59_done")
     out.push("vm_s59_sub:")
-    emit_mba_op(mut out, "%s59_r1", "i64", "%s59_va", "%s59_vb", 2, vm_derive_u64(seed, fn_name, "s59_1") % 6, 9207, seed, fn_name, rtk)
+    emit_mba_op(mut out, "%s59_r1", "i64", "%s59_va", "%s59_vb", 2, vm_derive_u64(seed, fn_name, "s59_1") % 7, 9207, seed, fn_name, rtk)
     out.push("  br label %vm_s59_done")
     out.push("vm_s59_xor:")
-    emit_mba_op(mut out, "%s59_r2", "i64", "%s59_va", "%s59_vb", 0, vm_derive_u64(seed, fn_name, "s59_2") % 6, 9208, seed, fn_name, rtk)
+    emit_mba_op(mut out, "%s59_r2", "i64", "%s59_va", "%s59_vb", 0, vm_derive_u64(seed, fn_name, "s59_2") % 7, 9208, seed, fn_name, rtk)
     out.push("  br label %vm_s59_done")
     out.push("vm_s59_done:")
     out.push("  %s59_res = phi i64 [ %s59_r0, %vm_s59_add ], [ %s59_r1, %vm_s59_sub ], [ %s59_r2, %vm_s59_xor ]")
@@ -389,13 +389,13 @@ priv fn emit_vm_superop_handlers(
     out.push("    i64 2, label %vm_s60_xor")
     out.push("  ]")
     out.push("vm_s60_add:")
-    emit_mba_op(mut out, "%s60_r0", "i64", "%s60_va", "%s60_vb", 1, vm_derive_u64(seed, fn_name, "s60_0") % 6, 9209, seed, fn_name, rtk)
+    emit_mba_op(mut out, "%s60_r0", "i64", "%s60_va", "%s60_vb", 1, vm_derive_u64(seed, fn_name, "s60_0") % 7, 9209, seed, fn_name, rtk)
     out.push("  br label %vm_s60_done")
     out.push("vm_s60_sub:")
-    emit_mba_op(mut out, "%s60_r1", "i64", "%s60_va", "%s60_vb", 2, vm_derive_u64(seed, fn_name, "s60_1") % 6, 9210, seed, fn_name, rtk)
+    emit_mba_op(mut out, "%s60_r1", "i64", "%s60_va", "%s60_vb", 2, vm_derive_u64(seed, fn_name, "s60_1") % 7, 9210, seed, fn_name, rtk)
     out.push("  br label %vm_s60_done")
     out.push("vm_s60_xor:")
-    emit_mba_op(mut out, "%s60_r2", "i64", "%s60_va", "%s60_vb", 0, vm_derive_u64(seed, fn_name, "s60_2") % 6, 9211, seed, fn_name, rtk)
+    emit_mba_op(mut out, "%s60_r2", "i64", "%s60_va", "%s60_vb", 0, vm_derive_u64(seed, fn_name, "s60_2") % 7, 9211, seed, fn_name, rtk)
     out.push("  br label %vm_s60_done")
     out.push("vm_s60_done:")
     out.push("  %s60_res = phi i64 [ %s60_r0, %vm_s60_add ], [ %s60_r1, %vm_s60_sub ], [ %s60_r2, %vm_s60_xor ]")

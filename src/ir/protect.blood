@@ -63,10 +63,6 @@ priv fn strip_ir_line_comment(line: str) -> str {
             continue
         }
         if in_str {
-            if b == '\\' && i + 1 < n {
-                i += 2
-                continue
-            }
             i += 1
             continue
         }
@@ -947,8 +943,8 @@ priv fn emit_icall_table_and_helpers(
 
     out.push("define internal fastcc ptr ${get_sym}(i64 %enc_idx) noinline {")
     out.push("entry:")
-    out.push("  %rdy = load i8, ptr ${ready_sym}, align 1")
-    out.push("  %need = icmp eq i8 %rdy, 0")
+    out.push("  %rdy = load atomic i8, ptr ${ready_sym} acquire, align 1")
+    out.push("  %need = icmp ne i8 %rdy, 2")
     out.push("  br i1 %need, label %lazy_init, label %ready")
     out.push("lazy_init:")
     out.push("  call void ${rtk_init_sym}()")

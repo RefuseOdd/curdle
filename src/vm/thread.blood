@@ -1,6 +1,6 @@
 namespace curdle
 
-priv fn emit_vm_hidden_i64(
+priv fn emit_vm_hidden_i64_b1(
     mut out: Vec<str>,
     dst: str,
     val: u64,
@@ -19,6 +19,34 @@ priv fn emit_vm_hidden_i64(
     emit_rtk_load(mut out, rtk, slot_b, "%vm_rkdb0_${salt}", "vm_rkdb_${salt}")
     out.push("  %vm_rkda_${salt} = mul i64 %vm_rkda0_${salt}, ${salt_a.to_i64()}")
     out.push("  %vm_rkdb_${salt} = mul i64 %vm_rkdb0_${salt}, ${salt_b.to_i64()}")
+    out.push("  %vm_rkd_${salt} = xor i64 %vm_rkda_${salt}, %vm_rkdb_${salt}")
+    if style == 0 {
+        let enc = (val ^ k_raw).to_i64()
+        out.push("  ${dst} = xor i64 %vm_rkd_${salt}, ${enc}")
+    } else {
+        let enc = val.wrapping_sub(k_raw).to_i64()
+        out.push("  ${dst} = add i64 %vm_rkd_${salt}, ${enc}")
+    }
+}
+
+priv fn emit_vm_unmask_i64(
+    mut out: Vec<str>,
+    dst: str,
+    val: u64,
+    seed: str,
+    fn_name: str,
+    salt: u64,
+    k1_reg: str,
+    k1_val: u64,
+    k2_reg: str,
+    k2_val: u64,
+) {
+    let salt_a = vm_derive_u64(seed, fn_name, "vksa:${salt}") | 1
+    let salt_b = vm_derive_u64(seed, fn_name, "vksb:${salt}") | 1
+    let k_raw = k1_val.wrapping_mul(salt_a) ^ k2_val.wrapping_mul(salt_b)
+    let style = vm_derive_u64(seed, fn_name, "vk2:${salt}") & 1
+    out.push("  %vm_rkda_${salt} = mul i64 ${k1_reg}, ${salt_a.to_i64()}")
+    out.push("  %vm_rkdb_${salt} = mul i64 ${k2_reg}, ${salt_b.to_i64()}")
     out.push("  %vm_rkd_${salt} = xor i64 %vm_rkda_${salt}, %vm_rkdb_${salt}")
     if style == 0 {
         let enc = (val ^ k_raw).to_i64()
