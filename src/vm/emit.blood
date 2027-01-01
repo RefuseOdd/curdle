@@ -9,10 +9,12 @@ priv fn emit_vm_hidden_i64(
     salt: u64,
     rtk: RtkTable,
 ) {
-    let slot = salt % 4
-    let k_raw = rtk.vals[slot]
+    let slot = salt % 8
+    let key_salt = vm_derive_u64(seed, fn_name, "vks:${salt}") | 1
+    let k_raw = rtk.vals[slot].wrapping_mul(key_salt)
     let style = vm_derive_u64(seed, fn_name, "vk2:${salt}") & 1
-    emit_rtk_load(mut out, rtk, slot, "%vm_rkd_${salt}", "vm_rkd_${salt}")
+    emit_rtk_load(mut out, rtk, slot, "%vm_rkd0_${salt}", "vm_rkd_${salt}")
+    out.push("  %vm_rkd_${salt} = mul i64 %vm_rkd0_${salt}, ${key_salt.to_i64()}")
     if style == 0 {
         let enc = (val ^ k_raw).to_i64()
         out.push("  ${dst} = xor i64 %vm_rkd_${salt}, ${enc}")
@@ -35,6 +37,34 @@ priv fn vm_build_slot_perm(seed: str, fn_name: str) -> Vec<u64> {
         i -= 1
     }
     p
+}
+
+priv fn vm_shuffle_strs(mut xs: Vec<str>, seed: str, fn_name: str, tag: str) {
+    let k = xs.len()
+    while k > 1 {
+        k -= 1
+        let r = vm_derive_u64(seed, fn_name, "${tag}:${k}") % (k + 1)
+        let tmp = xs[k].clone()
+        xs[k] = xs[r].clone()
+        xs[r] = tmp
+    }
+}
+
+priv fn vm_ensure_noinline_header(hdr: str, rp: u64) -> str {
+    let out = hdr.replace(" inlinehint", "").replace(" alwaysinline", "")
+    if out.contains(" noinline") {
+        return out
+    }
+    let search_from = if rp < out.len() { rp } else { 0 }
+    let hp = out.find_from(" #", search_from) catch { NotFound => 0 }
+    if hp > 0 {
+        return "${out[0..hp]} noinline${out[hp..out.len()]}"
+    }
+    let bp = out.find_from(" {", search_from) catch { NotFound => 0 }
+    if bp > 0 {
+        return "${out[0..bp]} noinline${out[bp..out.len()]}"
+    }
+    out
 }
 
 priv fn emit_vm_slot_load(
@@ -67,7 +97,49 @@ priv fn emit_vm_slot_store(
     out.push("  store i64 %${pfx}_mv, ptr %${pfx}_p, align 8")
 }
 
-priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<str> {
+priv fn emit_vm_from_i64(mut out: Vec<str>, ty: str, v64: str, pfx: str) -> str {
+    if ty == "i64" {
+        return v64.clone()
+    }
+    if ty == "ptr" {
+        out.push("  %${pfx}_v = inttoptr i64 ${v64} to ptr")
+        return "%${pfx}_v"
+    }
+    if ty == "double" {
+        out.push("  %${pfx}_v = bitcast i64 ${v64} to double")
+        return "%${pfx}_v"
+    }
+    if ty == "float" {
+        out.push("  %${pfx}_t = trunc i64 ${v64} to i32")
+        out.push("  %${pfx}_v = bitcast i32 %${pfx}_t to float")
+        return "%${pfx}_v"
+    }
+    out.push("  %${pfx}_v = trunc i64 ${v64} to ${ty}")
+    "%${pfx}_v"
+}
+
+priv fn emit_vm_to_i64(mut out: Vec<str>, ty: str, val: str, pfx: str) -> str {
+    if ty == "i64" {
+        return val.clone()
+    }
+    if ty == "ptr" {
+        out.push("  %${pfx}_64 = ptrtoint ptr ${val} to i64")
+        return "%${pfx}_64"
+    }
+    if ty == "double" {
+        out.push("  %${pfx}_64 = bitcast double ${val} to i64")
+        return "%${pfx}_64"
+    }
+    if ty == "float" {
+        out.push("  %${pfx}_32 = bitcast float ${val} to i32")
+        out.push("  %${pfx}_64 = zext i32 %${pfx}_32 to i64")
+        return "%${pfx}_64"
+    }
+    out.push("  %${pfx}_64 = zext ${ty} ${val} to i64")
+    "%${pfx}_64"
+}
+
+priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> (Vec<str>, str) {
     let header = lowered.header
     let ret_ty = lowered.ret_ty
     let params = lowered.params
@@ -76,6 +148,11 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     let trap_calls = lowered.trap_calls
     let direct_calls = lowered.direct_calls
     let has_mem_load = lowered.has_mem_load
+    let has_mem_store = lowered.has_mem_store
+    let has_f64 = lowered.has_f64
+    let has_f32 = lowered.has_f32
+    let used_fcmp_keys = lowered.used_fcmp_keys
+    let used_fconv_kinds = lowered.used_fconv_kinds
     let n_regs = lowered.num_regs
     let n_locs = lowered.num_locs
     let perm = vm_build_opcode_perm(seed, fn_name)
@@ -86,11 +163,44 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     let k_step = vm_derive_u64(seed, fn_name, "kstep") | 1
     let reg_mask = vm_derive_u64(seed, fn_name, "rmask") | 1
     let reg_mask_stride = vm_derive_u64(seed, fn_name, "rmstr") | 1
+    let ht_key = vm_derive_u64(seed, fn_name, "htk") | 1
+    let ht_stride = vm_derive_u64(seed, fn_name, "hts") | 1
+    let k_dm = vm_derive_u64(seed, fn_name, "kdm") | 1
+    let k_ds = vm_derive_u64(seed, fn_name, "kds") | 1
+    let chk_iv = vm_derive_u64(seed, fn_name, "chkiv") | 1
+    let chk_mul = vm_derive_u64(seed, fn_name, "chkmul") | 1
     let rot_shift: u64 = 13 + (vm_derive_u64(seed, fn_name, "rsh") % 17)
     let slot_perm = vm_build_slot_perm(seed, fn_name)
     let bc_tag = std.enc.hex_32(std.crypto.hmac_sha256(std.bytes.of_str(seed), std.bytes.of_str("vmbc:${fn_name}")))[0..16].clone()
     let bc_sym = "@_curdle_vmbc_${bc_tag}"
     let brd_sym = "@_curdle_vmd_${bc_tag}"
+    let ht_sym = "@_curdle_vmht_${bc_tag}"
+    let chk_sym = "@_curdle_vm_chk_${bc_tag}"
+    let init_sym = "@_curdle_vm_init_${bc_tag}"
+
+    let eff_ops: Vec<u64> = []
+    let ei: u64 = 0
+    while ei < code.len() {
+        let base_op = code[ei].op
+        let pick_alt = (vm_derive_u64(seed, fn_name, "div:${ei}") & 1) == 1
+        let eop = if pick_alt && base_op == 4 {
+            43
+        } else if pick_alt && base_op == 5 {
+            44
+        } else if pick_alt && base_op == 13 {
+            45
+        } else if pick_alt && base_op == 1 {
+            46
+        } else if pick_alt && base_op == 37 {
+            47
+        } else if pick_alt && base_op == 6 {
+            48
+        } else {
+            base_op
+        }
+        eff_ops.push(eop)
+        ei += 1
+    }
 
     let rk: Vec<u64> = []
     let ri_k: u64 = 0
@@ -102,7 +212,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
             if prev_op == 29 || prev_op == 30 || prev_op == 31 || prev_op == 32 || prev_op == 34 {
                 rk.push(vm_derive_u64(seed, fn_name, "rk:${ri_k}"))
             } else {
-                rk.push(rk[ri_k - 1].wrapping_mul(k_step) ^ perm[prev_op])
+                rk.push(rk[ri_k - 1].wrapping_mul(k_step) ^ perm[eff_ops[ri_k - 1]])
             }
         }
         ri_k += 1
@@ -110,12 +220,14 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     let rk0 = if !rk.is_empty() { rk[0] } else { vm_derive_u64(seed, fn_name, "rk:0") }
 
     let num_words = code.len() * 4
+    let bc_u64s: Vec<u64> = []
     let word_strs: Vec<str> = []
+    let br_delta_u64s: Vec<u64> = []
     let br_deltas: Vec<str> = []
     let pc: u64 = 0
     while pc < code.len() {
         let ins = code[pc]
-        let op_val = perm[ins.op]
+        let op_val = perm[eff_ops[pc]]
         let rk_cur = rk[pc]
         let rk_after = rk_cur.wrapping_mul(k_step) ^ op_val
         let enc_w1 = ins.w1
@@ -127,12 +239,20 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
             enc_w2 = (rk_after ^ tgt_rk).to_i64()
         } else if ins.op == 30 {
             let br_idx = br_deltas.len() / 2
+            let d_idx0 = br_deltas.len()
+            let d_idx1 = d_idx0 + 1
             let t_tgt = ins.w1.to_u64()
             let f_tgt = ins.w3.to_u64()
             let t_rk = if t_tgt < rk.len() { rk[t_tgt] } else { 0 }
             let f_rk = if f_tgt < rk.len() { rk[f_tgt] } else { 0 }
-            br_deltas.push("i64 ${(rk_after ^ t_rk).to_i64()}")
-            br_deltas.push("i64 ${(rk_after ^ f_rk).to_i64()}")
+            let m0 = d_idx0.wrapping_mul(k_dm).wrapping_add(k_ds).wrapping_mul(k_mix)
+            let m1 = d_idx1.wrapping_mul(k_dm).wrapping_add(k_ds).wrapping_mul(k_mix)
+            let ed0 = (rk_after ^ t_rk) ^ m0
+            let ed1 = (rk_after ^ f_rk) ^ m1
+            br_delta_u64s.push(ed0)
+            br_delta_u64s.push(ed1)
+            br_deltas.push("i64 ${ed0.to_i64()}")
+            br_deltas.push("i64 ${ed1.to_i64()}")
             enc_w2 = ((br_idx << 32) | (ins.w2.to_u64() & 4294967295)).to_i64()
         }
         let x0 = pc.wrapping_mul(k_mul).wrapping_add(k_seed) ^ rk_cur
@@ -156,12 +276,61 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         phys[slot_perm[1]] = e_w1
         phys[slot_perm[2]] = e_w2
         phys[slot_perm[3]] = e_w3
+        bc_u64s.push(phys[0].to_u64())
+        bc_u64s.push(phys[1].to_u64())
+        bc_u64s.push(phys[2].to_u64())
+        bc_u64s.push(phys[3].to_u64())
         word_strs.push("i64 ${phys[0]}")
         word_strs.push("i64 ${phys[1]}")
         word_strs.push("i64 ${phys[2]}")
         word_strs.push("i64 ${phys[3]}")
         pc += 1
     }
+
+    let chk_val = chk_iv
+    for bw in bc_u64s {
+        chk_val = (chk_val ^ bw).wrapping_mul(chk_mul)
+    }
+    for dw in br_delta_u64s {
+        chk_val = (chk_val ^ dw).wrapping_mul(chk_mul)
+    }
+    let rk0_masked = rk0 ^ chk_val
+
+    let active_op_ids: Vec<u64> = [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+        17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+        33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+        49, 50, 51, 52,
+    ]
+    let active_lbls: Vec<str> = [
+        "vm_imm", "vm_ldloc", "vm_stloc", "vm_add", "vm_sub", "vm_mul", "vm_udiv", "vm_sdiv",
+        "vm_urem", "vm_srem", "vm_and", "vm_or", "vm_xor", "vm_shl", "vm_lshr", "vm_ashr",
+        "vm_eq", "vm_ne", "vm_ult", "vm_ule", "vm_ugt", "vm_uge", "vm_slt", "vm_sle",
+        "vm_sgt", "vm_sge", "vm_sext", "vm_sel", "vm_jmp", "vm_br", "vm_ret_op", "vm_retv_op",
+        "vm_ov", "vm_trap", "vm_memld", "vm_call", "vm_mov", "vm_memst", "vm_f64_op", "vm_f32_op",
+        "vm_fcmp", "vm_fconv", "vm_add_alt", "vm_sub_alt", "vm_xor_alt", "vm_imm_alt", "vm_mov_alt", "vm_mul_alt",
+        "vm_decoy_0", "vm_decoy_1", "vm_decoy_2", "vm_decoy_3",
+    ]
+
+    let ht_lbls: Vec<str> = []
+    let hti: u64 = 0
+    while hti < 63 {
+        ht_lbls.push("vm_decoy_${hti % 4}")
+        hti += 1
+    }
+    ht_lbls.push("vm_tamper_exit")
+    let ai_op: u64 = 0
+    while ai_op < active_op_ids.len() {
+        ht_lbls[perm[active_op_ids[ai_op]]] = active_lbls[ai_op].clone()
+        ai_op += 1
+    }
+
+    let indbr_targets: Vec<str> = []
+    for al in active_lbls {
+        indbr_targets.push("label %${al}")
+    }
+    indbr_targets.push("label %vm_tamper_exit")
+    vm_shuffle_strs(mut indbr_targets, seed, fn_name, "indbr")
 
     let clean_hdr = strip_pure_mem_attrs(header)
     let hdr_at = clean_hdr.find("@") catch { NotFound => 0 }
@@ -183,12 +352,60 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         let p_mid = std.text.join(new_items, ", ")
         clean_hdr = "${clean_hdr[0..(hdr_lp + 1)]}${p_mid}${clean_hdr[hdr_rp..clean_hdr.len()]}"
     }
+    let new_rp = vm_find_matching_paren(clean_hdr, hdr_lp) ?? hdr_rp
+    clean_hdr = vm_ensure_noinline_header(clean_hdr, new_rp)
 
+    let rtk = make_rtk_table(seed)
     let out: Vec<str> = []
     out.push("${bc_sym} = private unnamed_addr constant [${num_words} x i64] [ ${std.text.join(word_strs, ", ")} ], align 8")
     if !br_deltas.is_empty() {
         out.push("${brd_sym} = private unnamed_addr constant [${br_deltas.len()} x i64] [ ${std.text.join(br_deltas, ", ")} ], align 8")
     }
+    out.push("${ht_sym} = internal global [64 x i64] zeroinitializer, align 8")
+
+    out.push("define internal fastcc i64 ${chk_sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {")
+    out.push("entry:")
+    out.push("  %ip = alloca i64, align 8")
+    out.push("  %ap = alloca i64, align 8")
+    out.push("  store i64 0, ptr %ip, align 8")
+    out.push("  store i64 %iv, ptr %ap, align 8")
+    out.push("  br label %loop")
+    out.push("loop:")
+    out.push("  %i = load i64, ptr %ip, align 8")
+    out.push("  %done = icmp uge i64 %i, %n")
+    out.push("  br i1 %done, label %exit, label %body")
+    out.push("body:")
+    out.push("  %wp = getelementptr inbounds i64, ptr %p, i64 %i")
+    out.push("  %wv = load i64, ptr %wp, align 8")
+    out.push("  %a0 = load i64, ptr %ap, align 8")
+    out.push("  %x = xor i64 %a0, %wv")
+    out.push("  %a1 = mul i64 %x, %m")
+    out.push("  store i64 %a1, ptr %ap, align 8")
+    out.push("  %ni = add i64 %i, 1")
+    out.push("  store i64 %ni, ptr %ip, align 8")
+    out.push("  br label %loop")
+    out.push("exit:")
+    out.push("  %res = load i64, ptr %ap, align 8")
+    out.push("  ret i64 %res")
+    out.push("}")
+
+    out.push("define internal void ${init_sym}() optnone noinline {")
+    out.push("entry:")
+    emit_vm_hidden_i64(mut out, "%ht_k", ht_key, seed, fn_name, 0, rtk)
+    emit_vm_hidden_i64(mut out, "%ht_s", ht_stride, seed, fn_name, 1, rtk)
+    let si_ht: u64 = 0
+    while si_ht < 64 {
+        out.push("  %ha_${si_ht} = ptrtoint ptr blockaddress(@${fn_name}, %${ht_lbls[si_ht]}) to i64")
+        out.push("  %hm_${si_ht} = mul i64 ${si_ht}, %ht_s")
+        out.push("  %hk_${si_ht} = xor i64 %ht_k, %hm_${si_ht}")
+        out.push("  %he_${si_ht} = xor i64 %ha_${si_ht}, %hk_${si_ht}")
+        out.push("  %hp_${si_ht} = getelementptr inbounds [64 x i64], ptr ${ht_sym}, i64 0, i64 ${si_ht}")
+        out.push("  store i64 %he_${si_ht}, ptr %hp_${si_ht}, align 8")
+        si_ht += 1
+    }
+    out.push("  ret void")
+    out.push("}")
+
     out.push(clean_hdr)
     out.push("entry:")
     out.push("  %vm_regs = alloca [${n_regs} x i64], align 8")
@@ -199,31 +416,37 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     out.push("  store i64 0, ptr %vm_pc, align 8")
     out.push("  store i64 0, ptr %vm_ret, align 8")
 
-    let rtk = make_rtk_table(seed)
     emit_vm_hidden_i64(mut out, "%vm_km", k_mul, seed, fn_name, 0, rtk)
     emit_vm_hidden_i64(mut out, "%vm_kl", k_lane, seed, fn_name, 1, rtk)
     emit_vm_hidden_i64(mut out, "%vm_ks", k_seed, seed, fn_name, 2, rtk)
     emit_vm_hidden_i64(mut out, "%vm_kx", k_mix, seed, fn_name, 3, rtk)
     emit_vm_hidden_i64(mut out, "%vm_kst", k_step, seed, fn_name, 4, rtk)
     emit_vm_hidden_i64(mut out, "%vm_rsh", rot_shift, seed, fn_name, 5, rtk)
-    emit_vm_hidden_i64(mut out, "%vm_rk0", rk0, seed, fn_name, 6, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_rk0m", rk0_masked, seed, fn_name, 6, rtk)
     emit_vm_hidden_i64(mut out, "%vm_rm", reg_mask, seed, fn_name, 7, rtk)
     emit_vm_hidden_i64(mut out, "%vm_rms", reg_mask_stride, seed, fn_name, 8, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_htk", ht_key, seed, fn_name, 9, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_hts", ht_stride, seed, fn_name, 10, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_dm", k_dm, seed, fn_name, 11, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_ds", k_ds, seed, fn_name, 12, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_civ", chk_iv, seed, fn_name, 13, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_cmul", chk_mul, seed, fn_name, 14, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_zp", 0, seed, fn_name, 15, rtk)
+
+    out.push("  %vm_chk1 = call fastcc i64 ${chk_sym}(ptr ${bc_sym}, i64 ${num_words}, i64 %vm_civ, i64 %vm_cmul)")
+    if !br_deltas.is_empty() {
+        out.push("  %vm_chk = call fastcc i64 ${chk_sym}(ptr ${brd_sym}, i64 ${br_deltas.len()}, i64 %vm_chk1, i64 %vm_cmul)")
+        out.push("  %vm_rk0 = xor i64 %vm_rk0m, %vm_chk")
+    } else {
+        out.push("  %vm_rk0 = xor i64 %vm_rk0m, %vm_chk1")
+    }
     out.push("  store i64 %vm_rk0, ptr %vm_rk, align 8")
 
     let pi: u64 = 0
     while pi < params.len() {
         let p = params[pi]
         let preg = "%_cvm_arg_${pi}"
-        let p64 = if p.ty == "i64" {
-            preg.clone()
-        } else if p.ty == "ptr" {
-            out.push("  %vm_p_${pi} = ptrtoint ptr ${preg} to i64")
-            "%vm_p_${pi}"
-        } else {
-            out.push("  %vm_p_${pi} = zext ${p.ty} ${preg} to i64")
-            "%vm_p_${pi}"
-        }
+        let p64 = emit_vm_to_i64(mut out, p.ty, preg, "vm_p_${pi}")
         emit_vm_slot_store(mut out, "%vm_regs", n_regs, "${pi}", p64, "vm_ps_${pi}")
         pi += 1
     }
@@ -286,30 +509,15 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     out.push("  %k3 = mul i64 %y3, %vm_kx")
     out.push("  %w3 = xor i64 ${ew_w3}, %k3")
 
-    let decoy0 = perm[38]
-    let decoy1 = perm[39]
-
-    let sw_ops: Vec<u64> = [
-        perm[1], perm[2], perm[3], perm[4], perm[5], perm[6], perm[7], perm[8],
-        perm[9], perm[10], perm[11], perm[12], perm[13], perm[14], perm[15], perm[16],
-        perm[17], perm[18], perm[19], perm[20], perm[21], perm[22], perm[23], perm[24],
-        perm[25], perm[26], perm[27], perm[28], perm[29], perm[30], perm[31], perm[32],
-        perm[33], perm[34], perm[35], perm[36], perm[37], decoy0, decoy1,
-    ]
-    let sw_lbls: Vec<str> = [
-        "vm_imm", "vm_ldloc", "vm_stloc", "vm_add", "vm_sub", "vm_mul", "vm_udiv", "vm_sdiv",
-        "vm_urem", "vm_srem", "vm_and", "vm_or", "vm_xor", "vm_shl", "vm_lshr", "vm_ashr",
-        "vm_eq", "vm_ne", "vm_ult", "vm_ule", "vm_ugt", "vm_uge", "vm_slt", "vm_sle",
-        "vm_sgt", "vm_sge", "vm_sext", "vm_sel", "vm_jmp", "vm_br", "vm_ret_op", "vm_retv_op",
-        "vm_ov", "vm_trap", "vm_memld", "vm_call", "vm_mov", "vm_decoy_0", "vm_decoy_1",
-    ]
-    out.push("  switch i64 %op, label %vm_unreach [")
-    let swi: u64 = 0
-    while swi < sw_ops.len() {
-        out.push("    i64 ${sw_ops[swi]}, label %${sw_lbls[swi]}")
-        swi += 1
-    }
-    out.push("  ]")
+    out.push("  %op_oob = icmp uge i64 %op, 63")
+    out.push("  %op_idx = select i1 %op_oob, i64 63, i64 %op")
+    out.push("  %ht_p = getelementptr inbounds [64 x i64], ptr ${ht_sym}, i64 0, i64 %op_idx")
+    out.push("  %ht_enc = load i64, ptr %ht_p, align 8")
+    out.push("  %ht_ms = mul i64 %op_idx, %vm_hts")
+    out.push("  %ht_mk = xor i64 %vm_htk, %ht_ms")
+    out.push("  %ht_dec = xor i64 %ht_enc, %ht_mk")
+    out.push("  %ht_ptr = inttoptr i64 %ht_dec to ptr")
+    out.push("  indirectbr ptr %ht_ptr, [ ${std.text.join(indbr_targets, ", ")} ]")
 
     out.push("vm_decoy_0:")
     out.push("  %dc0_v = xor i64 %w2, %vm_kl")
@@ -325,8 +533,30 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "0", "%dc1_h", "dc1_s")
     out.push("  br label %vm_loop")
 
+    out.push("vm_decoy_2:")
+    out.push("  %dc2_v = sub i64 %w3, %vm_ds")
+    out.push("  %dc2_r = xor i64 %dc2_v, %rk_nx")
+    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "0", "%dc2_r", "dc2_s")
+    out.push("  br label %vm_loop")
+
+    out.push("vm_decoy_3:")
+    out.push("  %dc3_v = add i64 %w1, %w2")
+    out.push("  %dc3_r = mul i64 %dc3_v, %vm_dm")
+    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "0", "%dc3_r", "dc3_s")
+    out.push("  br label %vm_loop")
+
+    out.push("vm_tamper_exit:")
+    out.push("  %tmx_v = xor i64 %rk_nx, %vm_ks")
+    out.push("  store i64 %tmx_v, ptr %vm_ret, align 8")
+    out.push("  br label %vm_exit")
+
     out.push("vm_imm:")
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%w1", "%w3", "im_s")
+    out.push("  br label %vm_loop")
+
+    out.push("vm_imm_alt:")
+    out.push("  %ima_v = add i64 %w3, %vm_zp")
+    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%w1", "%ima_v", "ima_s")
     out.push("  br label %vm_loop")
 
     out.push("vm_ldloc:")
@@ -364,6 +594,34 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         out.push("  br label %vm_loop")
         bi += 1
     }
+
+    out.push("vm_add_alt:")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%vm_adda_va", "vm_adda_la")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w3", "%vm_adda_vb", "vm_adda_lb")
+    emit_mba_op(mut out, "%vm_adda_r", "i64", "%vm_adda_va", "%vm_adda_vb", 1, 4, 9011, seed, fn_name, rtk)
+    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%w1", "%vm_adda_r", "vm_adda_sd")
+    out.push("  br label %vm_loop")
+
+    out.push("vm_sub_alt:")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%vm_suba_va", "vm_suba_la")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w3", "%vm_suba_vb", "vm_suba_lb")
+    emit_mba_op(mut out, "%vm_suba_r", "i64", "%vm_suba_va", "%vm_suba_vb", 2, 4, 9012, seed, fn_name, rtk)
+    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%w1", "%vm_suba_r", "vm_suba_sd")
+    out.push("  br label %vm_loop")
+
+    out.push("vm_xor_alt:")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%vm_xora_va", "vm_xora_la")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w3", "%vm_xora_vb", "vm_xora_lb")
+    emit_mba_op(mut out, "%vm_xora_r", "i64", "%vm_xora_va", "%vm_xora_vb", 0, 4, 9013, seed, fn_name, rtk)
+    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%w1", "%vm_xora_r", "vm_xora_sd")
+    out.push("  br label %vm_loop")
+
+    out.push("vm_mul_alt:")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%vm_mula_va", "vm_mula_la")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w3", "%vm_mula_vb", "vm_mula_lb")
+    emit_mba_op(mut out, "%vm_mula_r", "i64", "%vm_mula_va", "%vm_mula_vb", 5, 0, 9014, seed, fn_name, rtk)
+    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%w1", "%vm_mula_r", "vm_mula_sd")
+    out.push("  br label %vm_loop")
 
     let cmp_lbls: Vec<str> = ["vm_eq", "vm_ne", "vm_ult", "vm_ule", "vm_ugt", "vm_uge", "vm_slt", "vm_sle", "vm_sgt", "vm_sge"]
     let cmp_preds: Vec<str> = ["eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge"]
@@ -417,11 +675,13 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         out.push("  %br_b = icmp ne i64 %br_vc, 0")
         out.push("  %br_base = shl i64 %br_bi, 1")
         out.push("  %br_b1 = or i64 %br_base, 1")
-        out.push("  %br_pt = getelementptr inbounds [${br_deltas.len()} x i64], ptr ${brd_sym}, i64 0, i64 %br_base")
-        out.push("  %br_pf = getelementptr inbounds [${br_deltas.len()} x i64], ptr ${brd_sym}, i64 0, i64 %br_b1")
-        out.push("  %br_dt = load i64, ptr %br_pt, align 8")
-        out.push("  %br_df = load i64, ptr %br_pf, align 8")
-        out.push("  %br_d = select i1 %br_b, i64 %br_dt, i64 %br_df")
+        out.push("  %br_idx = select i1 %br_b, i64 %br_base, i64 %br_b1")
+        out.push("  %br_p = getelementptr inbounds [${br_deltas.len()} x i64], ptr ${brd_sym}, i64 0, i64 %br_idx")
+        out.push("  %br_enc = load i64, ptr %br_p, align 8")
+        out.push("  %br_m0 = mul i64 %br_idx, %vm_dm")
+        out.push("  %br_m1 = add i64 %br_m0, %vm_ds")
+        out.push("  %br_mk = mul i64 %br_m1, %vm_kx")
+        out.push("  %br_d = xor i64 %br_enc, %br_mk")
         out.push("  %br_rk0 = load i64, ptr %vm_rk, align 8")
         out.push("  %br_rk1 = xor i64 %br_rk0, %br_d")
         out.push("  store i64 %br_rk1, ptr %vm_rk, align 8")
@@ -459,10 +719,10 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
                 out.push("${lbl}:")
                 out.push("  %${lbl}_p = call { i64, i1 } @llvm.${intr}.with.overflow.i64(i64 %ov_va, i64 %ov_vb)")
                 if intr == "uadd" || intr == "sadd" {
-                    let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 4
+                    let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 5
                     emit_mba_op(mut out, "%${lbl}_v", "i64", "%ov_va", "%ov_vb", 1, v, 9100 + ok_k, seed, fn_name, rtk)
                 } else if intr == "usub" || intr == "ssub" {
-                    let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 4
+                    let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 5
                     emit_mba_op(mut out, "%${lbl}_v", "i64", "%ov_va", "%ov_vb", 2, v, 9100 + ok_k, seed, fn_name, rtk)
                 } else {
                     out.push("  %${lbl}_v = extractvalue { i64, i1 } %${lbl}_p, 0")
@@ -479,10 +739,10 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
                 out.push("  %${lbl}_b = trunc i64 %ov_vb to ${ity}")
                 out.push("  %${lbl}_p = call { ${ity}, i1 } @llvm.${intr}.with.overflow.${ity}(${ity} %${lbl}_a, ${ity} %${lbl}_b)")
                 if ok_k < 12 && (intr == "uadd" || intr == "sadd") {
-                    let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 4
+                    let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 5
                     emit_mba_op(mut out, "%${lbl}_v", "i32", "%${lbl}_a", "%${lbl}_b", 1, v, 9100 + ok_k, seed, fn_name, rtk)
                 } else if ok_k < 12 && (intr == "usub" || intr == "ssub") {
-                    let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 4
+                    let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 5
                     emit_mba_op(mut out, "%${lbl}_v", "i32", "%${lbl}_a", "%${lbl}_b", 2, v, 9100 + ok_k, seed, fn_name, rtk)
                 } else {
                     out.push("  %${lbl}_v = extractvalue { ${ity}, i1 } %${lbl}_p, 0")
@@ -530,6 +790,221 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         out.push("  br label %vm_loop")
     }
 
+    out.push("vm_memst:")
+    if !has_mem_store {
+        out.push("  unreachable")
+    } else {
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w1", "%ms_addr", "ms_la")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%ms_val", "ms_lv")
+        out.push("  %ms_ptr = inttoptr i64 %ms_addr to ptr")
+        out.push("  switch i64 %w3, label %vm_unreach [")
+        out.push("    i64 8, label %vm_ms8")
+        out.push("    i64 16, label %vm_ms16")
+        out.push("    i64 32, label %vm_ms32")
+        out.push("    i64 64, label %vm_ms64")
+        out.push("  ]")
+        out.push("vm_ms8:")
+        out.push("  %ms8_v = trunc i64 %ms_val to i8")
+        out.push("  store i8 %ms8_v, ptr %ms_ptr, align 1")
+        out.push("  br label %vm_loop")
+        out.push("vm_ms16:")
+        out.push("  %ms16_v = trunc i64 %ms_val to i16")
+        out.push("  store i16 %ms16_v, ptr %ms_ptr, align 1")
+        out.push("  br label %vm_loop")
+        out.push("vm_ms32:")
+        out.push("  %ms32_v = trunc i64 %ms_val to i32")
+        out.push("  store i32 %ms32_v, ptr %ms_ptr, align 1")
+        out.push("  br label %vm_loop")
+        out.push("vm_ms64:")
+        out.push("  store i64 %ms_val, ptr %ms_ptr, align 1")
+        out.push("  br label %vm_loop")
+    }
+
+    out.push("vm_f64_op:")
+    if !has_f64 {
+        out.push("  unreachable")
+    } else {
+        out.push("  %f64_sub = lshr i64 %w1, 32")
+        out.push("  %f64_dst = and i64 %w1, 4294967295")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%f64_va", "f64_la")
+        out.push("  %f64_a = bitcast i64 %f64_va to double")
+        out.push("  %f64_isneg = icmp eq i64 %f64_sub, 5")
+        out.push("  br i1 %f64_isneg, label %vm_f64_neg, label %vm_f64_bin")
+        out.push("vm_f64_neg:")
+        out.push("  %f64_nr = fneg double %f64_a")
+        out.push("  %f64_n64 = bitcast double %f64_nr to i64")
+        emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%f64_dst", "%f64_n64", "f64_ns")
+        out.push("  br label %vm_loop")
+        out.push("vm_f64_bin:")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w3", "%f64_vb", "f64_lb")
+        out.push("  %f64_b = bitcast i64 %f64_vb to double")
+        out.push("  switch i64 %f64_sub, label %vm_unreach [")
+        out.push("    i64 0, label %vm_f64_add")
+        out.push("    i64 1, label %vm_f64_sub")
+        out.push("    i64 2, label %vm_f64_mul")
+        out.push("    i64 3, label %vm_f64_div")
+        out.push("    i64 4, label %vm_f64_rem")
+        out.push("  ]")
+        let f64_lbls: Vec<str> = ["vm_f64_add", "vm_f64_sub", "vm_f64_mul", "vm_f64_div", "vm_f64_rem"]
+        let f64_ops: Vec<str> = ["fadd", "fsub", "fmul", "fdiv", "frem"]
+        let fi64: u64 = 0
+        while fi64 < f64_lbls.len() {
+            let fl = f64_lbls[fi64]
+            let fo = f64_ops[fi64]
+            out.push("${fl}:")
+            out.push("  %${fl}_r = ${fo} double %f64_a, %f64_b")
+            out.push("  %${fl}_64 = bitcast double %${fl}_r to i64")
+            emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%f64_dst", "%${fl}_64", "${fl}_s")
+            out.push("  br label %vm_loop")
+            fi64 += 1
+        }
+    }
+
+    out.push("vm_f32_op:")
+    if !has_f32 {
+        out.push("  unreachable")
+    } else {
+        out.push("  %f32_sub = lshr i64 %w1, 32")
+        out.push("  %f32_dst = and i64 %w1, 4294967295")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%f32_va", "f32_la")
+        out.push("  %f32_a32 = trunc i64 %f32_va to i32")
+        out.push("  %f32_a = bitcast i32 %f32_a32 to float")
+        out.push("  %f32_isneg = icmp eq i64 %f32_sub, 5")
+        out.push("  br i1 %f32_isneg, label %vm_f32_neg, label %vm_f32_bin")
+        out.push("vm_f32_neg:")
+        out.push("  %f32_nr = fneg float %f32_a")
+        out.push("  %f32_n32 = bitcast float %f32_nr to i32")
+        out.push("  %f32_n64 = zext i32 %f32_n32 to i64")
+        emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%f32_dst", "%f32_n64", "f32_ns")
+        out.push("  br label %vm_loop")
+        out.push("vm_f32_bin:")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w3", "%f32_vb", "f32_lb")
+        out.push("  %f32_b32 = trunc i64 %f32_vb to i32")
+        out.push("  %f32_b = bitcast i32 %f32_b32 to float")
+        out.push("  switch i64 %f32_sub, label %vm_unreach [")
+        out.push("    i64 0, label %vm_f32_add")
+        out.push("    i64 1, label %vm_f32_sub")
+        out.push("    i64 2, label %vm_f32_mul")
+        out.push("    i64 3, label %vm_f32_div")
+        out.push("    i64 4, label %vm_f32_rem")
+        out.push("  ]")
+        let f32_lbls: Vec<str> = ["vm_f32_add", "vm_f32_sub", "vm_f32_mul", "vm_f32_div", "vm_f32_rem"]
+        let f32_ops: Vec<str> = ["fadd", "fsub", "fmul", "fdiv", "frem"]
+        let fi32: u64 = 0
+        while fi32 < f32_lbls.len() {
+            let fl = f32_lbls[fi32]
+            let fo = f32_ops[fi32]
+            out.push("${fl}:")
+            out.push("  %${fl}_r = ${fo} float %f32_a, %f32_b")
+            out.push("  %${fl}_32 = bitcast float %${fl}_r to i32")
+            out.push("  %${fl}_64 = zext i32 %${fl}_32 to i64")
+            emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%f32_dst", "%${fl}_64", "${fl}_s")
+            out.push("  br label %vm_loop")
+            fi32 += 1
+        }
+    }
+
+    out.push("vm_fcmp:")
+    if used_fcmp_keys.is_empty() {
+        out.push("  unreachable")
+    } else {
+        out.push("  %fc_k = lshr i64 %w1, 32")
+        out.push("  %fc_dst = and i64 %w1, 4294967295")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%fc_va", "fc_la")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w3", "%fc_vb", "fc_lb")
+        out.push("  switch i64 %fc_k, label %vm_unreach [")
+        for fk in used_fcmp_keys {
+            out.push("    i64 ${fk}, label %vm_fc_${fk}")
+        }
+        out.push("  ]")
+        for fk in used_fcmp_keys {
+            let is_f64 = (fk >> 4) & 1
+            let pred_s = vm_fcmp_pred_name(fk & 15)
+            out.push("vm_fc_${fk}:")
+            if is_f64 == 1 {
+                out.push("  %fc_${fk}_a = bitcast i64 %fc_va to double")
+                out.push("  %fc_${fk}_b = bitcast i64 %fc_vb to double")
+                out.push("  %fc_${fk}_c = fcmp ${pred_s} double %fc_${fk}_a, %fc_${fk}_b")
+            } else {
+                out.push("  %fc_${fk}_a32 = trunc i64 %fc_va to i32")
+                out.push("  %fc_${fk}_b32 = trunc i64 %fc_vb to i32")
+                out.push("  %fc_${fk}_a = bitcast i32 %fc_${fk}_a32 to float")
+                out.push("  %fc_${fk}_b = bitcast i32 %fc_${fk}_b32 to float")
+                out.push("  %fc_${fk}_c = fcmp ${pred_s} float %fc_${fk}_a, %fc_${fk}_b")
+            }
+            out.push("  %fc_${fk}_r = zext i1 %fc_${fk}_c to i64")
+            emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fc_dst", "%fc_${fk}_r", "fc_${fk}_s")
+            out.push("  br label %vm_loop")
+        }
+    }
+
+    out.push("vm_fconv:")
+    if used_fconv_kinds.is_empty() {
+        out.push("  unreachable")
+    } else {
+        out.push("  %fv_k = lshr i64 %w1, 32")
+        out.push("  %fv_dst = and i64 %w1, 4294967295")
+        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%fv_va", "fv_la")
+        out.push("  switch i64 %fv_k, label %vm_unreach [")
+        for fvk in used_fconv_kinds {
+            out.push("    i64 ${fvk}, label %vm_fv_${fvk}")
+        }
+        out.push("  ]")
+        for fvk in used_fconv_kinds {
+            out.push("vm_fv_${fvk}:")
+            if fvk == 0 {
+                out.push("  %fv0_32 = trunc i64 %fv_va to i32")
+                out.push("  %fv0_f = bitcast i32 %fv0_32 to float")
+                out.push("  %fv0_d = fpext float %fv0_f to double")
+                out.push("  %fv0_r = bitcast double %fv0_d to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv0_r", "fv0_s")
+            } else if fvk == 1 {
+                out.push("  %fv1_d = bitcast i64 %fv_va to double")
+                out.push("  %fv1_f = fptrunc double %fv1_d to float")
+                out.push("  %fv1_32 = bitcast float %fv1_f to i32")
+                out.push("  %fv1_r = zext i32 %fv1_32 to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv1_r", "fv1_s")
+            } else if fvk == 2 {
+                out.push("  %fv2_d = sitofp i64 %fv_va to double")
+                out.push("  %fv2_r = bitcast double %fv2_d to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv2_r", "fv2_s")
+            } else if fvk == 3 {
+                out.push("  %fv3_d = uitofp i64 %fv_va to double")
+                out.push("  %fv3_r = bitcast double %fv3_d to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv3_r", "fv3_s")
+            } else if fvk == 4 {
+                out.push("  %fv4_f = sitofp i64 %fv_va to float")
+                out.push("  %fv4_32 = bitcast float %fv4_f to i32")
+                out.push("  %fv4_r = zext i32 %fv4_32 to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv4_r", "fv4_s")
+            } else if fvk == 5 {
+                out.push("  %fv5_f = uitofp i64 %fv_va to float")
+                out.push("  %fv5_32 = bitcast float %fv5_f to i32")
+                out.push("  %fv5_r = zext i32 %fv5_32 to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv5_r", "fv5_s")
+            } else if fvk == 6 {
+                out.push("  %fv6_d = bitcast i64 %fv_va to double")
+                out.push("  %fv6_r = fptosi double %fv6_d to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv6_r", "fv6_s")
+            } else if fvk == 7 {
+                out.push("  %fv7_d = bitcast i64 %fv_va to double")
+                out.push("  %fv7_r = fptoui double %fv7_d to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv7_r", "fv7_s")
+            } else if fvk == 8 {
+                out.push("  %fv8_32 = trunc i64 %fv_va to i32")
+                out.push("  %fv8_f = bitcast i32 %fv8_32 to float")
+                out.push("  %fv8_r = fptosi float %fv8_f to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv8_r", "fv8_s")
+            } else {
+                out.push("  %fv9_32 = trunc i64 %fv_va to i32")
+                out.push("  %fv9_f = bitcast i32 %fv9_32 to float")
+                out.push("  %fv9_r = fptoui float %fv9_f to i64")
+                emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%fv_dst", "%fv9_r", "fv9_s")
+            }
+            out.push("  br label %vm_loop")
+        }
+    }
+
     out.push("vm_call:")
     if direct_calls.is_empty() {
         out.push("  unreachable")
@@ -551,15 +1026,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
                 let aty = dc.arg_tys[ai]
                 let areg = dc.arg_regs[ai]
                 emit_vm_slot_load(mut out, "%vm_regs", n_regs, "${areg}", "%vc_${dci}_v_${ai}", "vc_${dci}_l_${ai}")
-                let aval = if aty == "i64" {
-                    "%vc_${dci}_v_${ai}"
-                } else if aty == "ptr" {
-                    out.push("  %vc_${dci}_a_${ai} = inttoptr i64 %vc_${dci}_v_${ai} to ptr")
-                    "%vc_${dci}_a_${ai}"
-                } else {
-                    out.push("  %vc_${dci}_a_${ai} = trunc i64 %vc_${dci}_v_${ai} to ${aty}")
-                    "%vc_${dci}_a_${ai}"
-                }
+                let aval = emit_vm_from_i64(mut out, aty, "%vc_${dci}_v_${ai}", "vc_${dci}_a_${ai}")
                 call_args.push("${aty} ${aval}")
                 ai += 1
             }
@@ -567,15 +1034,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
             let arg_list = std.text.join(call_args, ", ")
             if dc.has_ret {
                 out.push("  %vc_${dci}_ret = call ${cc_part}${dc.ret_ty} ${dc.callee}(${arg_list})")
-                let r64 = if dc.ret_ty == "i64" {
-                    "%vc_${dci}_ret"
-                } else if dc.ret_ty == "ptr" {
-                    out.push("  %vc_${dci}_r64 = ptrtoint ptr %vc_${dci}_ret to i64")
-                    "%vc_${dci}_r64"
-                } else {
-                    out.push("  %vc_${dci}_r64 = zext ${dc.ret_ty} %vc_${dci}_ret to i64")
-                    "%vc_${dci}_r64"
-                }
+                let r64 = emit_vm_to_i64(mut out, dc.ret_ty, "%vc_${dci}_ret", "vc_${dci}_r")
                 emit_vm_slot_store(mut out, "%vm_regs", n_regs, "${dc.dst_reg}", r64, "vc_${dci}_sd")
             } else {
                 out.push("  call ${cc_part}void ${dc.callee}(${arg_list})")
@@ -588,6 +1047,12 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     out.push("vm_mov:")
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%mv_v", "mv_l")
     emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%w1", "%mv_v", "mv_s")
+    out.push("  br label %vm_loop")
+
+    out.push("vm_mov_alt:")
+    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w2", "%mva_v0", "mva_l")
+    out.push("  %mva_v = add i64 %mva_v0, %vm_zp")
+    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%w1", "%mva_v", "mva_s")
     out.push("  br label %vm_loop")
 
     out.push("vm_trap:")
@@ -613,15 +1078,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
                     let areg = tc.arg_regs[tai]
                     let aorig = tc.arg_origs[tai]
                     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "${areg}", "%vt_${ti}_v_${tai}", "vt_${ti}_l_${tai}")
-                    let aval = if aty == "i64" {
-                        "%vt_${ti}_v_${tai}"
-                    } else if aty == "ptr" {
-                        out.push("  %vt_${ti}_a_${tai} = inttoptr i64 %vt_${ti}_v_${tai} to ptr")
-                        "%vt_${ti}_a_${tai}"
-                    } else {
-                        out.push("  %vt_${ti}_a_${tai} = trunc i64 %vt_${ti}_v_${tai} to ${aty}")
-                        "%vt_${ti}_a_${tai}"
-                    }
+                    let aval = emit_vm_from_i64(mut out, aty, "%vt_${ti}_v_${tai}", "vt_${ti}_a_${tai}")
                     call_line = replace_ssa_reg_in_rhs(call_line, aorig, aval)
                     tai += 1
                 }
@@ -646,21 +1103,14 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     out.push("vm_exit:")
     if ret_ty == "void" {
         out.push("  ret void")
-    } else if ret_ty == "i64" {
-        out.push("  %rv = load i64, ptr %vm_ret, align 8")
-        out.push("  ret i64 %rv")
-    } else if ret_ty == "ptr" {
-        out.push("  %rv64 = load i64, ptr %vm_ret, align 8")
-        out.push("  %rv = inttoptr i64 %rv64 to ptr")
-        out.push("  ret ptr %rv")
     } else {
         out.push("  %rv64 = load i64, ptr %vm_ret, align 8")
-        out.push("  %rv = trunc i64 %rv64 to ${ret_ty}")
-        out.push("  ret ${ret_ty} %rv")
+        let rv = emit_vm_from_i64(mut out, ret_ty, "%rv64", "vm_retv")
+        out.push("  ret ${ret_ty} ${rv}")
     }
     out.push("}")
 
-    out
+    (out, init_sym)
 }
 
 pub fn virtualize_ir_function(
@@ -671,13 +1121,13 @@ pub fn virtualize_ir_function(
 ) -> VmResult {
     let lowered = lower_ir_to_vm(orig_name, fn_lines)
     if !lowered.ok {
-        return VmResult { lines: fn_lines, ok: false, error: lowered.error }
+        return VmResult { lines: fn_lines, init_sym: "", ok: false, error: lowered.error }
     }
-    let out = emit_vm_interpreter(fn_name, lowered, seed)
-    VmResult { lines: out, ok: true, error: "" }
+    let (out, init_sym) = emit_vm_interpreter(fn_name, lowered, seed)
+    VmResult { lines: out, init_sym: init_sym, ok: true, error: "" }
 }
 
-test "virtualizes integer function with checked overflow and rejects unsupported calls" {
+test "virtualizes integer function with indirectbr, integrity checksum, encrypted deltas, and rejects aggregate signature" {
     let sample = """
         define internal fastcc noundef i64 @blood$$vmp_vmp.check$$1(i64 noundef %arg_0, i64 noundef %arg_1) {
         entry_alloca:
@@ -702,11 +1152,23 @@ test "virtualizes integer function with checked overflow and rejects unsupported
         """
     let res = virtualize_ir_function("blood$$vmp_vmp.check$$1", "blood$$vmp_vmp.check$$1", sample.lines(), "vm-seed-1")
     assert res.ok
+    assert res.init_sym.starts_with("@_curdle_vm_init_")
     let joined = std.text.join(res.lines, "\n")
     assert joined.contains("@_curdle_vmbc_")
     assert joined.contains("@_curdle_vmd_")
+    assert joined.contains("@_curdle_vmht_")
+    assert joined.contains("@_curdle_vm_chk_")
+    assert joined.contains("@_curdle_vm_init_")
+    assert joined.contains("indirectbr ptr %ht_ptr, [")
+    assert joined.contains("blockaddress(@blood$$vmp_vmp.check$$1, %vm_imm)")
+    assert joined.contains("noinline {")
     assert joined.contains("vm_loop:")
     assert joined.contains("%vm_rk = alloca i64, align 8")
+    assert joined.contains("%vm_rk0 = xor i64 %vm_rk0m, %vm_chk")
+    assert joined.contains("%br_mk = mul i64 %br_m1, %vm_kx")
+    assert joined.contains("vm_add_alt:")
+    assert joined.contains("vm_mul_alt:")
+    assert joined.contains("vm_tamper_exit:")
     assert joined.contains("%vm_kst")
     assert joined.contains("%vm_rsh")
     assert joined.contains("%s0 = lshr i64 %x0, %vm_rsh")
@@ -715,9 +1177,9 @@ test "virtualizes integer function with checked overflow and rejects unsupported
     assert joined.contains("@__blood_trap_integer_overflow")
 
     let bad = """
-        define internal fastcc void @blood$$vmp_vmp.bad$$1(double %arg_0) {
+        define internal fastcc { i64, i64 } @blood$$vmp_vmp.bad$$1(i64 %arg_0) {
         entry_alloca:
-          ret void
+          ret { i64, i64 } zeroinitializer
         }
         """
     let bad_res = virtualize_ir_function("blood$$vmp_vmp.bad$$1", "blood$$vmp_vmp.bad$$1", bad.lines(), "vm-seed-1")
@@ -750,6 +1212,42 @@ test "virtualizes integer function with checked overflow and rejects unsupported
     assert col_res.ok
     let col_txt = std.text.join(col_res.lines, "\n")
     assert col_txt.contains("(i64 %_cvm_arg_0, i64 %_cvm_arg_1)")
+}
+
+test "vm supports f32/f64 arithmetic, comparisons, conversions, and pointer stores" {
+    let fp_ir = """
+        define internal fastcc double @blood$$vmp_vmp.fp$$1(double %a, float %b, i64 %n, ptr %out) inlinehint {
+        entry:
+          %bf = fpext float %b to double
+          %ni = sitofp i64 %n to double
+          %c1 = bitcast i64 4612811918334230528 to double
+          %p1 = fmul double %bf, %c1
+          %s1 = fadd double %a, %p1
+          %s2 = fsub double %s1, %ni
+          %f1 = fptrunc double %s2 to float
+          %f2 = fadd float %f1, %b
+          %fn = fneg float %f2
+          %fc = fcmp ogt double %s2, 0.0
+          %fe = fpext float %fn to double
+          %r = select i1 %fc, double %s2, double %fe
+          store double %r, ptr %out, align 8
+          ret double %r
+        }
+        """
+    let res = virtualize_ir_function("blood$$vmp_vmp.fp$$1", "fp", fp_ir.lines(), "vm-fp-seed")
+    assert res.ok
+    let txt = std.text.join(res.lines, "\n")
+    assert !txt.contains("inlinehint")
+    assert txt.contains("noinline {")
+    assert txt.contains("vm_memst:")
+    assert txt.contains("store i64 %ms_val, ptr %ms_ptr, align 1")
+    assert txt.contains("vm_f64_add:")
+    assert txt.contains("vm_f32_add:")
+    assert txt.contains("vm_fc_")
+    assert txt.contains("vm_fv_0:")
+    assert txt.contains("vm_fv_1:")
+    assert txt.contains("vm_fv_2:")
+    assert txt.contains("ret double %vm_retv_v")
 }
 
 test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helper calls" {
@@ -827,6 +1325,8 @@ test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helpe
     assert btxt.contains("xor i64 %x1a, %op")
     assert btxt.contains("vm_decoy_0:")
     assert btxt.contains("vm_decoy_1:")
+    assert btxt.contains("vm_decoy_2:")
+    assert btxt.contains("vm_decoy_3:")
     assert btxt.contains("%curdle_mh_9001")
     assert btxt.contains("%curdle_mh_9002")
     assert btxt.contains("%curdle_mh_9003")
@@ -837,9 +1337,9 @@ test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helpe
     assert btxt.contains("%dc0_h = call i64 asm sideeffect")
     assert btxt.contains("%dc1_h = call i64 asm sideeffect")
     let p_check = vm_build_opcode_perm("vm-v2-bounds", "blood$$vmp_vmp.vat$$1")
-    assert p_check.len() == 40
-    assert p_check[38] < 40
-    assert p_check[39] < 40
+    assert p_check.len() == 63
+    assert p_check[49] < 63
+    assert p_check[52] < 63
     assert btxt.contains("%vm_rk = alloca i64, align 8")
     assert btxt.contains("%vm_rk0")
     assert btxt.contains("%vm_rm")
@@ -866,5 +1366,5 @@ test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helpe
     let naive_x0 = ks
     let naive_k0 = (naive_x0 ^ (naive_x0 >> rot_s)).wrapping_mul(kx)
     let naive_op = ew_op_val.to_u64() ^ naive_k0
-    assert naive_op >= 40
+    assert naive_op >= 63
 }

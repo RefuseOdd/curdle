@@ -2,6 +2,7 @@ namespace curdle
 
 pub struct VmResult {
     pub lines: Vec<str>,
+    pub init_sym: str,
     pub ok: bool,
     pub error: str,
 }
@@ -62,9 +63,16 @@ priv fn vm_int_bits(ty: str) -> Option<u64> {
     }
 }
 
+priv fn vm_is_float_ty(ty: str) -> bool {
+    ty == "float" || ty == "double"
+}
+
 priv fn vm_val_bits(ty: str) -> Option<u64> {
-    if ty == "ptr" {
+    if ty == "ptr" || ty == "double" {
         return .Some(64)
+    }
+    if ty == "float" {
+        return .Some(32)
     }
     vm_int_bits(ty)
 }
@@ -74,7 +82,9 @@ priv fn vm_elem_size(ty: str) -> Option<u64> {
         "i8" => .Some(1),
         "i16" => .Some(2),
         "i32" => .Some(4),
+        "float" => .Some(4),
         "i64" => .Some(8),
+        "double" => .Some(8),
         "ptr" => .Some(8),
         _ => .None,
     }
@@ -105,7 +115,7 @@ priv fn vm_derive_u64(seed: str, fn_name: str, tag_name: str) -> u64 {
 }
 
 priv fn vm_build_opcode_perm(seed: str, fn_name: str) -> Vec<u64> {
-    let n: u64 = 40
+    let n: u64 = 63
     let perm: Vec<u64> = []
     let i: u64 = 0
     while i < n {
@@ -236,6 +246,33 @@ priv fn vm_new_tmp_reg(mut reg_names: Vec<str>) -> u64 {
     idx
 }
 
+priv fn vm_parse_hex_u64(s: str) -> Option<u64> {
+    if !s.starts_with("0x") && !s.starts_with("0X") {
+        return .None
+    }
+    let body = s[2..s.len()]
+    if body.is_empty() || body.len() > 16 {
+        return .None
+    }
+    let acc: u64 = 0
+    let i: u64 = 0
+    while i < body.len() {
+        let b = body.byte(i)
+        let nib: u64 = if b >= '0' && b <= '9' {
+            (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a' + 10).to_u64()
+        } else if b >= 'A' && b <= 'F' {
+            (b - 'A' + 10).to_u64()
+        } else {
+            return .None
+        }
+        acc = (acc << 4) | nib
+        i += 1
+    }
+    .Some(acc)
+}
+
 priv fn vm_resolve_operand(
     op_str: str,
     alias_names: Vec<str>,
@@ -252,8 +289,10 @@ priv fn vm_resolve_operand(
     }
     let imm: i64 = if t == "true" {
         1
-    } else if t == "false" || t == "null" || t == "undef" || t == "poison" {
+    } else if t == "false" || t == "null" || t == "undef" || t == "poison" || t == "0.0" || t == "0.000000e+00" {
         0
+    } else if vm_parse_hex_u64(t) is .Some(hv) {
+        hv.to_i64()
     } else {
         let .Some(v) = parse_i64_literal(t) else { return .None }
         v
@@ -372,6 +411,71 @@ priv fn vm_ov_kind(rhs: str) -> Option<(u64, u64)> {
     if rhs.contains("@llvm.ssub.with.overflow.i8(") { return .Some((22, 8)) }
     if rhs.contains("@llvm.smul.with.overflow.i8(") { return .Some((23, 8)) }
     .None
+}
+
+priv fn vm_fbinop_subop(mnem: str) -> Option<u64> {
+    match mnem {
+        "fadd" => .Some(0),
+        "fsub" => .Some(1),
+        "fmul" => .Some(2),
+        "fdiv" => .Some(3),
+        "frem" => .Some(4),
+        _ => .None,
+    }
+}
+
+priv fn vm_fcmp_pred_id(pred: str) -> Option<u64> {
+    match pred {
+        "false" => .Some(0),
+        "oeq" => .Some(1),
+        "ogt" => .Some(2),
+        "oge" => .Some(3),
+        "olt" => .Some(4),
+        "ole" => .Some(5),
+        "one" => .Some(6),
+        "ord" => .Some(7),
+        "uno" => .Some(8),
+        "ueq" => .Some(9),
+        "ugt" => .Some(10),
+        "uge" => .Some(11),
+        "ult" => .Some(12),
+        "ule" => .Some(13),
+        "une" => .Some(14),
+        "true" => .Some(15),
+        _ => .None,
+    }
+}
+
+priv fn vm_fcmp_pred_name(id: u64) -> str {
+    match id {
+        0 => "false",
+        1 => "oeq",
+        2 => "ogt",
+        3 => "oge",
+        4 => "olt",
+        5 => "ole",
+        6 => "one",
+        7 => "ord",
+        8 => "uno",
+        9 => "ueq",
+        10 => "ugt",
+        11 => "uge",
+        12 => "ult",
+        13 => "ule",
+        14 => "une",
+        _ => "true",
+    }
+}
+
+priv fn vm_is_fast_math_flag(tok: str) -> bool {
+    tok == "fast"
+        || tok == "nnan"
+        || tok == "ninf"
+        || tok == "nsz"
+        || tok == "arcp"
+        || tok == "contract"
+        || tok == "afn"
+        || tok == "reassoc"
 }
 
 priv fn vm_strip_trailing_meta(s: str) -> str {

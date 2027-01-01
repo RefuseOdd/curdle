@@ -277,11 +277,11 @@ test "explain_llvm_ir reports vm eligibility, cff outcomes, exclusions, and miss
           %r2 = xor i64 %x, 456
           ret i64 %r2
         }
-        define internal fastcc double @blood$$app_auth.float_fn$$2(double %x) {
+        define internal fastcc { i64, i64 } @blood$$app_auth.agg_fn$$2(i64 %x) {
         entry_alloca:
           br label %bb_0
         bb_0:
-          ret double %x
+          ret { i64, i64 } zeroinitializer
         }
         define internal fastcc i64 @blood$$app_app.tiny_fn$$3(i64 %x) {
         entry_alloca:
@@ -292,7 +292,7 @@ test "explain_llvm_ir reports vm eligibility, cff outcomes, exclusions, and miss
     cfg.preset = .Hardened
     cfg.package_name = "app"
     cfg.vm_functions.push("mix_key")
-    cfg.vm_functions.push("float_fn")
+    cfg.vm_functions.push("agg_fn")
     cfg.vm_functions.push("missing_fn")
     let (entries, vm_m, prot_m) = explain_llvm_ir(cfg, sample)
     let rep = build_explain_report(cfg, entries, vm_m, prot_m, false, false)
@@ -304,7 +304,7 @@ test "explain_llvm_ir reports vm eligibility, cff outcomes, exclusions, and miss
     assert rep.functions[0].name == "auth.mix_key"
     assert rep.functions[0].status == "vm"
     assert rep.functions[0].vm_eligible
-    assert rep.functions[1].name == "auth.float_fn"
+    assert rep.functions[1].name == "auth.agg_fn"
     assert rep.functions[1].status == "vm_ineligible"
     assert !rep.functions[1].vm_eligible
     assert !rep.functions[1].vm_reason.is_empty()
@@ -327,11 +327,11 @@ test "explain_llvm_ir reports vm eligibility, cff outcomes, exclusions, and miss
           %r2 = xor i64 %x, 456, !dbg !15
           ret i64 %r2, !dbg !16
         }
-        define internal fastcc double @blood$$app_auth.bad_vm$$2(double %x) {
+        define internal fastcc { i64, i64 } @blood$$app_auth.bad_vm$$2(i64 %x) {
         entry_alloca:
           br label %bb_0
         bb_0:
-          ret double %x
+          ret { i64, i64 } zeroinitializer
         }
         """
     let cfg_dbg = default_config()

@@ -369,7 +369,7 @@ priv fn parse_ir_select(rhs: str) -> Option<IrSelect> {
     let fsp = fpart.find(" ") catch { NotFound => return .None }
     let tty = tpart[0..tsp].trim()
     let fty = fpart[0..fsp].trim()
-    if tty != fty || (!is_ir_int_ty(tty) && tty != "ptr") {
+    if tty != fty || (!is_ir_int_ty(tty) && tty != "ptr" && tty != "float" && tty != "double") {
         return .None
     }
     let tval = tpart[(tsp + 1)..tpart.len()].trim()

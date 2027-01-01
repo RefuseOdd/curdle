@@ -82,6 +82,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let total_mba: u64 = 0
     let total_const: u64 = 0
     let vm_matched_list: Vec<str> = []
+    let vm_init_syms: Vec<str> = []
     let protect_matched_list: Vec<str> = []
     let vm_err = ""
     let final_lines: Vec<str> = []
@@ -120,6 +121,9 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                             break
                         }
                         total_vm += 1
+                        if !vres.init_sym.is_empty() {
+                            vm_init_syms.push(vres.init_sym.clone())
+                        }
                         for mp in matched_pats {
                             if !vm_matched_list.contains(mp) {
                                 vm_matched_list.push(mp.clone())
@@ -186,7 +190,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     }
 
     if q_hidden_total > 0 || total_user > 0 || total_vm > 0 || total_const > 0 || total_mba > 0 {
-        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, make_rtk_table(seed))
+        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, make_rtk_table(seed), vm_init_syms)
         for rl in rtk_lines {
             final_lines.push(rl.clone())
         }
