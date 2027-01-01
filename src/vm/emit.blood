@@ -7,25 +7,18 @@ priv fn emit_vm_hidden_i64(
     seed: str,
     fn_name: str,
     salt: u64,
+    rtk: RtkTable,
 ) {
-    let m1 = vm_derive_u64(seed, fn_name, "vk1:${salt}")
-    let m2 = vm_derive_u64(seed, fn_name, "vk2:${salt}")
-    if (m2 & 1) == 0 {
-        let p1 = ((val ^ m1) ^ m2).to_i64()
-        let m1_i = m1.to_i64()
-        let m2_i = m2.to_i64()
-        out.push("  %vm_kh_${salt} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${p1})")
-        out.push("  %vm_km_${salt} = xor i64 %vm_kh_${salt}, ${m1_i}")
-        out.push("  %vm_kmh_${salt} = call i64 asm sideeffect \"\", \"=r,0\"(i64 %vm_km_${salt})")
-        out.push("  ${dst} = xor i64 %vm_kmh_${salt}, ${m2_i}")
+    let slot = salt % 4
+    let k_raw = rtk.vals[slot]
+    let style = vm_derive_u64(seed, fn_name, "vk2:${salt}") & 1
+    emit_rtk_load(mut out, rtk, slot, "%vm_rkd_${salt}", "vm_rkd_${salt}")
+    if style == 0 {
+        let enc = (val ^ k_raw).to_i64()
+        out.push("  ${dst} = xor i64 %vm_rkd_${salt}, ${enc}")
     } else {
-        let p1 = val.wrapping_sub(m1).to_i64()
-        let masked_m1 = (m1 ^ m2).to_i64()
-        let m2_i = m2.to_i64()
-        out.push("  %vm_kh_${salt} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${p1})")
-        out.push("  %vm_km_${salt} = call i64 asm sideeffect \"\", \"=r,0\"(i64 ${masked_m1})")
-        out.push("  %vm_kk_${salt} = xor i64 %vm_km_${salt}, ${m2_i}")
-        out.push("  ${dst} = add i64 %vm_kh_${salt}, %vm_kk_${salt}")
+        let enc = val.wrapping_sub(k_raw).to_i64()
+        out.push("  ${dst} = add i64 %vm_rkd_${salt}, ${enc}")
     }
 }
 
@@ -206,15 +199,16 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
     out.push("  store i64 0, ptr %vm_pc, align 8")
     out.push("  store i64 0, ptr %vm_ret, align 8")
 
-    emit_vm_hidden_i64(mut out, "%vm_km", k_mul, seed, fn_name, 0)
-    emit_vm_hidden_i64(mut out, "%vm_kl", k_lane, seed, fn_name, 1)
-    emit_vm_hidden_i64(mut out, "%vm_ks", k_seed, seed, fn_name, 2)
-    emit_vm_hidden_i64(mut out, "%vm_kx", k_mix, seed, fn_name, 3)
-    emit_vm_hidden_i64(mut out, "%vm_kst", k_step, seed, fn_name, 4)
-    emit_vm_hidden_i64(mut out, "%vm_rsh", rot_shift, seed, fn_name, 5)
-    emit_vm_hidden_i64(mut out, "%vm_rk0", rk0, seed, fn_name, 6)
-    emit_vm_hidden_i64(mut out, "%vm_rm", reg_mask, seed, fn_name, 7)
-    emit_vm_hidden_i64(mut out, "%vm_rms", reg_mask_stride, seed, fn_name, 8)
+    let rtk = make_rtk_table(seed)
+    emit_vm_hidden_i64(mut out, "%vm_km", k_mul, seed, fn_name, 0, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_kl", k_lane, seed, fn_name, 1, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_ks", k_seed, seed, fn_name, 2, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_kx", k_mix, seed, fn_name, 3, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_kst", k_step, seed, fn_name, 4, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_rsh", rot_shift, seed, fn_name, 5, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_rk0", rk0, seed, fn_name, 6, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_rm", reg_mask, seed, fn_name, 7, rtk)
+    emit_vm_hidden_i64(mut out, "%vm_rms", reg_mask_stride, seed, fn_name, 8, rtk)
     out.push("  store i64 %vm_rk0, ptr %vm_rk, align 8")
 
     let pi: u64 = 0
@@ -356,13 +350,13 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
         emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%w3", "%${lbl}_vb", "${lbl}_lb")
         if op == "xor" {
             let v = vm_derive_u64(seed, fn_name, "h_xor") % 4
-            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 0, v, 9001)
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 0, v, 9001, rtk)
         } else if op == "add" {
             let v = vm_derive_u64(seed, fn_name, "h_add") % 4
-            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 1, v, 9002)
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 1, v, 9002, rtk)
         } else if op == "sub" {
             let v = vm_derive_u64(seed, fn_name, "h_sub") % 4
-            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9003)
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9003, rtk)
         } else {
             out.push("  %${lbl}_r = ${op} i64 %${lbl}_va, %${lbl}_vb")
         }
@@ -466,10 +460,10 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
                 out.push("  %${lbl}_p = call { i64, i1 } @llvm.${intr}.with.overflow.i64(i64 %ov_va, i64 %ov_vb)")
                 if intr == "uadd" || intr == "sadd" {
                     let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 4
-                    emit_mba_op(mut out, "%${lbl}_v", "i64", "%ov_va", "%ov_vb", 1, v, 9100 + ok_k)
+                    emit_mba_op(mut out, "%${lbl}_v", "i64", "%ov_va", "%ov_vb", 1, v, 9100 + ok_k, rtk)
                 } else if intr == "usub" || intr == "ssub" {
                     let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 4
-                    emit_mba_op(mut out, "%${lbl}_v", "i64", "%ov_va", "%ov_vb", 2, v, 9100 + ok_k)
+                    emit_mba_op(mut out, "%${lbl}_v", "i64", "%ov_va", "%ov_vb", 2, v, 9100 + ok_k, rtk)
                 } else {
                     out.push("  %${lbl}_v = extractvalue { i64, i1 } %${lbl}_p, 0")
                 }
@@ -486,10 +480,10 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> Vec<
                 out.push("  %${lbl}_p = call { ${ity}, i1 } @llvm.${intr}.with.overflow.${ity}(${ity} %${lbl}_a, ${ity} %${lbl}_b)")
                 if ok_k < 12 && (intr == "uadd" || intr == "sadd") {
                     let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 4
-                    emit_mba_op(mut out, "%${lbl}_v", "i32", "%${lbl}_a", "%${lbl}_b", 1, v, 9100 + ok_k)
+                    emit_mba_op(mut out, "%${lbl}_v", "i32", "%${lbl}_a", "%${lbl}_b", 1, v, 9100 + ok_k, rtk)
                 } else if ok_k < 12 && (intr == "usub" || intr == "ssub") {
                     let v = vm_derive_u64(seed, fn_name, "hov:${ok_k}") % 4
-                    emit_mba_op(mut out, "%${lbl}_v", "i32", "%${lbl}_a", "%${lbl}_b", 2, v, 9100 + ok_k)
+                    emit_mba_op(mut out, "%${lbl}_v", "i32", "%${lbl}_a", "%${lbl}_b", 2, v, 9100 + ok_k, rtk)
                 } else {
                     out.push("  %${lbl}_v = extractvalue { ${ity}, i1 } %${lbl}_p, 0")
                 }

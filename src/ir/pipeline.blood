@@ -62,9 +62,11 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         cleaned_lines.push(cur)
     }
 
+    let q_hidden_total: u64 = 0
     if cfg.preset != .Noop && cfg.encrypt_strings {
         let (q_lines, q_hidden) = obfuscate_qstr_patterns(cfg, seed, cleaned_lines, rename_list)
         cleaned_lines = q_lines
+        q_hidden_total = q_hidden
         if qstr_count >= q_hidden {
             qstr_count -= q_hidden
         }
@@ -181,6 +183,10 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         for cl in cleaned_lines {
             final_lines.push(cl.clone())
         }
+    }
+
+    if q_hidden_total > 0 || total_user > 0 || total_vm > 0 || total_const > 0 || total_mba > 0 {
+        final_lines.push(format_rtk_global(make_rtk_table(seed)))
     }
 
     let joined = std.text.join(final_lines, "\n")
