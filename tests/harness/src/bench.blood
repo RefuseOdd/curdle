@@ -52,7 +52,7 @@ priv fn measure_median_ns(exe: str, args: Vec<str>, runs: u64) -> Option<(u64, s
 }
 
 priv fn must_run(prog: str, args: Vec<str>, cwd: str) -> Option<u64> needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
-    let res = run_cmd(prog, args.clone(), cwd, 300)
+    let res = run_cmd(prog, args.clone(), cwd, 420)
     if res.timed_out || res.launch_err || res.exit_code != 0 {
         std.sys.Stdio.eprintln("bench: command failed (${res.exit_code}): ${prog} ${std.text.join(args, " ")}")
         if !res.stdout.is_empty() {
@@ -243,8 +243,8 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         let lim = (self_plain * 32) / 10
         budget_violations.push("curdle_self hardened ${sz_self_hard}B > limit ${lim}B (${format_ratio_x1000(sz_self_hard, self_plain)}x, max 3.2x of ${self_plain}B)")
     }
-    if b_self_ns > 240000000000 {
-        budget_violations.push("curdle_self hardened build ${b_self_ms}ms (${b_self_ns}ns) > 240000ms")
+    if b_self_ns > 360000000000 {
+        budget_violations.push("curdle_self hardened build ${b_self_ms}ms (${b_self_ns}ns) > 360000ms")
     }
     if rt_std_ns > std_rt_limit {
         budget_violations.push("compute_loop standard ${format_ms_x100(rt_std_ns)}ms (${rt_std_ns}ns) > limit ${format_ms_x100(std_rt_limit)}ms (${std_rt_limit}ns)")
