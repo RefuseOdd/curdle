@@ -325,100 +325,91 @@ priv fn flatten_ir_function(
 
         let t = line.trim()
 
-        if t.starts_with("br label %bb_") {
-            let raw_target = t[10..t.len()].trim()
-            let tc = raw_target.find(",") catch { NotFound => raw_target.len() }
-            let target = raw_target[0..tc].trim()
-            if lookup_state_id(bb_labels, state_ids, target) is .Some(tid) {
-                let delta = cur_id ^ tid
-                let decoy_tid = decoy_ids[sel_id % 2]
-                let decoy_delta = cur_id ^ decoy_tid
-                let op_var = derive_u64_mask(seed, fn_name, sel_id + 0x4f50) % 4
-                out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
-                if op_var == 0 {
-                    out.push("  %curdle_op1_${sel_id} = add i32 %curdle_cs_${sel_id}, 1")
-                    out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
-                    out.push("  %curdle_op2_${sel_id} = mul i32 %curdle_cs_${sel_id}, %curdle_op1h_${sel_id}")
-                    out.push("  %curdle_op3_${sel_id} = and i32 %curdle_op2_${sel_id}, 1")
-                    out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op3_${sel_id}, 0")
-                } else if op_var == 1 {
-                    out.push("  %curdle_op1_${sel_id} = or i32 %curdle_cs_${sel_id}, 1")
-                    out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
-                    out.push("  %curdle_op2_${sel_id} = mul i32 %curdle_op1h_${sel_id}, %curdle_op1h_${sel_id}")
-                    out.push("  %curdle_op3_${sel_id} = and i32 %curdle_op2_${sel_id}, 7")
-                    out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op3_${sel_id}, 1")
-                } else if op_var == 2 {
-                    out.push("  %curdle_op1_${sel_id} = xor i32 %curdle_cs_${sel_id}, -1")
-                    out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
-                    out.push("  %curdle_op2_${sel_id} = add i32 %curdle_op1h_${sel_id}, %curdle_cs_${sel_id}")
-                    out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op2_${sel_id}, -1")
-                } else {
-                    let y_mask = (derive_u64_mask(seed, fn_name, sel_id + 0x594d) & 0x7fffffff).to_i32() | 1
-                    out.push("  %curdle_opy_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${y_mask}")
-                    out.push("  %curdle_op1_${sel_id} = and i32 %curdle_cs_${sel_id}, %curdle_opy_${sel_id}")
-                    out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
-                    out.push("  %curdle_op2_${sel_id} = or i32 %curdle_cs_${sel_id}, %curdle_opy_${sel_id}")
-                    out.push("  %curdle_op3_${sel_id} = add i32 %curdle_op1h_${sel_id}, %curdle_op2_${sel_id}")
-                    out.push("  %curdle_op4_${sel_id} = add i32 %curdle_cs_${sel_id}, %curdle_opy_${sel_id}")
-                    out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op3_${sel_id}, %curdle_op4_${sel_id}")
-                }
-                out.push("  %curdle_dl_${sel_id} = select i1 %curdle_opc_${sel_id}, i32 ${delta}, i32 ${decoy_delta}")
-                out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, %curdle_dl_${sel_id}")
-                out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
-                out.push("  br label %curdle_disp")
-                sel_id += 1
-                bi += 1
-                continue
-            }
-        } else if t.starts_with("br i1 ") && t.contains(", label %") {
-            let p1 = t.find(", label %") catch { NotFound => 0 }
-            if p1 > 6 {
-                let cond = t[6..p1].trim()
-                let rest1 = t[(p1 + 9)..t.len()]
-                let p2 = rest1.find(", label %") catch { NotFound => 0 }
-                if p2 > 0 {
-                    let t_lbl = rest1[0..p2].trim()
-                    let raw_f = rest1[(p2 + 9)..rest1.len()].trim()
-                    let fc = raw_f.find(",") catch { NotFound => raw_f.len() }
-                    let f_lbl = raw_f[0..fc].trim()
-                    let t_id = lookup_state_id(bb_labels, state_ids, t_lbl)
-                    let f_id = lookup_state_id(bb_labels, state_ids, f_lbl)
-                    if t_id is .Some(tid) && f_id is .Some(fid) {
-                        let td = cur_id ^ tid
-                        let fd = cur_id ^ fid
-                        out.push("  %curdle_dl_${sel_id} = select i1 ${cond}, i32 ${td}, i32 ${fd}")
-                        out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
-                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, %curdle_dl_${sel_id}")
-                        out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
-                        out.push("  br label %curdle_disp")
-                        sel_id += 1
-                        bi += 1
-                        continue
-                    } else if t_id is .Some(tid) {
-                        let tramp = "curdle_brt_${sel_id}"
-                        let td = cur_id ^ tid
-                        out.push("  br i1 ${cond}, label %${tramp}, label %${f_lbl}")
-                        out.push("${tramp}:")
-                        out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
-                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${td}")
-                        out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
-                        out.push("  br label %curdle_disp")
-                        sel_id += 1
-                        bi += 1
-                        continue
-                    } else if f_id is .Some(fid) {
-                        let tramp = "curdle_brf_${sel_id}"
-                        let fd = cur_id ^ fid
-                        out.push("  br i1 ${cond}, label %${t_lbl}, label %${tramp}")
-                        out.push("${tramp}:")
-                        out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
-                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${fd}")
-                        out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
-                        out.push("  br label %curdle_disp")
-                        sel_id += 1
-                        bi += 1
-                        continue
+        if parse_ir_br(t) is .Some(br) {
+            if !br.is_cond && br.true_lbl.starts_with("bb_") {
+                let target = br.true_lbl
+                if lookup_state_id(bb_labels, state_ids, target) is .Some(tid) {
+                    let delta = cur_id ^ tid
+                    let decoy_tid = decoy_ids[sel_id % 2]
+                    let decoy_delta = cur_id ^ decoy_tid
+                    let op_var = derive_u64_mask(seed, fn_name, sel_id + 0x4f50) % 4
+                    out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                    if op_var == 0 {
+                        out.push("  %curdle_op1_${sel_id} = add i32 %curdle_cs_${sel_id}, 1")
+                        out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
+                        out.push("  %curdle_op2_${sel_id} = mul i32 %curdle_cs_${sel_id}, %curdle_op1h_${sel_id}")
+                        out.push("  %curdle_op3_${sel_id} = and i32 %curdle_op2_${sel_id}, 1")
+                        out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op3_${sel_id}, 0")
+                    } else if op_var == 1 {
+                        out.push("  %curdle_op1_${sel_id} = or i32 %curdle_cs_${sel_id}, 1")
+                        out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
+                        out.push("  %curdle_op2_${sel_id} = mul i32 %curdle_op1h_${sel_id}, %curdle_op1h_${sel_id}")
+                        out.push("  %curdle_op3_${sel_id} = and i32 %curdle_op2_${sel_id}, 7")
+                        out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op3_${sel_id}, 1")
+                    } else if op_var == 2 {
+                        out.push("  %curdle_op1_${sel_id} = xor i32 %curdle_cs_${sel_id}, -1")
+                        out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
+                        out.push("  %curdle_op2_${sel_id} = add i32 %curdle_op1h_${sel_id}, %curdle_cs_${sel_id}")
+                        out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op2_${sel_id}, -1")
+                    } else {
+                        let y_mask = (derive_u64_mask(seed, fn_name, sel_id + 0x594d) & 0x7fffffff).to_i32() | 1
+                        out.push("  %curdle_opy_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${y_mask}")
+                        out.push("  %curdle_op1_${sel_id} = and i32 %curdle_cs_${sel_id}, %curdle_opy_${sel_id}")
+                        out.push("  %curdle_op1h_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_op1_${sel_id})")
+                        out.push("  %curdle_op2_${sel_id} = or i32 %curdle_cs_${sel_id}, %curdle_opy_${sel_id}")
+                        out.push("  %curdle_op3_${sel_id} = add i32 %curdle_op1h_${sel_id}, %curdle_op2_${sel_id}")
+                        out.push("  %curdle_op4_${sel_id} = add i32 %curdle_cs_${sel_id}, %curdle_opy_${sel_id}")
+                        out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op3_${sel_id}, %curdle_op4_${sel_id}")
                     }
+                    out.push("  %curdle_dl_${sel_id} = select i1 %curdle_opc_${sel_id}, i32 ${delta}, i32 ${decoy_delta}")
+                    out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, %curdle_dl_${sel_id}")
+                    out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
+                    out.push("  br label %curdle_disp")
+                    sel_id += 1
+                    bi += 1
+                    continue
+                }
+            } else if br.is_cond {
+                let cond = br.cond
+                let t_lbl = br.true_lbl
+                let f_lbl = br.false_lbl
+                let t_id = lookup_state_id(bb_labels, state_ids, t_lbl)
+                let f_id = lookup_state_id(bb_labels, state_ids, f_lbl)
+                if t_id is .Some(tid) && f_id is .Some(fid) {
+                    let td = cur_id ^ tid
+                    let fd = cur_id ^ fid
+                    out.push("  %curdle_dl_${sel_id} = select i1 ${cond}, i32 ${td}, i32 ${fd}")
+                    out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                    out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, %curdle_dl_${sel_id}")
+                    out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
+                    out.push("  br label %curdle_disp")
+                    sel_id += 1
+                    bi += 1
+                    continue
+                } else if t_id is .Some(tid) {
+                    let tramp = "curdle_brt_${sel_id}"
+                    let td = cur_id ^ tid
+                    out.push("  br i1 ${cond}, label %${tramp}, label %${f_lbl}")
+                    out.push("${tramp}:")
+                    out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                    out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${td}")
+                    out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
+                    out.push("  br label %curdle_disp")
+                    sel_id += 1
+                    bi += 1
+                    continue
+                } else if f_id is .Some(fid) {
+                    let tramp = "curdle_brf_${sel_id}"
+                    let fd = cur_id ^ fid
+                    out.push("  br i1 ${cond}, label %${t_lbl}, label %${tramp}")
+                    out.push("${tramp}:")
+                    out.push("  %curdle_cs_${sel_id} = call i32 asm sideeffect \"\", \"=r,0\"(i32 %curdle_st)")
+                    out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_cs_${sel_id}, ${fd}")
+                    out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
+                    out.push("  br label %curdle_disp")
+                    sel_id += 1
+                    bi += 1
+                    continue
                 }
             }
         } else if t.starts_with("switch ") && t.contains(", label %") && t.contains("[") {

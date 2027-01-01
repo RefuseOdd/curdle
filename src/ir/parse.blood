@@ -15,11 +15,19 @@ priv struct IrBinop {
 }
 
 priv struct IrIcmp {
+    pub prefix: str,
     pub pred: str,
     pub ty: str,
     pub lhs: str,
     pub rhs: str,
     pub meta_tail: str,
+}
+
+priv struct IrBranch {
+    pub is_cond: bool,
+    pub cond: str,
+    pub true_lbl: str,
+    pub false_lbl: str,
 }
 
 priv struct IrOverflowCall {
@@ -52,8 +60,14 @@ priv struct IrRet {
 }
 
 priv fn split_ir_meta_tail(s: str) -> (str, str) {
-    let idx = s.find(", !") catch { NotFound => return (s.clone(), "") }
-    (s[0..idx].trim().clone(), s[idx..s.len()].clone())
+    let no_cmt = try {
+        let semi = s.find(";")?
+        s[0..semi].trim().clone()
+    } catch {
+        std.NotFound { .. } => s.clone(),
+    }
+    let idx = no_cmt.find(", !") catch { NotFound => return (no_cmt, "") }
+    (no_cmt[0..idx].trim().clone(), no_cmt[idx..no_cmt.len()].clone())
 }
 
 priv fn is_ir_int_ty(ty: str) -> bool {
@@ -76,8 +90,17 @@ priv fn is_ir_binop_name(op: str) -> bool {
         || op == "ashr"
 }
 
-priv fn is_ir_binop_flag(tok: str) -> bool {
-    tok == "nsw" || tok == "nuw" || tok == "exact" || tok == "disjoint"
+priv fn is_ir_binop_flag_for(op: str, tok: str) -> bool {
+    if tok == "nsw" || tok == "nuw" {
+        return op == "add" || op == "sub" || op == "mul" || op == "shl"
+    }
+    if tok == "exact" {
+        return op == "udiv" || op == "sdiv" || op == "lshr" || op == "ashr"
+    }
+    if tok == "disjoint" {
+        return op == "or"
+    }
+    false
 }
 
 priv fn is_ir_icmp_pred(p: str) -> bool {
@@ -144,7 +167,7 @@ priv fn parse_ir_binop(rhs: str) -> Option<IrBinop> {
     let fi: u64 = 1
     while fi + 2 < clean.len() {
         let fl = clean[fi]
-        if !is_ir_binop_flag(fl) {
+        if !is_ir_binop_flag_for(op, fl) {
             return .None
         }
         prefix_parts.push(fl.clone())
@@ -182,22 +205,72 @@ priv fn parse_ir_icmp(rhs: str) -> Option<IrIcmp> {
             clean.push(s.clone())
         }
     }
-    if clean.len() != 4 || clean[0] != "icmp" {
+    if (clean.len() != 4 && clean.len() != 5) || clean[0] != "icmp" {
         return .None
     }
-    let pred = clean[1]
-    let ty = clean[2]
-    let a = clean[3]
+    let has_samesign = clean.len() == 5
+    if has_samesign && clean[1] != "samesign" {
+        return .None
+    }
+    let idx_p: u64 = if has_samesign { 2 } else { 1 }
+    let pred = clean[idx_p]
+    let ty = clean[idx_p + 1]
+    let a = clean[idx_p + 2]
     if !is_ir_icmp_pred(pred) || (!is_ir_int_ty(ty) && ty != "ptr") {
         return .None
     }
+    let pfx = if has_samesign { "icmp samesign ${pred}" } else { "icmp ${pred}" }
     .Some(IrIcmp {
+        prefix: pfx,
         pred: pred.clone(),
         ty: ty.clone(),
         lhs: a.clone(),
         rhs: b.clone(),
         meta_tail: meta_tail,
     })
+}
+
+priv fn parse_ir_br(t: str) -> Option<IrBranch> {
+    let (core, _) = split_ir_meta_tail(t)
+    if core.starts_with("br label %") {
+        let tgt = core[10..core.len()].trim()
+        if tgt.is_empty() || tgt.contains(" ") || tgt.contains(",") {
+            return .None
+        }
+        return .Some(IrBranch {
+            is_cond: false,
+            cond: "",
+            true_lbl: tgt.clone(),
+            false_lbl: "",
+        })
+    }
+    if core.starts_with("br i1 ") {
+        let p1 = core.find(", label %") catch { NotFound => return .None }
+        if p1 <= 6 {
+            return .None
+        }
+        let cond = core[6..p1].trim()
+        if cond.is_empty() || cond.contains(" ") {
+            return .None
+        }
+        let rest1 = core[(p1 + 9)..core.len()]
+        let p2 = rest1.find(", label %") catch { NotFound => return .None }
+        if p2 == 0 {
+            return .None
+        }
+        let t_lbl = rest1[0..p2].trim()
+        let f_lbl = rest1[(p2 + 9)..rest1.len()].trim()
+        if t_lbl.is_empty() || f_lbl.is_empty() || t_lbl.contains(" ") || f_lbl.contains(" ") {
+            return .None
+        }
+        return .Some(IrBranch {
+            is_cond: true,
+            cond: cond.clone(),
+            true_lbl: t_lbl.clone(),
+            false_lbl: f_lbl.clone(),
+        })
+    }
+    .None
 }
 
 priv fn parse_ir_overflow_call(rhs: str) -> Option<IrOverflowCall> {
@@ -373,4 +446,26 @@ test "typed IR parser handles flags, metadata tails, select, icmp, store, ret, a
     assert ov.ty == "i16"
     assert ov.lhs == "%a"
     assert ov.rhs == "12"
+
+    let .Some(ic2) = parse_ir_icmp("icmp samesign ult i64 %a, 42 ; trailing comment") else { assert false; return }
+    assert ic2.prefix == "icmp samesign ult"
+    assert ic2.pred == "ult"
+    assert ic2.rhs == "42"
+
+    let .Some(br_u) = parse_ir_br("br label %bb_3, !dbg !5") else { assert false; return }
+    assert !br_u.is_cond
+    assert br_u.true_lbl == "bb_3"
+
+    let .Some(br_c) = parse_ir_br("br i1 %ok, label %bb_1, label %bb_2, !prof !0") else { assert false; return }
+    assert br_c.is_cond
+    assert br_c.cond == "%ok"
+    assert br_c.true_lbl == "bb_1"
+    assert br_c.false_lbl == "bb_2"
+
+    assert parse_ir_binop("add exact i64 %a, 5") is .None
+    assert parse_ir_binop("sdiv disjoint i64 %a, 5") is .None
+    assert parse_ir_binop("xor nsw i64 %a, 5") is .None
+    assert parse_ir_binop("add <2 x i32> %a, %b") is .None
+    assert parse_ir_icmp("icmp bogus i64 %a, 1") is .None
+    assert parse_ir_store("store volatile i64 5, ptr %p") is .None
 }

@@ -374,52 +374,46 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
             continue
         }
 
-        if t.starts_with("br label %") {
-            let tgt = vm_strip_trailing_meta(t[10..t.len()])
-            if vm_has_phi_for_edge(phis, cur_lbl, tgt) {
-                let tlbl = "__vm_phi_${trampolines.len()}"
-                trampolines.push(VmPhiTrampoline { tramp_lbl: tlbl.clone(), pred_lbl: cur_lbl.clone(), tgt_lbl: tgt })
-                code.push(VmInstr { op: 29, w1: 0, w2: 0, w3: 0, patch_lbl1: tlbl, patch_lbl3: "" })
+        if parse_ir_br(t) is .Some(br) {
+            if !br.is_cond {
+                let tgt = br.true_lbl
+                if vm_has_phi_for_edge(phis, cur_lbl, tgt) {
+                    let tlbl = "__vm_phi_${trampolines.len()}"
+                    trampolines.push(VmPhiTrampoline { tramp_lbl: tlbl.clone(), pred_lbl: cur_lbl.clone(), tgt_lbl: tgt })
+                    code.push(VmInstr { op: 29, w1: 0, w2: 0, w3: 0, patch_lbl1: tlbl, patch_lbl3: "" })
+                } else {
+                    code.push(VmInstr { op: 29, w1: 0, w2: 0, w3: 0, patch_lbl1: tgt, patch_lbl3: "" })
+                }
             } else {
-                code.push(VmInstr { op: 29, w1: 0, w2: 0, w3: 0, patch_lbl1: tgt, patch_lbl3: "" })
+                let cond_tok = br.cond
+                let t_lbl = br.true_lbl
+                let f_lbl = br.false_lbl
+                let .Some(creg) = vm_resolve_operand(cond_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                    return vm_lower_err("vm_functions '${orig_name}': unresolved branch condition '${cond_tok}'")
+                }
+                let final_t = if vm_has_phi_for_edge(phis, cur_lbl, t_lbl) {
+                    let tl = "__vm_phi_${trampolines.len()}"
+                    trampolines.push(VmPhiTrampoline { tramp_lbl: tl.clone(), pred_lbl: cur_lbl.clone(), tgt_lbl: t_lbl })
+                    tl
+                } else {
+                    t_lbl
+                }
+                let final_f = if vm_has_phi_for_edge(phis, cur_lbl, f_lbl) {
+                    let fl = "__vm_phi_${trampolines.len()}"
+                    trampolines.push(VmPhiTrampoline { tramp_lbl: fl.clone(), pred_lbl: cur_lbl.clone(), tgt_lbl: f_lbl })
+                    fl
+                } else {
+                    f_lbl
+                }
+                code.push(VmInstr {
+                    op: 30,
+                    w1: 0,
+                    w2: creg.to_i64(),
+                    w3: 0,
+                    patch_lbl1: final_t,
+                    patch_lbl3: final_f,
+                })
             }
-            i += 1
-            continue
-        }
-
-        if t.starts_with("br i1 ") {
-            let clean = vm_strip_trailing_meta(t)
-            let p1 = clean.find(", label %") catch { NotFound => 0 }
-            let cond_tok = clean[6..p1].trim()
-            let rest1 = clean[(p1 + 9)..clean.len()]
-            let p2 = rest1.find(", label %") catch { NotFound => 0 }
-            let t_lbl = rest1[0..p2].trim().clone()
-            let f_lbl = rest1[(p2 + 9)..rest1.len()].trim().clone()
-            let .Some(creg) = vm_resolve_operand(cond_tok, alias_names, alias_regs, mut reg_names, mut code) else {
-                return vm_lower_err("vm_functions '${orig_name}': unresolved branch condition '${cond_tok}'")
-            }
-            let final_t = if vm_has_phi_for_edge(phis, cur_lbl, t_lbl) {
-                let tl = "__vm_phi_${trampolines.len()}"
-                trampolines.push(VmPhiTrampoline { tramp_lbl: tl.clone(), pred_lbl: cur_lbl.clone(), tgt_lbl: t_lbl })
-                tl
-            } else {
-                t_lbl
-            }
-            let final_f = if vm_has_phi_for_edge(phis, cur_lbl, f_lbl) {
-                let fl = "__vm_phi_${trampolines.len()}"
-                trampolines.push(VmPhiTrampoline { tramp_lbl: fl.clone(), pred_lbl: cur_lbl.clone(), tgt_lbl: f_lbl })
-                fl
-            } else {
-                f_lbl
-            }
-            code.push(VmInstr {
-                op: 30,
-                w1: 0,
-                w2: creg.to_i64(),
-                w3: 0,
-                patch_lbl1: final_t,
-                patch_lbl3: final_f,
-            })
             i += 1
             continue
         }
@@ -797,35 +791,26 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 return vm_lower_err("vm_functions '${orig_name}': unsupported extractvalue '${t}'")
             }
 
-            if rhs.starts_with("icmp ") {
-                let parts = split_ws_tokens(rhs)
-                if parts.len() >= 5 {
-                    let pred = parts[1]
-                    let ity = parts[2]
-                    let .Some(ic_info) = vm_icmp_code(pred) else {
-                        return vm_lower_err("vm_functions '${orig_name}': unsupported icmp '${pred}'")
-                    }
-                    let (op_c, is_signed) = ic_info
-                    let .Some(ibits) = vm_val_bits(ity) else {
-                        return vm_lower_err("vm_functions '${orig_name}': unsupported icmp type '${ity}'")
-                    }
-                    let op_rest = rhs[(rhs.find(" ${ity} ") catch { NotFound => 0 }) + ity.len() + 2..rhs.len()].trim()
-                    let cm = op_rest.find(",") catch { NotFound => 0 }
-                    let a_tok = op_rest[0..cm].trim()
-                    let b_tok = op_rest[(cm + 1)..op_rest.len()].trim()
-                    let .Some(ra) = vm_resolve_operand(a_tok, alias_names, alias_regs, mut reg_names, mut code) else {
-                        return vm_lower_err("vm_functions '${orig_name}': unresolved icmp op '${a_tok}'")
-                    }
-                    let .Some(rb) = vm_resolve_operand(b_tok, alias_names, alias_regs, mut reg_names, mut code) else {
-                        return vm_lower_err("vm_functions '${orig_name}': unresolved icmp op '${b_tok}'")
-                    }
-                    let pa = if is_signed { vm_emit_sext(ibits, ra, mut reg_names, mut code) } else { vm_emit_mask(ibits, ra, mut reg_names, mut code) }
-                    let pb = if is_signed { vm_emit_sext(ibits, rb, mut reg_names, mut code) } else { vm_emit_mask(ibits, rb, mut reg_names, mut code) }
-                    let dreg = vm_alloc_reg(mut reg_names, dst_name)
-                    code.push(VmInstr { op: op_c, w1: dreg.to_i64(), w2: pa.to_i64(), w3: pb.to_i64(), patch_lbl1: "", patch_lbl3: "" })
-                    i += 1
-                    continue
+            if parse_ir_icmp(rhs) is .Some(ic) {
+                let .Some(ic_info) = vm_icmp_code(ic.pred) else {
+                    return vm_lower_err("vm_functions '${orig_name}': unsupported icmp '${ic.pred}'")
                 }
+                let (op_c, is_signed) = ic_info
+                let .Some(ibits) = vm_val_bits(ic.ty) else {
+                    return vm_lower_err("vm_functions '${orig_name}': unsupported icmp type '${ic.ty}'")
+                }
+                let .Some(ra) = vm_resolve_operand(ic.lhs, alias_names, alias_regs, mut reg_names, mut code) else {
+                    return vm_lower_err("vm_functions '${orig_name}': unresolved icmp op '${ic.lhs}'")
+                }
+                let .Some(rb) = vm_resolve_operand(ic.rhs, alias_names, alias_regs, mut reg_names, mut code) else {
+                    return vm_lower_err("vm_functions '${orig_name}': unresolved icmp op '${ic.rhs}'")
+                }
+                let pa = if is_signed { vm_emit_sext(ibits, ra, mut reg_names, mut code) } else { vm_emit_mask(ibits, ra, mut reg_names, mut code) }
+                let pb = if is_signed { vm_emit_sext(ibits, rb, mut reg_names, mut code) } else { vm_emit_mask(ibits, rb, mut reg_names, mut code) }
+                let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                code.push(VmInstr { op: op_c, w1: dreg.to_i64(), w2: pa.to_i64(), w3: pb.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                i += 1
+                continue
             }
 
             if rhs.starts_with("zext ") || rhs.starts_with("trunc ") || rhs.starts_with("sext ") || rhs.starts_with("ptrtoint ") || rhs.starts_with("inttoptr ") {
@@ -859,29 +844,17 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 }
             }
 
-            if rhs.starts_with("select i1 ") {
-                let rest = rhs[10..rhs.len()].trim()
-                let c1 = rest.find(",") catch { NotFound => 0 }
-                let cond_tok = rest[0..c1].trim()
-                let rest2 = rest[(c1 + 1)..rest.len()].trim()
-                let c2 = rest2.find(",") catch { NotFound => 0 }
-                let t_part = rest2[0..c2].trim()
-                let f_part = rest2[(c2 + 1)..rest2.len()].trim()
-                let tsp = t_part.find(" ") catch { NotFound => 0 }
-                let fsp = f_part.find(" ") catch { NotFound => 0 }
-                let sty = t_part[0..tsp].trim()
-                let .Some(sbits) = vm_val_bits(sty) else {
-                    return vm_lower_err("vm_functions '${orig_name}': unsupported select type '${sty}'")
+            if parse_ir_select(rhs) is .Some(sel) {
+                let .Some(sbits) = vm_val_bits(sel.ty) else {
+                    return vm_lower_err("vm_functions '${orig_name}': unsupported select type '${sel.ty}'")
                 }
-                let t_tok = t_part[(tsp + 1)..t_part.len()].trim()
-                let f_tok = f_part[(fsp + 1)..f_part.len()].trim()
-                let .Some(rc) = vm_resolve_operand(cond_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(rc) = vm_resolve_operand(sel.cond, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved select cond")
                 }
-                let .Some(rt) = vm_resolve_operand(t_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(rt) = vm_resolve_operand(sel.tval, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved select true")
                 }
-                let .Some(rf) = vm_resolve_operand(f_tok, alias_names, alias_regs, mut reg_names, mut code) else {
+                let .Some(rf) = vm_resolve_operand(sel.fval, alias_names, alias_regs, mut reg_names, mut code) else {
                     return vm_lower_err("vm_functions '${orig_name}': unresolved select false")
                 }
                 let mt = vm_emit_mask(sbits, rt, mut reg_names, mut code)
@@ -893,42 +866,29 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
                 continue
             }
 
-            let toks = split_ws_tokens(rhs)
-            if toks.len() >= 4 {
-                if vm_binop_code(toks[0]) is .Some(binfo) {
+            if parse_ir_binop(rhs) is .Some(b) {
+                if vm_binop_code(b.op) is .Some(binfo) {
                     let (bop, is_signed) = binfo
-                    let ti: u64 = 1
-                    while ti < toks.len() && (toks[ti] == "nsw" || toks[ti] == "nuw" || toks[ti] == "exact" || toks[ti] == "disjoint") {
-                        ti += 1
+                    let .Some(bbits) = vm_int_bits(b.ty) else {
+                        return vm_lower_err("vm_functions '${orig_name}': unsupported binop type '${b.ty}'")
                     }
-                    if ti < toks.len() {
-                        let bty = toks[ti]
-                        let .Some(bbits) = vm_int_bits(bty) else {
-                            return vm_lower_err("vm_functions '${orig_name}': unsupported binop type '${bty}'")
-                        }
-                        let ty_pos = rhs.find(" ${bty} ") catch { NotFound => 0 }
-                        let ops_s = rhs[(ty_pos + bty.len() + 2)..rhs.len()].trim()
-                        let cm = ops_s.find(",") catch { NotFound => 0 }
-                        let a_tok = ops_s[0..cm].trim()
-                        let b_tok = ops_s[(cm + 1)..ops_s.len()].trim()
-                        let .Some(ra) = vm_resolve_operand(a_tok, alias_names, alias_regs, mut reg_names, mut code) else {
-                            return vm_lower_err("vm_functions '${orig_name}': unresolved binop lhs '${a_tok}'")
-                        }
-                        let .Some(rb) = vm_resolve_operand(b_tok, alias_names, alias_regs, mut reg_names, mut code) else {
-                            return vm_lower_err("vm_functions '${orig_name}': unresolved binop rhs '${b_tok}'")
-                        }
-                        let pa = if is_signed { vm_emit_sext(bbits, ra, mut reg_names, mut code) } else { vm_emit_mask(bbits, ra, mut reg_names, mut code) }
-                        let pb = if is_signed { vm_emit_sext(bbits, rb, mut reg_names, mut code) } else { vm_emit_mask(bbits, rb, mut reg_names, mut code) }
-                        let dreg = vm_alloc_reg(mut reg_names, dst_name)
-                        code.push(VmInstr { op: bop, w1: dreg.to_i64(), w2: pa.to_i64(), w3: pb.to_i64(), patch_lbl1: "", patch_lbl3: "" })
-                        if bbits < 64 {
-                            let mr = vm_emit_mask(bbits, dreg, mut reg_names, mut code)
-                            alias_names.push(dst_name.clone())
-                            alias_regs.push(mr)
-                        }
-                        i += 1
-                        continue
+                    let .Some(ra) = vm_resolve_operand(b.lhs, alias_names, alias_regs, mut reg_names, mut code) else {
+                        return vm_lower_err("vm_functions '${orig_name}': unresolved binop lhs '${b.lhs}'")
                     }
+                    let .Some(rb) = vm_resolve_operand(b.rhs, alias_names, alias_regs, mut reg_names, mut code) else {
+                        return vm_lower_err("vm_functions '${orig_name}': unresolved binop rhs '${b.rhs}'")
+                    }
+                    let pa = if is_signed { vm_emit_sext(bbits, ra, mut reg_names, mut code) } else { vm_emit_mask(bbits, ra, mut reg_names, mut code) }
+                    let pb = if is_signed { vm_emit_sext(bbits, rb, mut reg_names, mut code) } else { vm_emit_mask(bbits, rb, mut reg_names, mut code) }
+                    let dreg = vm_alloc_reg(mut reg_names, dst_name)
+                    code.push(VmInstr { op: bop, w1: dreg.to_i64(), w2: pa.to_i64(), w3: pb.to_i64(), patch_lbl1: "", patch_lbl3: "" })
+                    if bbits < 64 {
+                        let mr = vm_emit_mask(bbits, dreg, mut reg_names, mut code)
+                        alias_names.push(dst_name.clone())
+                        alias_regs.push(mr)
+                    }
+                    i += 1
+                    continue
                 }
             }
         }

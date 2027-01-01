@@ -82,10 +82,9 @@ priv fn parse_qstr_global_line(line: str, line_idx: u64) -> Option<QstrGlobal> {
 }
 
 priv fn parse_memcmp_qstr_call(line: str, qname: str) -> Option<(str, str, u64)> {
-    let t = line.trim()
-    let eq = t.find(" = ") catch { NotFound => return .None }
-    let dst = t[0..eq].trim()
-    let rhs = t[(eq + 3)..t.len()].trim()
+    let .Some(asgn) = parse_ir_assign(line.trim()) else { return .None }
+    let dst = asgn.dst
+    let rhs = asgn.rhs
     let needle = "call i32 @memcmp(ptr "
     let call_pos = rhs.find(needle) catch { NotFound => return .None }
     let args_start = call_pos + needle.len()
@@ -117,16 +116,16 @@ priv fn is_dead_qstr_insertvalue(fn_lines: Vec<str>, local_idx: u64, qname: str)
     if local_idx + 3 >= fn_lines.len() {
         return false
     }
-    let eq0 = t.find(" = ") catch { NotFound => return false }
-    let v0 = t[0..eq0].trim()
+    let .Some(a0) = parse_ir_assign(t) else { return false }
+    let v0 = a0.dst
     let l1 = fn_lines[local_idx + 1].trim()
     let l2 = fn_lines[local_idx + 2].trim()
     let l3 = fn_lines[local_idx + 3].trim()
     if !l1.contains("insertvalue { ptr, i64, i64 } ${v0},") {
         return false
     }
-    let eq1 = l1.find(" = ") catch { NotFound => return false }
-    let v1 = l1[0..eq1].trim()
+    let .Some(a1) = parse_ir_assign(l1) else { return false }
+    let v1 = a1.dst
     if !l2.contains("insertvalue { ptr, i64, i64 } ${v1},") {
         return false
     }
