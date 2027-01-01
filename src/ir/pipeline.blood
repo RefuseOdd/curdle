@@ -95,7 +95,7 @@ priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
             i += 1
             continue
         }
-        if b == '#' && (prev_hash_end || (i > 0 && (line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' || line.byte(i - 1) == ')'))) {
+        if b == '#' && (prev_hash_end || (i > 0 && line.byte(i - 1) != '%' && line.byte(i - 1) != '@' && line.byte(i - 1) != '!' && line.byte(i - 1) != '$')) {
             let ds = i + 1
             let de = ds
             while de < n && line.byte(de) >= '0' && line.byte(de) <= '9' {
@@ -153,7 +153,7 @@ priv fn find_header_attr_group_ids(hdr: str) -> Vec<(u64, u64, u64)> {
             i += 1
             continue
         }
-        if b == '#' && (prev_hash_end || i == rp + 1 || hdr.byte(i - 1) == ' ' || hdr.byte(i - 1) == '\t' || hdr.byte(i - 1) == ')') {
+        if b == '#' && (prev_hash_end || i == rp + 1 || (hdr.byte(i - 1) != '%' && hdr.byte(i - 1) != '@' && hdr.byte(i - 1) != '!' && hdr.byte(i - 1) != '$')) {
             let start = i + 1
             let end = start
             while end < n && hdr.byte(end) >= '0' && hdr.byte(end) <= '9' {
@@ -233,13 +233,40 @@ priv fn fix_noinline_attr_group_header(
     cur_fl
 }
 
+priv fn contains_char_outside_quotes(s: str, ch: u8) -> bool {
+    let i: u64 = 0
+    let n = s.len()
+    let in_str = false
+    while i < n {
+        let b = s.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                i += 2
+                continue
+            }
+            i += 1
+            continue
+        }
+        if b == ch {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 priv fn join_multiline_attr_groups(raw_lines: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     let i: u64 = 0
     while i < raw_lines.len() {
         let cur = raw_lines[i]
         let cur_code = strip_ir_line_comment(cur).trim()
-        if is_attr_group_line(cur_code) && cur_code.contains("{") && !cur_code.contains("}") {
+        if is_attr_group_line(cur_code) && contains_char_outside_quotes(cur_code, '{') && !contains_char_outside_quotes(cur_code, '}') {
             let acc = cur_code.clone()
             i += 1
             while i < raw_lines.len() {
@@ -248,7 +275,7 @@ priv fn join_multiline_attr_groups(raw_lines: Vec<str>) -> Vec<str> {
                     acc = "${acc} ${nxt}"
                 }
                 i += 1
-                if nxt.contains("}") {
+                if contains_char_outside_quotes(nxt, '}') {
                     break
                 }
             }
@@ -1346,12 +1373,28 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_cn.functions_flattened == 1
     assert res_cn.ir.contains("@_curdle_cffht_")
     assert res_cn.ir.contains("@_curdle_cff_init_")
+    assert res_cn.ir.contains("@_curdle_rtk2_")
+    assert res_cn.ir.contains("@_curdle_rtk2_init_")
     assert res_cn.ir.contains("%curdle_st_a = alloca i32")
     assert res_cn.ir.contains("%curdle_st_b = alloca i32")
+    assert res_cn.ir.contains("%curdle_stx = trunc i64")
+    assert res_cn.ir.contains("%curdle_sti = trunc i64")
+    assert res_cn.ir.contains("%curdle_edk = trunc i64")
+    assert res_cn.ir.contains("%curdle_rte = mul i32")
     assert res_cn.ir.contains("indirectbr ptr %curdle_d_hp_")
     assert !res_cn.ir.contains("curdle_disp:")
     assert res_cn.ir.contains("noinline #1 {")
     assert res_cn.ir.contains("declare void @llvm.trap()")
+
+    let ir_kw_attr = "define internal fastcc i64 @blood$$app_app.kwattr$$1(i64 %x) nounwind#0 {\nentry:\n  %r = add i64 %x, 3\n  ret i64 %r\n}\nattributes #0 = {\n  \"k\"=\"b}\"\n  alwaysinline\n  uwtable\n}\n"
+    let cfg_ka = default_config()
+    cfg_ka.preset = .Standard
+    cfg_ka.vm_functions.push("kwattr")
+    let res_ka = obfuscate_llvm_ir(cfg_ka, "kw-attr-seed", ir_kw_attr)
+    assert res_ka.vm_error.is_empty()
+    assert res_ka.ir.contains("noinline nounwind#1 {")
+    assert res_ka.ir.contains("attributes #1 = { \"k\"=\"b}\" uwtable }")
+    assert !res_ka.ir.contains("attributes #1 = { \"k\"=\"b}\" alwaysinline")
 
     let ir_multi_attr = "define internal fastcc i64 @blood$$app_app.mattr$$1(i64 %x) local_unnamed_addr#1#0 {\nentry_alloca:\n  %s = alloca i64, align 8\n  %e = add i64 %x, 5\n  store i64 %e, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v = load i64, ptr %s, align 8\n  %c = icmp sgt i64 %v, 0\n  br i1 %c, label %bb_1, label %bb_2\nbb_1:\n  ret i64 %v\nbb_2:\n  ret i64 0\n}\nattributes #1 = { nounwind }\nattributes #0 = { ; group start\n  alwaysinline ; inline attr\n  uwtable\n}\n"
     let cfg_ma = default_config()

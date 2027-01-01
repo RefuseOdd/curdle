@@ -27,7 +27,7 @@ priv fn make_skip_flatten(move fn_lines: Vec<str>, outcome: FlattenOutcome) -> F
     }
 }
 
-priv fn emit_cff_hidden_i64(
+priv fn emit_cff_hidden_i64_b1(
     mut out: Vec<str>,
     dst: str,
     val: u64,
@@ -57,6 +57,35 @@ priv fn emit_cff_hidden_i64(
     }
 }
 
+priv fn emit_cff_unmask_i64(
+    mut out: Vec<str>,
+    dst: str,
+    val: u64,
+    seed: str,
+    fn_name: str,
+    salt: u64,
+    pfx: str,
+    k1_reg: str,
+    k1_val: u64,
+    k2_reg: str,
+    k2_val: u64,
+) {
+    let salt_a = derive_u64_mask(seed, fn_name, 0x636100 + salt) | 1
+    let salt_b = derive_u64_mask(seed, fn_name, 0x636200 + salt) | 1
+    let k_raw = k1_val.wrapping_mul(salt_a) ^ k2_val.wrapping_mul(salt_b)
+    let style = derive_u64_mask(seed, fn_name, 0x636300 + salt) & 1
+    out.push("  %${pfx}_a = mul i64 ${k1_reg}, ${salt_a.to_i64()}")
+    out.push("  %${pfx}_b = mul i64 ${k2_reg}, ${salt_b.to_i64()}")
+    out.push("  %${pfx}_k = xor i64 %${pfx}_a, %${pfx}_b")
+    if style == 0 {
+        let enc = (val ^ k_raw).to_i64()
+        out.push("  ${dst} = xor i64 %${pfx}_k, ${enc}")
+    } else {
+        let enc = val.wrapping_sub(k_raw).to_i64()
+        out.push("  ${dst} = add i64 %${pfx}_k, ${enc}")
+    }
+}
+
 priv fn cff_shuffle_u64s(mut xs: Vec<u64>, seed: str, fn_name: str, salt_base: u64) {
     let k = xs.len()
     while k > 1 {
@@ -74,8 +103,6 @@ priv fn emit_cff_indbr_jump(
     site_id: u64,
     st_a_reg: str,
     st_b_reg: str,
-    st_xor: u64,
-    st_inv: u64,
     live_count: u64,
     tbl_len: u64,
     cffht_sym: str,
@@ -88,8 +115,8 @@ priv fn emit_cff_indbr_jump(
     out.push("  store i32 ${st_b_reg}, ptr %curdle_st_b, align 4")
     out.push("  %curdle_d_xr_${tag} = xor i32 ${st_a_reg}, ${st_b_reg}")
     out.push("  %curdle_d_st_${tag} = add i32 %curdle_d_xr_${tag}, %curdle_drz")
-    out.push("  %curdle_d_su_${tag} = xor i32 %curdle_d_st_${tag}, ${st_xor.to_i32()}")
-    out.push("  %curdle_d_s32_${tag} = mul i32 %curdle_d_su_${tag}, ${st_inv.to_i32()}")
+    out.push("  %curdle_d_su_${tag} = xor i32 %curdle_d_st_${tag}, %curdle_stx")
+    out.push("  %curdle_d_s32_${tag} = mul i32 %curdle_d_su_${tag}, %curdle_sti")
     out.push("  %curdle_d_si_${tag} = zext i32 %curdle_d_s32_${tag} to i64")
     out.push("  %curdle_d_oob_${tag} = icmp uge i64 %curdle_d_si_${tag}, ${live_count}")
     out.push("  %curdle_d_idx_${tag} = select i1 %curdle_d_oob_${tag}, i64 ${live_count}, i64 %curdle_d_si_${tag}")
@@ -310,7 +337,7 @@ priv fn flatten_ir_function(
         u += 1
     }
 
-    let can_indbr = bb_labels.len() <= 12
+    let can_indbr = bb_labels.len() <= 10
         && !fn_name.contains("\"")
         && !line_contains_word_outside_quotes(header, "comdat")
         && !line_contains_word_outside_quotes(header, "available_externally")
@@ -324,6 +351,7 @@ priv fn flatten_ir_function(
     let st_mul: u64 = 1
     let st_inv: u64 = 1
     let st_xor: u64 = 0
+    let edge_key: u64 = 0
     let cht_k: u64 = 1
     let cht_s: u64 = 1
     let indbr_targets_csv = ""
@@ -334,6 +362,7 @@ priv fn flatten_ir_function(
         st_mul = (derive_u64_mask(seed, fn_name, 0x736d) & 0xffffffff) | 1
         st_inv = mod_inv_u64(st_mul) & 0xffffffff
         st_xor = derive_u64_mask(seed, fn_name, 0x7378) & 0xffffffff
+        edge_key = (derive_u64_mask(seed, fn_name, 0x65646b) & 0xffffffff) | 1
         cht_k = derive_u64_mask(seed, fn_name, 0x636b) | 1
         cht_s = derive_u64_mask(seed, fn_name, 0x6373) | 1
 
@@ -373,8 +402,8 @@ priv fn flatten_ir_function(
         extra_lines.push("${cffht_sym} = internal global [${tbl_len} x i64] zeroinitializer, align 8")
         extra_lines.push("define internal void ${init_sym}() optnone noinline {")
         extra_lines.push("entry:")
-        emit_cff_hidden_i64(mut extra_lines, "%cht_k", cht_k, seed, fn_name, 2, "ci_k", rtk)
-        emit_cff_hidden_i64(mut extra_lines, "%cht_s", cht_s, seed, fn_name, 3, "ci_s", rtk)
+        emit_cff_hidden_i64_b1(mut extra_lines, "%cht_k", cht_k, seed, fn_name, 2, "ci_k", rtk)
+        emit_cff_hidden_i64_b1(mut extra_lines, "%cht_s", cht_s, seed, fn_name, 3, "ci_s", rtk)
 
         let fill_order: Vec<u64> = []
         let fi: u64 = 0
@@ -474,11 +503,11 @@ priv fn flatten_ir_function(
     let disp_exp64 = rtk.vals[5].wrapping_mul(disp_salt)
     let disp_exp32 = (disp_exp64 & 0xffffffff).to_i32()
     let cff_site: u64 = 0
-    out.push("  %curdle_rdy = load i8, ptr @_curdle_rtk_ready_${rtk.tag}, align 1")
+    out.push("  %curdle_rdy = load i8, ptr @_curdle_rtk2_ready_${rtk.tag}, align 1")
     out.push("  %curdle_need = icmp eq i8 %curdle_rdy, 0")
     out.push("  br i1 %curdle_need, label %curdle_lazy_init, label %curdle_ready")
     out.push("curdle_lazy_init:")
-    out.push("  call void @_curdle_rtk_init_${rtk.tag}()")
+    out.push("  call void @_curdle_rtk2_init_${rtk.tag}()")
     out.push("  br label %curdle_ready")
     out.push("curdle_ready:")
     for ebl in entry_body {
@@ -486,17 +515,45 @@ priv fn flatten_ir_function(
     }
     if can_indbr {
         let init_mask = derive_u64_mask(seed, fn_name, 0x696e) & 0xffffffff
-        let init_a = (bb0_id ^ init_mask).to_i32()
+        let init_a = (bb0_id ^ init_mask ^ edge_key).to_i32()
         let init_b = init_mask.to_i32()
-        emit_cff_hidden_i64(mut out, "%curdle_chtk", cht_k, seed, fn_name, 0, "curdle_ck", rtk)
-        emit_cff_hidden_i64(mut out, "%curdle_chts", cht_s, seed, fn_name, 1, "curdle_cs", rtk)
-        emit_rtk_load(mut out, rtk, 5, "%curdle_drk", "curdle_drk")
-        out.push("  %curdle_drkm = mul i64 %curdle_drk, ${disp_salt.to_i64()}")
-        out.push("  %curdle_drz64 = sub i64 %curdle_drkm, ${disp_exp64.to_i64()}")
-        out.push("  %curdle_drz = trunc i64 %curdle_drz64 to i32")
-        out.push("  %curdle_ia = xor i32 %curdle_drz, ${init_a}")
-        out.push("  %curdle_ib = add i32 %curdle_drz, ${init_b}")
-        emit_cff_indbr_jump(mut out, "ent", cff_site, "%curdle_ia", "%curdle_ib", st_xor, st_inv, live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+        let rta_idx = derive_u64_mask(seed, fn_name, 0x6966) % 8
+        let rta_exp = derive_u64_mask(seed, "rtk:a", rta_idx) | 1
+        let rte_mul = (derive_u64_mask(seed, fn_name, 0x727465) & 0xffffffff).to_i32() | 1
+        let b1_s0 = derive_u64_mask(seed, fn_name, 0x6b31) % 8
+        let b1_s1 = (b1_s0 + 3) % 8
+        let b2_s0 = derive_u64_mask(seed, fn_name, 0x6b32) % 4
+        let st_packed = ((st_inv & 0xffffffff) << 32) | (st_xor & 0xffffffff)
+        let disp_b1_exp = rtk.vals[b1_s1].wrapping_mul(disp_salt)
+        emit_rtk_load(mut out, rtk, b1_s0, "%curdle_kb1a", "curdle_kb1a")
+        emit_rtk_load(mut out, rtk, b1_s1, "%curdle_kb1b", "curdle_kb1b")
+        emit_rtk2_load(mut out, rtk, b2_s0, "%curdle_kb2", "curdle_kb2")
+        emit_cff_unmask_i64(mut out, "%curdle_chtk", cht_k, seed, fn_name, 0, "curdle_ck", "%curdle_kb1a", rtk.vals[b1_s0], "%curdle_kb2", rtk.vals2[b2_s0])
+        emit_cff_unmask_i64(mut out, "%curdle_chts", cht_s, seed, fn_name, 1, "curdle_cs", "%curdle_kb1b", rtk.vals[b1_s1], "%curdle_kb2", rtk.vals2[b2_s0])
+        emit_cff_unmask_i64(mut out, "%curdle_stxi", st_packed, seed, fn_name, 4, "curdle_sx", "%curdle_kb1a", rtk.vals[b1_s0], "%curdle_kb2", rtk.vals2[b2_s0])
+        emit_cff_unmask_i64(mut out, "%curdle_edk64", edge_key, seed, fn_name, 6, "curdle_ek", "%curdle_kb1b", rtk.vals[b1_s1], "%curdle_kb2", rtk.vals2[b2_s0])
+        emit_cff_unmask_i64(mut out, "%curdle_ifexp", rta_exp, seed, fn_name, 7, "curdle_if", "%curdle_kb1a", rtk.vals[b1_s0], "%curdle_kb2", rtk.vals2[b2_s0])
+        out.push("  %curdle_stx = trunc i64 %curdle_stxi to i32")
+        out.push("  %curdle_stih = lshr i64 %curdle_stxi, 32")
+        out.push("  %curdle_sti = trunc i64 %curdle_stih to i32")
+        out.push("  %curdle_edk = trunc i64 %curdle_edk64 to i32")
+        out.push("  %curdle_ifp = getelementptr inbounds [8 x i64], ptr @_curdle_rta_${rtk.tag}, i64 0, i64 ${rta_idx}")
+        out.push("  %curdle_ifv = load i64, ptr %curdle_ifp, align 8")
+        out.push("  %curdle_ifd = xor i64 %curdle_ifv, %curdle_ifexp")
+        out.push("  %curdle_drkm = mul i64 %curdle_kb1b, ${disp_salt.to_i64()}")
+        out.push("  %curdle_drz0 = sub i64 %curdle_drkm, ${disp_b1_exp.to_i64()}")
+        out.push("  %curdle_drz64 = or i64 %curdle_drz0, %curdle_ifd")
+        out.push("  %curdle_drz_hi = lshr i64 %curdle_drz64, 32")
+        out.push("  %curdle_drz_f = or i64 %curdle_drz64, %curdle_drz_hi")
+        out.push("  %curdle_drz = trunc i64 %curdle_drz_f to i32")
+        out.push("  %curdle_sp64 = ptrtoint ptr %curdle_st_a to i64")
+        out.push("  %curdle_sp32 = trunc i64 %curdle_sp64 to i32")
+        out.push("  %curdle_rte = mul i32 %curdle_sp32, ${rte_mul}")
+        out.push("  %curdle_rtz = xor i32 %curdle_drz, %curdle_rte")
+        out.push("  %curdle_ekr = xor i32 %curdle_edk, %curdle_rte")
+        out.push("  %curdle_ia = xor i32 %curdle_ekr, ${init_a}")
+        out.push("  %curdle_ib = xor i32 %curdle_rtz, ${init_b}")
+        emit_cff_indbr_jump(mut out, "ent", cff_site, "%curdle_ia", "%curdle_ib", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
         cff_site += 1
     } else {
         out.push("  store i32 ${bb0_id}, ptr %curdle_st_slot, align 4")
@@ -524,15 +581,16 @@ priv fn flatten_ir_function(
     let d0_s = decoy_ids[0].to_i32()
     let d1_s = decoy_ids[1].to_i32()
     let d0_mask = (derive_u64_mask(seed, fn_name, 0xd011) & 0xffffffff).to_i32()
-    let d0_next = if can_indbr { (d0_s.wrapping_mul(d0_mix) ^ d0_s) ^ d1_s ^ d0_mask } else { (d0_s.wrapping_mul(d0_mix) ^ d0_s) ^ d1_s }
+    let d0_next = if can_indbr { ((d0_s.wrapping_mul(d0_mix) ^ d0_s) ^ d1_s ^ d0_mask) ^ edge_key.to_i32() } else { (d0_s.wrapping_mul(d0_mix) ^ d0_s) ^ d1_s }
     let d0_cur = emit_cff_load_cur_state(mut out, "d0", can_indbr)
     out.push("  %curdle_dm0 = mul i32 ${d0_cur}, ${d0_mix}")
     out.push("  %curdle_da0 = xor i32 %curdle_dm0, ${d0_cur}")
     out.push("  %curdle_dh0 = add i32 %curdle_da0, %curdle_drz")
     out.push("  %curdle_dr0 = xor i32 %curdle_dh0, ${d0_next}")
     if can_indbr {
-        out.push("  %curdle_db0 = xor i32 %curdle_drz, ${d0_mask}")
-        emit_cff_indbr_jump(mut out, "d0", cff_site, "%curdle_dr0", "%curdle_db0", st_xor, st_inv, live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+        out.push("  %curdle_dr0b = xor i32 %curdle_dr0, %curdle_ekr")
+        out.push("  %curdle_db0 = xor i32 %curdle_rtz, ${d0_mask}")
+        emit_cff_indbr_jump(mut out, "d0", cff_site, "%curdle_dr0b", "%curdle_db0", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
         cff_site += 1
     } else {
         out.push("  store i32 %curdle_dr0, ptr %curdle_st_slot, align 4")
@@ -542,14 +600,15 @@ priv fn flatten_ir_function(
     out.push("curdle_decoy_1:")
     let d1_mix = (derive_u64_mask(seed, fn_name, 0xd002) & 0x7fffffff).to_i32() | 1
     let d1_mask = (derive_u64_mask(seed, fn_name, 0xd012) & 0xffffffff).to_i32()
-    let d1_next = if can_indbr { d1_s.wrapping_add(d1_mix) ^ bb0_id.to_i32() ^ d1_mask } else { d1_s.wrapping_add(d1_mix) ^ bb0_id.to_i32() }
+    let d1_next = if can_indbr { (d1_s.wrapping_add(d1_mix) ^ bb0_id.to_i32() ^ d1_mask) ^ edge_key.to_i32() } else { d1_s.wrapping_add(d1_mix) ^ bb0_id.to_i32() }
     let d1_cur = emit_cff_load_cur_state(mut out, "d1", can_indbr)
     out.push("  %curdle_dm1 = add i32 ${d1_cur}, ${d1_mix}")
     out.push("  %curdle_dh1 = add i32 %curdle_dm1, %curdle_drz")
     out.push("  %curdle_dr1 = xor i32 %curdle_dh1, ${d1_next}")
     if can_indbr {
-        out.push("  %curdle_db1 = xor i32 %curdle_drz, ${d1_mask}")
-        emit_cff_indbr_jump(mut out, "d1", cff_site, "%curdle_dr1", "%curdle_db1", st_xor, st_inv, live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+        out.push("  %curdle_dr1b = xor i32 %curdle_dr1, %curdle_ekr")
+        out.push("  %curdle_db1 = xor i32 %curdle_rtz, ${d1_mask}")
+        emit_cff_indbr_jump(mut out, "d1", cff_site, "%curdle_dr1b", "%curdle_db1", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
         cff_site += 1
     } else {
         out.push("  store i32 %curdle_dr1, ptr %curdle_st_slot, align 4")
@@ -608,9 +667,13 @@ priv fn flatten_ir_function(
                 let target = br.true_lbl
                 if lookup_state_id(bb_labels, state_ids, target) is .Some(tid) {
                     let b_mask = if can_indbr { derive_u64_mask(seed, fn_name, sel_id + 0x736200) & 0xffffffff } else { 0 }
-                    let delta = (cur_id ^ tid ^ b_mask).to_i32()
+                    let m_t = (derive_u64_mask(seed, fn_name, sel_id + 0x757400) & 0xffffffff) | 1
+                    let m_d = (derive_u64_mask(seed, fn_name, sel_id + 0x756400) & 0xffffffff) | 1
+                    let kt = if can_indbr { edge_key.wrapping_mul(m_t) & 0xffffffff } else { 0 }
+                    let kd = if can_indbr { edge_key.wrapping_mul(m_d) & 0xffffffff } else { 0 }
+                    let delta = (cur_id ^ tid ^ b_mask ^ kt).to_i32()
                     let decoy_tid = decoy_ids[sel_id % 2]
-                    let decoy_delta = (cur_id ^ decoy_tid ^ b_mask).to_i32()
+                    let decoy_delta = (cur_id ^ decoy_tid ^ b_mask ^ kd).to_i32()
                     let op_var = derive_u64_mask(seed, fn_name, sel_id + 0x4f50) % 4
                     let cs_reg = emit_cff_load_cur_state(mut out, "u_${sel_id}", can_indbr)
                     if op_var == 0 {
@@ -640,13 +703,19 @@ priv fn flatten_ir_function(
                         out.push("  %curdle_op4_${sel_id} = add i32 ${cs_reg}, %curdle_opy_${sel_id}")
                         out.push("  %curdle_opc_${sel_id} = icmp eq i32 %curdle_op3_${sel_id}, %curdle_op4_${sel_id}")
                     }
-                    out.push("  %curdle_dl_${sel_id} = select i1 %curdle_opc_${sel_id}, i32 ${delta}, i32 ${decoy_delta}")
-                    out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, %curdle_dl_${sel_id}")
                     if can_indbr {
-                        out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_drz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "u_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", st_xor, st_inv, live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        out.push("  %curdle_dl0_${sel_id} = select i1 %curdle_opc_${sel_id}, i32 ${delta}, i32 ${decoy_delta}")
+                        out.push("  %curdle_em_${sel_id} = select i1 %curdle_opc_${sel_id}, i32 ${m_t.to_i32()}, i32 ${m_d.to_i32()}")
+                        out.push("  %curdle_ek_${sel_id} = mul i32 %curdle_edk, %curdle_em_${sel_id}")
+                        out.push("  %curdle_dl_${sel_id} = xor i32 %curdle_dl0_${sel_id}, %curdle_ek_${sel_id}")
+                        out.push("  %curdle_nx0_${sel_id} = xor i32 ${cs_reg}, %curdle_dl_${sel_id}")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_nx0_${sel_id}, %curdle_rte")
+                        out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
+                        emit_cff_indbr_jump(mut out, "u_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
                         cff_site += 1
                     } else {
+                        out.push("  %curdle_dl_${sel_id} = select i1 %curdle_opc_${sel_id}, i32 ${delta}, i32 ${decoy_delta}")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, %curdle_dl_${sel_id}")
                         out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
                         out.push("  br label %curdle_disp")
                     }
@@ -662,16 +731,26 @@ priv fn flatten_ir_function(
                 let f_id = lookup_state_id(bb_labels, state_ids, f_lbl)
                 if t_id is .Some(tid) && f_id is .Some(fid) {
                     let b_mask = if can_indbr { derive_u64_mask(seed, fn_name, sel_id + 0x736200) & 0xffffffff } else { 0 }
-                    let td = (cur_id ^ tid ^ b_mask).to_i32()
-                    let fd = (cur_id ^ fid ^ b_mask).to_i32()
-                    out.push("  %curdle_dl_${sel_id} = select i1 ${cond}, i32 ${td}, i32 ${fd}")
+                    let m_t = (derive_u64_mask(seed, fn_name, sel_id + 0x6d7400) & 0xffffffff) | 1
+                    let m_f = (derive_u64_mask(seed, fn_name, sel_id + 0x6d6600) & 0xffffffff) | 1
+                    let kt = if can_indbr { edge_key.wrapping_mul(m_t) & 0xffffffff } else { 0 }
+                    let kf = if can_indbr { edge_key.wrapping_mul(m_f) & 0xffffffff } else { 0 }
+                    let td = (cur_id ^ tid ^ b_mask ^ kt).to_i32()
+                    let fd = (cur_id ^ fid ^ b_mask ^ kf).to_i32()
                     let cs_reg = emit_cff_load_cur_state(mut out, "c_${sel_id}", can_indbr)
-                    out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, %curdle_dl_${sel_id}")
                     if can_indbr {
-                        out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_drz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "c_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", st_xor, st_inv, live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        out.push("  %curdle_dl0_${sel_id} = select i1 ${cond}, i32 ${td}, i32 ${fd}")
+                        out.push("  %curdle_em_${sel_id} = select i1 ${cond}, i32 ${m_t.to_i32()}, i32 ${m_f.to_i32()}")
+                        out.push("  %curdle_ek_${sel_id} = mul i32 %curdle_edk, %curdle_em_${sel_id}")
+                        out.push("  %curdle_dl_${sel_id} = xor i32 %curdle_dl0_${sel_id}, %curdle_ek_${sel_id}")
+                        out.push("  %curdle_nx0_${sel_id} = xor i32 ${cs_reg}, %curdle_dl_${sel_id}")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_nx0_${sel_id}, %curdle_rte")
+                        out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
+                        emit_cff_indbr_jump(mut out, "c_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
                         cff_site += 1
                     } else {
+                        out.push("  %curdle_dl_${sel_id} = select i1 ${cond}, i32 ${td}, i32 ${fd}")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, %curdle_dl_${sel_id}")
                         out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
                         out.push("  br label %curdle_disp")
                     }
@@ -681,16 +760,19 @@ priv fn flatten_ir_function(
                 } else if t_id is .Some(tid) {
                     let tramp = "curdle_brt_${sel_id}"
                     let b_mask = if can_indbr { derive_u64_mask(seed, fn_name, sel_id + 0x736200) & 0xffffffff } else { 0 }
-                    let td = (cur_id ^ tid ^ b_mask).to_i32()
+                    let kt = if can_indbr { edge_key & 0xffffffff } else { 0 }
+                    let td = (cur_id ^ tid ^ b_mask ^ kt).to_i32()
                     out.push("  br i1 ${cond}, label %${tramp}, label %${f_lbl}")
                     out.push("${tramp}:")
                     let cs_reg = emit_cff_load_cur_state(mut out, "t_${sel_id}", can_indbr)
-                    out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, ${td}")
                     if can_indbr {
-                        out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_drz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "t_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", st_xor, st_inv, live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        out.push("  %curdle_nx0_${sel_id} = xor i32 ${cs_reg}, ${td}")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_nx0_${sel_id}, %curdle_ekr")
+                        out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
+                        emit_cff_indbr_jump(mut out, "t_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
                         cff_site += 1
                     } else {
+                        out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, ${td}")
                         out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
                         out.push("  br label %curdle_disp")
                     }
@@ -700,16 +782,19 @@ priv fn flatten_ir_function(
                 } else if f_id is .Some(fid) {
                     let tramp = "curdle_brf_${sel_id}"
                     let b_mask = if can_indbr { derive_u64_mask(seed, fn_name, sel_id + 0x736200) & 0xffffffff } else { 0 }
-                    let fd = (cur_id ^ fid ^ b_mask).to_i32()
+                    let kf = if can_indbr { edge_key & 0xffffffff } else { 0 }
+                    let fd = (cur_id ^ fid ^ b_mask ^ kf).to_i32()
                     out.push("  br i1 ${cond}, label %${t_lbl}, label %${tramp}")
                     out.push("${tramp}:")
                     let cs_reg = emit_cff_load_cur_state(mut out, "f_${sel_id}", can_indbr)
-                    out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, ${fd}")
                     if can_indbr {
-                        out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_drz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "f_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", st_xor, st_inv, live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        out.push("  %curdle_nx0_${sel_id} = xor i32 ${cs_reg}, ${fd}")
+                        out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_nx0_${sel_id}, %curdle_ekr")
+                        out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
+                        emit_cff_indbr_jump(mut out, "f_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
                         cff_site += 1
                     } else {
+                        out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, ${fd}")
                         out.push("  store i32 %curdle_nx_${sel_id}, ptr %curdle_st_slot, align 4")
                         out.push("  br label %curdle_disp")
                     }
@@ -774,15 +859,18 @@ priv fn flatten_ir_function(
                 let ti: u64 = 0
                 while ti < tramp_lbls.len() {
                     let b_mask = if can_indbr { derive_u64_mask(seed, fn_name, 0x770000 + this_sw * 1024 + ti) & 0xffffffff } else { 0 }
-                    let td = (cur_id ^ tramp_tids[ti] ^ b_mask).to_i32()
+                    let sw_k = if can_indbr { edge_key & 0xffffffff } else { 0 }
+                    let td = (cur_id ^ tramp_tids[ti] ^ b_mask ^ sw_k).to_i32()
                     out.push("${tramp_lbls[ti]}:")
                     let cs_reg = emit_cff_load_cur_state(mut out, "sw_${this_sw}_${ti}", can_indbr)
-                    out.push("  %curdle_swn_${this_sw}_${ti} = xor i32 ${cs_reg}, ${td}")
                     if can_indbr {
-                        out.push("  %curdle_swb_${this_sw}_${ti} = xor i32 %curdle_drz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "sw_${this_sw}_${ti}", cff_site, "%curdle_swn_${this_sw}_${ti}", "%curdle_swb_${this_sw}_${ti}", st_xor, st_inv, live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        out.push("  %curdle_swn0_${this_sw}_${ti} = xor i32 ${cs_reg}, ${td}")
+                        out.push("  %curdle_swn_${this_sw}_${ti} = xor i32 %curdle_swn0_${this_sw}_${ti}, %curdle_ekr")
+                        out.push("  %curdle_swb_${this_sw}_${ti} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
+                        emit_cff_indbr_jump(mut out, "sw_${this_sw}_${ti}", cff_site, "%curdle_swn_${this_sw}_${ti}", "%curdle_swb_${this_sw}_${ti}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
                         cff_site += 1
                     } else {
+                        out.push("  %curdle_swn_${this_sw}_${ti} = xor i32 ${cs_reg}, ${td}")
                         out.push("  store i32 %curdle_swn_${this_sw}_${ti}, ptr %curdle_st_slot, align 4")
                         out.push("  br label %curdle_disp")
                     }
