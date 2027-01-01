@@ -1050,8 +1050,8 @@ priv fn apply_mba_and_const_hiding(
                 continue
             }
             if parse_ir_store(t) is .Some(st) {
-                if is_hideable_int_ty(st.ty) {
-                    let ma: i64 = if st.ty == "i8" || st.ty == "i16" { 16 } else { 2 }
+                if is_hideable_int_ty(st.ty) && st.ty != "i8" {
+                    let ma: i64 = if st.ty == "i16" { 16 } else { 2 }
                     let (hv, hid_v) = maybe_hide_const(mut out, st.val, st.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                     if hid_v {
                         out.push("  store ${st.ty} ${hv}${st.tail}")
@@ -1182,60 +1182,117 @@ priv fn mba_strip_comment_trim(line: str) -> str {
     line.trim().clone()
 }
 
-priv fn mba_extract_block_label(line: str) -> Option<str> {
-    if line.is_empty() || line.starts_with(" ") || line.starts_with("\t") {
-        return .None
+priv fn mba_hex_val(ch: u8) -> Option<u8> {
+    if ch >= '0' && ch <= '9' {
+        return .Some(ch - '0')
     }
-    let t = mba_strip_comment_trim(line)
-    if !t.ends_with(":") {
-        return .None
+    if ch >= 'a' && ch <= 'f' {
+        return .Some(10 + (ch - 'a'))
     }
-    let lbl = t[0..(t.len() - 1)]
-    if lbl.is_empty() {
-        return .None
+    if ch >= 'A' && ch <= 'F' {
+        return .Some(10 + (ch - 'A'))
     }
-    if !(lbl.starts_with("\"") && lbl.ends_with("\"")) && (lbl.contains(" ") || lbl.contains("\t")) {
-        return .None
+    .None
+}
+
+priv fn mba_unescape_ir_quoted(inner: str) -> str {
+    if !inner.contains("\\") {
+        return inner.clone()
     }
-    .Some(lbl.clone())
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = inner.len()
+    while i < n {
+        if inner.byte(i) == '\\' && i + 2 < n {
+            if mba_hex_val(inner.byte(i + 1)) is .Some(hi) {
+                if mba_hex_val(inner.byte(i + 2)) is .Some(lo) {
+                    out.push_byte((hi << 4) | lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(inner.byte(i))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => inner.clone() }
 }
 
 priv fn mba_is_ssa_ident_byte(b: u8) -> bool {
     (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '$' || b == '-'
 }
 
+priv fn mba_extract_block_label(line: str) -> Option<str> {
+    let t = mba_strip_comment_trim(line)
+    if !t.ends_with(":") || t.len() < 2 {
+        return .None
+    }
+    let lbl = t[0..(t.len() - 1)]
+    if lbl.starts_with("\"") {
+        if lbl.len() < 2 || !lbl.ends_with("\"") {
+            return .None
+        }
+        let i: u64 = 1
+        while i + 1 < lbl.len() {
+            if lbl.byte(i) == '"' {
+                return .None
+            }
+            i += 1
+        }
+        return .Some(lbl.clone())
+    }
+    let i: u64 = 0
+    while i < lbl.len() {
+        if !mba_is_ssa_ident_byte(lbl.byte(i)) {
+            return .None
+        }
+        i += 1
+    }
+    .Some(lbl.clone())
+}
+
 priv fn mba_fn_uses_ident_or_label(fn_lines: Vec<str>, name: str) -> bool {
-    let bare = "%${name}"
-    let quoted = "%\"${name}\""
-    let q_lbl = "\"${name}\""
-    let bl = bare.len()
-    let ql = quoted.len()
     for ln in fn_lines {
         if mba_extract_block_label(ln) is .Some(lbl) {
-            if lbl == name || lbl == q_lbl {
+            if lbl.starts_with("\"") && lbl.ends_with("\"") && lbl.len() >= 2 {
+                if mba_unescape_ir_quoted(lbl[1..(lbl.len() - 1)].clone()) == name {
+                    return true
+                }
+            } else if lbl == name {
                 return true
             }
-        }
-        if !ln.contains(name) {
-            continue
         }
         let in_q = false
         let i: u64 = 0
         let n = ln.len()
         while i < n {
             let ch = ln.byte(i)
-            if ch == ';' && !in_q {
+            if !in_q && ch == ';' {
                 break
             }
             if !in_q && ch == '%' {
-                if i + ql <= n && ln[i..(i + ql)] == quoted {
-                    return true
-                }
-                if i + bl <= n && ln[i..(i + bl)] == bare {
-                    let after = i + bl
-                    if after == n || !mba_is_ssa_ident_byte(ln.byte(after)) {
+                if i + 1 < n && ln.byte(i + 1) == '"' {
+                    let j = i + 2
+                    while j < n && ln.byte(j) != '"' {
+                        j += 1
+                    }
+                    if j < n {
+                        if mba_unescape_ir_quoted(ln[(i + 2)..j].clone()) == name {
+                            return true
+                        }
+                        i = j + 1
+                        continue
+                    }
+                } else {
+                    let j = i + 1
+                    while j < n && mba_is_ssa_ident_byte(ln.byte(j)) {
+                        j += 1
+                    }
+                    if j > i + 1 && ln[(i + 1)..j] == name {
                         return true
                     }
+                    i = j
+                    continue
                 }
             }
             if ch == '"' {
@@ -1260,6 +1317,16 @@ priv fn mba_is_all_digits(s: str) -> bool {
         i += 1
     }
     true
+}
+
+priv fn mba_parse_u64_digits(s: str) -> u64 {
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        v = v * 10 + (s.byte(i) - '0').to_u64()
+        i += 1
+    }
+    v
 }
 
 priv fn mba_count_unnamed_entry_slot(hdr: str) -> u64 {
@@ -1372,7 +1439,7 @@ priv fn mba_count_unnamed_entry_slot(hdr: str) -> u64 {
             if !last_tok.starts_with("%") {
                 slot += 1
             } else if mba_is_all_digits(last_tok[1..last_tok.len()]) {
-                slot += 1
+                slot = mba_parse_u64_digits(last_tok[1..last_tok.len()]) + 1
             }
         }
     }
@@ -1419,17 +1486,36 @@ priv fn mba_is_phi_start_line(ct: str) -> bool {
     false
 }
 
-priv fn replace_phi_pred_label(line: str, old_lbl: str, new_lbl: str) -> str {
-    let needle = "%${old_lbl}"
-    let q_needle = if old_lbl.starts_with("\"") { "" } else { "%\"${old_lbl}\"" }
-    if !line.contains(needle) && (q_needle.is_empty() || !line.contains(q_needle)) {
-        return line.clone()
+priv fn mba_phi_label_matches(tok: str, old_lbl: str, entry_is_unnamed: bool) -> bool {
+    if !tok.starts_with("%") {
+        return false
     }
+    let body = tok[1..tok.len()]
+    if entry_is_unnamed {
+        return body == old_lbl
+    }
+    let old_is_quoted = old_lbl.starts_with("\"") && old_lbl.ends_with("\"") && old_lbl.len() >= 2
+    let old_norm = if old_is_quoted { mba_unescape_ir_quoted(old_lbl[1..(old_lbl.len() - 1)].clone()) } else { old_lbl.clone() }
+    if body.starts_with("\"") && body.ends_with("\"") && body.len() >= 2 {
+        return mba_unescape_ir_quoted(body[1..(body.len() - 1)].clone()) == old_norm
+    }
+    if old_is_quoted && mba_is_all_digits(old_norm) {
+        return false
+    }
+    body == old_norm
+}
+
+priv fn replace_phi_pred_label_stateful(
+    line: str,
+    old_lbl: str,
+    entry_is_unnamed: bool,
+    new_lbl: str,
+    mut in_bracket: bool,
+    mut expect_pred: bool,
+) -> str {
     let out = std.bytes.Bytes.new()
     let i: u64 = 0
     let n = line.len()
-    let nl = needle.len()
-    let ql = q_needle.len()
     let in_q = false
     while i < n {
         let ch = line.byte(i)
@@ -1437,28 +1523,51 @@ priv fn replace_phi_pred_label(line: str, old_lbl: str, new_lbl: str) -> str {
             out.push_str(line[i..n])
             break
         }
-        if !in_q && ch == '%' {
-            let match_len: u64 = 0
-            if ql > 0 && i + ql <= n && line[i..(i + ql)] == q_needle {
-                match_len = ql
-            } else if i + nl <= n && line[i..(i + nl)] == needle {
-                match_len = nl
+        if !in_q {
+            if ch == '[' {
+                in_bracket = true
+                expect_pred = false
+                out.push_byte(ch)
+                i += 1
+                continue
             }
-            if match_len > 0 {
-                let prev_ok = i > 0 && (line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' || line.byte(i - 1) == ',')
-                let after = i + match_len
-                let after_ok = after == n || line.byte(after) == ' ' || line.byte(after) == '\t' || line.byte(after) == ']' || line.byte(after) == '\r'
-                if prev_ok && after_ok {
-                    let p = i
-                    while p > 0 && (line.byte(p - 1) == ' ' || line.byte(p - 1) == '\t') {
-                        p -= 1
+            if ch == ']' {
+                in_bracket = false
+                expect_pred = false
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if in_bracket && ch == ',' {
+                expect_pred = true
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if in_bracket && expect_pred && ch == '%' {
+                let end_i = i + 1
+                if end_i < n && line.byte(end_i) == '"' {
+                    end_i += 1
+                    while end_i < n && line.byte(end_i) != '"' {
+                        end_i += 1
                     }
-                    if p > 0 && line.byte(p - 1) == ',' {
-                        out.push_str("%${new_lbl}")
-                        i = after
-                        continue
+                    if end_i < n {
+                        end_i += 1
+                    }
+                } else {
+                    while end_i < n && mba_is_ssa_ident_byte(line.byte(end_i)) {
+                        end_i += 1
                     }
                 }
+                let tok = line[i..end_i]
+                if mba_phi_label_matches(tok, old_lbl, entry_is_unnamed) {
+                    out.push_str("%${new_lbl}")
+                } else {
+                    out.push_str(tok)
+                }
+                expect_pred = false
+                i = end_i
+                continue
             }
         }
         if ch == '"' {
@@ -1474,11 +1583,11 @@ priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> 
     if fn_lines.len() < 3 {
         return fn_lines
     }
+    let init1_call = "@_curdle_rtk_init_${rtk.tag}("
+    let init2_call = "@_curdle_rtk2_init_${rtk.tag}("
     for ln in fn_lines {
-        if mba_extract_block_label(ln) is .Some(lbl) {
-            if lbl == "curdle_lazy_init" || lbl == "vm_lazy_init" || lbl == "svm_lazy_init" {
-                return fn_lines
-            }
+        if ln.contains(init1_call) || ln.contains(init2_call) {
+            return fn_lines
         }
     }
     let last_idx = fn_lines.len() - 1
@@ -1495,12 +1604,14 @@ priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> 
         return fn_lines
     }
     let entry_lbl = ""
+    let entry_is_unnamed = false
     let split_idx: u64 = first_body
     if mba_extract_block_label(fn_lines[first_body]) is .Some(lbl) {
         entry_lbl = lbl
         split_idx = first_body + 1
     } else {
         entry_lbl = "${mba_count_unnamed_entry_slot(fn_lines[0])}"
+        entry_is_unnamed = true
         split_idx = first_body
     }
     while split_idx < last_idx {
@@ -1546,22 +1657,28 @@ priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> 
     res.push("${ready_lbl}:")
     let in_phi = false
     let prev_comma = false
+    let in_bracket = false
+    let expect_pred = false
     while i < fn_lines.len() {
         let cur = fn_lines[i]
         let ct = mba_strip_comment_trim(cur)
         if mba_is_phi_start_line(ct) {
-            res.push(replace_phi_pred_label(cur, entry_lbl, ready_lbl))
+            in_bracket = false
+            expect_pred = false
+            res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut in_bracket, mut expect_pred))
             in_phi = true
             prev_comma = ct.ends_with(",")
         } else if in_phi {
             if ct.is_empty() {
                 res.push(cur.clone())
-            } else if prev_comma || ct.starts_with("[") || ct.starts_with(",") {
-                res.push(replace_phi_pred_label(cur, entry_lbl, ready_lbl))
+            } else if in_bracket || prev_comma || ct.starts_with("[") || ct.starts_with(",") {
+                res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut in_bracket, mut expect_pred))
                 prev_comma = ct.ends_with(",")
             } else {
                 in_phi = false
                 prev_comma = false
+                in_bracket = false
+                expect_pred = false
                 res.push(cur.clone())
             }
         } else {

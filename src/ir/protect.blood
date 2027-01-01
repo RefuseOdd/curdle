@@ -921,7 +921,7 @@ priv fn emit_icall_table_and_helpers(
 
     out.push("${tbl_sym} = internal global [${k} x i64] zeroinitializer, align 8")
 
-    out.push("define internal void ${init_sym}() optnone noinline {")
+    out.push("define internal void ${init_sym}() noinline cold {")
     out.push("entry:")
     emit_rtk_load(mut out, rtk, slot_a, "%ic_a0", "ic_ia")
     emit_rtk_load(mut out, rtk, slot_b, "%ic_b0", "ic_ib")
