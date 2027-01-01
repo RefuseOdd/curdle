@@ -194,11 +194,22 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let total_skip_other: u64 = 0
     let total_mba: u64 = 0
     let total_const: u64 = 0
+    let total_icalls: u64 = 0
     let vm_matched_list: Vec<str> = []
     let vm_init_syms: Vec<str> = []
+    let tamper_tables: Vec<TamperTable> = []
+    let used_icall_callees: Vec<str> = []
     let protect_matched_list: Vec<str> = []
     let vm_err = ""
     let final_lines: Vec<str> = []
+
+    let rtk_info = make_rtk_table(seed)
+    let target_os = detect_ir_target_os(cleaned_lines)
+    let icall_candidates: Vec<str> = if cfg.preset == .Hardened || !cfg.protect_functions.is_empty() {
+        collect_icall_candidates(cleaned_lines)
+    } else {
+        []
+    }
 
     let attr_ids: Vec<u64> = []
     let attr_lines: Vec<str> = []
@@ -257,6 +268,12 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                         total_vm += 1
                         if !vres.init_sym.is_empty() {
                             vm_init_syms.push(vres.init_sym.clone())
+                        }
+                        if !vres.bc_sym.is_empty() && !vres.bc_words.is_empty() {
+                            tamper_tables.push(TamperTable { sym: vres.bc_sym.clone(), words: vres.bc_words })
+                        }
+                        if !vres.brd_sym.is_empty() && !vres.brd_words.is_empty() {
+                            tamper_tables.push(TamperTable { sym: vres.brd_sym.clone(), words: vres.brd_words })
                         }
                         for mp in matched_pats {
                             if !vm_matched_list.contains(mp) {
@@ -340,12 +357,14 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                         .SkippedOther => { total_skip_other += 1 },
                     }
                     let m_lines = apply_mba_and_const_hiding(fn_name, move f_lines, seed, mut total_mba, mut total_const)
-                    for fl in m_lines {
+                    let ic_lines = rewrite_fn_indirect_calls(move m_lines, icall_candidates, rtk_info.tag, seed, mut used_icall_callees, mut total_icalls)
+                    for fl in ic_lines {
                         final_lines.push(fl.clone())
                     }
                 } else if cfg.preset == .Hardened && !fn_name.is_empty() && extract_bare_ir_fn_name(orig_name) == "main" {
                     let m_lines = apply_mba_and_const_hiding(fn_name, move fn_block, seed, mut total_mba, mut total_const)
-                    for fl in m_lines {
+                    let ic_lines = rewrite_fn_indirect_calls(move m_lines, icall_candidates, rtk_info.tag, seed, mut used_icall_callees, mut total_icalls)
+                    for fl in ic_lines {
                         final_lines.push(fl.clone())
                     }
                 } else {
@@ -368,7 +387,17 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         final_lines.push(eal.clone())
     }
 
-    if total_vm > 0 {
+    if !used_icall_callees.is_empty() {
+        let (ic_emit_lines, ic_init_sym) = emit_icall_table_and_helpers(seed, rtk_info, used_icall_callees)
+        for icl in ic_emit_lines {
+            final_lines.push(icl.clone())
+        }
+        if !ic_init_sym.is_empty() {
+            vm_init_syms.push(ic_init_sym)
+        }
+    }
+
+    if total_vm > 0 || !used_icall_callees.is_empty() {
         let has_trap_decl = false
         for fl in final_lines {
             let ft = fl.trim()
@@ -382,8 +411,17 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         }
     }
 
-    if q_hidden_total > 0 || total_user > 0 || total_vm > 0 || total_const > 0 || total_mba > 0 {
-        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, make_rtk_table(seed), vm_init_syms)
+    let ad_check_sym = ""
+    if cfg.anti_debug && cfg.preset != .Noop && !target_os.is_empty() {
+        let (ad_lines, ad_sym) = emit_anti_debug_ir(seed, rtk_info.tag, target_os, final_lines)
+        for adl in ad_lines {
+            final_lines.push(adl.clone())
+        }
+        ad_check_sym = ad_sym
+    }
+
+    if q_hidden_total > 0 || total_user > 0 || total_vm > 0 || total_const > 0 || total_mba > 0 || total_icalls > 0 || !ad_check_sym.is_empty() {
+        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, rtk_info, vm_init_syms, tamper_tables, ad_check_sym)
         for rl in rtk_lines {
             final_lines.push(rl.clone())
         }
@@ -1011,4 +1049,37 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert !res4.ir.contains("attributes #1 =")
     assert !res4.ir.contains("\t#1")
     assert res4.ir.contains("attributes #2 = { nounwind }")
+
+    let ir_ro_param = "declare i64 @ext_ro(ptr readonly)\n"
+    let cfg_ro = default_config()
+    cfg_ro.preset = .Hardened
+    let res_ro = obfuscate_llvm_ir(cfg_ro, "ro-seed", ir_ro_param)
+    assert res_ro.ir.contains("declare i64 @ext_ro(ptr)")
+    assert !res_ro.ir.contains("readonly")
+
+    let ir_prot = """
+        target triple = "x86_64-unknown-linux-gnu"
+        define internal fastcc i64 @blood$$app_app.callee$$1(i64 %x) {
+        entry:
+          %r = xor i64 %x, 123456
+          ret i64 %r
+        }
+        define internal fastcc i64 @blood$$app_app.caller$$2(i64 %x) {
+        entry:
+          %a = call fastcc i64 @blood$$app_app.callee$$1(i64 %x)
+          %b = add i64 %a, 7
+          ret i64 %b
+        }
+        """
+    let cfg_p = default_config()
+    cfg_p.preset = .Hardened
+    cfg_p.anti_debug = true
+    let res_p = obfuscate_llvm_ir(cfg_p, "prot-seed", ir_prot)
+    assert res_p.ir.contains("@_curdle_icall_")
+    assert res_p.ir.contains("@_curdle_icall_get_")
+    assert res_p.ir.contains("@_curdle_icall_init_")
+    assert res_p.ir.contains("@_curdle_at_chk_")
+    assert res_p.ir.contains("@_curdle_ad_check_")
+    assert !res_p.ir.contains("/proc/self/status")
+    assert !res_p.ir.contains("TracerPid:")
 }

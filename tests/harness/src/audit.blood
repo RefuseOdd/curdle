@@ -192,12 +192,12 @@ priv fn count_switch_i32_cases(ir: str) -> u64 {
     max_cases
 }
 
-priv fn flip_nth_vmbc_bit(ir: str, target_idx: u64) -> Option<str> {
+priv fn flip_global_i64_bit(ir: str, sym_prefix: str, target_idx: u64) -> Option<str> {
     let out: Vec<str> = []
     let seen: u64 = 0
     let flipped = false
     for line in ir.lines() {
-        if !flipped && line.starts_with("@_curdle_vmbc_") {
+        if !flipped && line.starts_with(sym_prefix) {
             if seen == target_idx {
                 let p = line.find("[ i64 ") catch { NotFound => 0 }
                 if p > 0 {
@@ -224,6 +224,10 @@ priv fn flip_nth_vmbc_bit(ir: str, target_idx: u64) -> Option<str> {
     }
     let joined = std.text.join(out, "\n")
     .Some("${joined}\n")
+}
+
+priv fn flip_nth_vmbc_bit(ir: str, target_idx: u64) -> Option<str> {
+    flip_global_i64_bit(ir, "@_curdle_vmbc_", target_idx)
 }
 
 priv fn flip_first_vmbc_bit(ir: str) -> Option<str> {
@@ -279,7 +283,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         return 1
     }
 
-    let b_hard = run_cmd(curdle, ["build", "--preset", "hardened", "--vm", "sentinel_vm", "--vm", "sentinel_fp", "--seed", seed.clone(), "-o", hard_bin.clone()], pkg_dir, 180)
+    let b_hard = run_cmd(curdle, ["build", "--preset", "hardened", "--anti-debug", "--vm", "sentinel_vm", "--vm", "sentinel_fp", "--seed", seed.clone(), "-o", hard_bin.clone()], pkg_dir, 180)
     if b_hard.timed_out || b_hard.launch_err || b_hard.exit_code != 0 {
         std.sys.Stdio.eprintln("audit: hardened+vm build failed (${b_hard.exit_code})\n${b_hard.stderr}")
         rm_rf(tmp)
@@ -297,6 +301,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let insp = run_cmd(curdle, [
         "inspect", hard_bin.clone(), "--fail-on-leak", "--max-paths", "0",
         "--deny", "AUDIT-SENTINEL-KEY-8841", "--deny", "AUDIT-BACKUP-TOK-9927",
+        "--deny", "self/status", "--deny", "TracerPid:",
     ], pkg_dir, 60)
     if insp.timed_out || insp.launch_err || insp.exit_code != 0 {
         std.sys.Stdio.eprintln("audit: inspect leak check failed:\n${insp.stdout}\n${insp.stderr}")
@@ -356,7 +361,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let ir_out = path_join(tmp, "audit_out.ll")
     let ir_stripped = path_join(tmp, "audit_stripped.ll")
     let ir_o2 = path_join(tmp, "audit_o2.ll")
-    let sample_ir = "@early_ctor_res = internal global i64 0, align 8\n@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [ { i32, ptr, ptr } { i32 100, ptr @__early_vm_ctor, ptr null } ]\n\ndefine internal void @__early_vm_ctor() {\nentry:\n  %ev = call i64 @blood$$audit_audit.vmfn$$1(i64 42)\n  store i64 %ev, ptr @early_ctor_res, align 8\n  ret void\n}\n\ndefine i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %slot = alloca i64, align 8\n  br label %bb_0\nbb_0:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %m = mul i64 %a, %z\n  store i64 %m, ptr %slot, align 8\n  %cond = icmp sgt i32 %b, 0\n  br i1 %cond, label %bb_1, label %bb_2\nbb_1:\n  %v1 = load i64, ptr %slot, align 8\n  %r1 = add i64 %v1, %a\n  store i64 %r1, ptr %slot, align 8\n  br label %bb_3\nbb_2:\n  %v2 = load i64, ptr %slot, align 8\n  %r2 = sub i64 %v2, %a\n  store i64 %r2, ptr %slot, align 8\n  br label %bb_3\nbb_3:\n  %res = load i64, ptr %slot, align 8\n  ret i64 %res\n}\n\ndefine i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine i1 @blood$$audit_audit.vmauth$$4(i64 %k) {\nentry_alloca:\n  %ok = icmp eq i64 %k, 88776655\n  ret i1 %ok\n}\n\ndefine i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  %sum = add i64 %v, %n\n  ret i64 %sum\n}\n"
+    let sample_ir = "@early_ctor_res = internal global i64 0, align 8\n@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [ { i32, ptr, ptr } { i32 100, ptr @__early_vm_ctor, ptr null } ]\n\ndefine internal void @__early_vm_ctor() {\nentry:\n  %ev = call i64 @blood$$audit_audit.vmfn$$1(i64 42)\n  store i64 %ev, ptr @early_ctor_res, align 8\n  ret void\n}\n\ndefine internal i64 @blood$$audit_audit.helper$$2(i64 %a, i32 %b, i16 %c) {\nentry_alloca:\n  %slot = alloca i64, align 8\n  br label %bb_0\nbb_0:\n  %x = xor i16 %c, 23456\n  %z = zext i16 %x to i64\n  %m = mul i64 %a, %z\n  store i64 %m, ptr %slot, align 8\n  %cond = icmp sgt i32 %b, 0\n  br i1 %cond, label %bb_1, label %bb_2\nbb_1:\n  %v1 = load i64, ptr %slot, align 8\n  %r1 = add i64 %v1, %a\n  store i64 %r1, ptr %slot, align 8\n  br label %bb_3\nbb_2:\n  %v2 = load i64, ptr %slot, align 8\n  %r2 = sub i64 %v2, %a\n  store i64 %r2, ptr %slot, align 8\n  br label %bb_3\nbb_3:\n  %res = load i64, ptr %slot, align 8\n  ret i64 %res\n}\n\ndefine i64 @blood$$audit_audit.vmfn$$1(i64 %n) {\nentry_alloca:\n  %c = icmp eq i64 %n, 0\n  br i1 %c, label %bb_z, label %bb_nz\nbb_z:\n  ret i64 77665544\nbb_nz:\n  %r = xor i64 %n, 88776655\n  ret i64 %r\n}\n\ndefine i1 @blood$$audit_audit.vmauth$$4(i64 %k) {\nentry_alloca:\n  %ok = icmp eq i64 %k, 88776655\n  ret i1 %ok\n}\n\ndefine i64 @blood$$audit_audit.caller$$3(i64 %n) {\nentry_alloca:\n  %v = call i64 @blood$$audit_audit.helper$$2(i64 664466, i32 553355, i16 19876)\n  %sum = add i64 %v, %n\n  ret i64 %sum\n}\n"
     std.sys.Fs.write(ir_in, std.bytes.of_str(sample_ir))?
     let r_ir = run_cmd(curdle, ["ir", ir_in, "--preset", "hardened", "--vm", "vmfn", "--vm", "vmauth", "--seed", seed.clone(), "-o", ir_out.clone()], tmp, 60)
     if r_ir.timed_out || r_ir.launch_err || r_ir.exit_code != 0 {
@@ -403,8 +408,8 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     }
     let o2_txt = std.sys.Fs.read_text(ir_o2) catch { _ => "" }
     let sw_cases = count_switch_i32_cases(o2_txt)
-    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || sw_cases < 6 || !o2_txt.contains("indirectbr ptr ") || !o2_txt.contains("@_curdle_vmht_") || !o2_txt.contains("@_curdle_vm_chk_") {
-        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away RTK, CFF switch i32 (cases=${sw_cases}), VM indirectbr, handler table, or checksum")
+    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || sw_cases < 6 || !o2_txt.contains("indirectbr ptr ") || !o2_txt.contains("@_curdle_vmht_") || !o2_txt.contains("@_curdle_vm_chk_") || !o2_txt.contains("@_curdle_icall_") || !o2_txt.contains("@_curdle_at_chk_") {
+        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away RTK, CFF switch i32 (cases=${sw_cases}), VM indirectbr, handler table, checksum, icall table, or anti-tamper")
         rm_rf(tmp)
         return 1
     }
@@ -418,7 +423,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     let tamper_status = "checked-ir"
     if !is_windows() {
-        let harness_main = "\ndefine i32 @main() {\nentry:\n  %ev = load i64, ptr @early_ctor_res, align 8\n  %ok0 = icmp eq i64 %ev, 88776677\n  %v = call i64 @blood$$audit_audit.vmfn$$1(i64 42)\n  %ok1 = icmp eq i64 %v, 88776677\n  %a = call i1 @blood$$audit_audit.vmauth$$4(i64 42)\n  %ok2 = xor i1 %a, true\n  %ok01 = and i1 %ok0, %ok1\n  %ok = and i1 %ok01, %ok2\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
+        let harness_main = "\ndefine i32 @main() {\nentry:\n  %ev = load i64, ptr @early_ctor_res, align 8\n  %ok0 = icmp eq i64 %ev, 88776677\n  %v = call i64 @blood$$audit_audit.vmfn$$1(i64 42)\n  %ok1 = icmp eq i64 %v, 88776677\n  %a = call i1 @blood$$audit_audit.vmauth$$4(i64 42)\n  %ok2 = xor i1 %a, true\n  %c = call i64 @blood$$audit_audit.caller$$3(i64 42)\n  %ok3 = icmp eq i64 %c, 3745594884\n  %ok01 = and i1 %ok0, %ok1\n  %ok23 = and i1 %ok2, %ok3\n  %ok = and i1 %ok01, %ok23\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
         let intact_ll = path_join(tmp, "vm_intact.ll")
         let intact_bin = path_join(tmp, "vm_intact")
         let tamper_ll = path_join(tmp, "vm_tamper.ll")
@@ -475,10 +480,31 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             rm_rf(tmp)
             return 1
         }
-        tamper_status = "1bit-trapped-i64+i1"
+        let .Some(rta_tampered_ir) = flip_global_i64_bit(out_ir_txt, "@_curdle_rta_", 0) else {
+            std.sys.Stdio.eprintln("audit: could not locate @_curdle_rta_ for rodata tamper probe")
+            rm_rf(tmp)
+            return 1
+        }
+        let rta_main = "\ndefine i32 @main() {\nentry:\n  %c = call i64 @blood$$audit_audit.caller$$3(i64 42)\n  %ok = icmp eq i64 %c, 3745594884\n  %r = select i1 %ok, i32 0, i32 1\n  ret i32 %r\n}\n"
+        let rta_ll = path_join(tmp, "rta_tamper.ll")
+        let rta_bin = path_join(tmp, "rta_tamper")
+        std.sys.Fs.write(rta_ll, std.bytes.of_str("${rta_tampered_ir}${rta_main}"))?
+        let c_rta = run_cmd(clang_bin, ["-x", "ir", "-O2", rta_ll, "-o", rta_bin.clone()], tmp, 60)
+        if c_rta.timed_out || c_rta.launch_err || c_rta.exit_code != 0 {
+            std.sys.Stdio.eprintln("audit: failed compiling rodata tampered probe (${c_rta.exit_code})\n${c_rta.stderr}")
+            rm_rf(tmp)
+            return 1
+        }
+        let r_rta = run_cmd(rta_bin, [], tmp, 30)
+        if r_rta.timed_out || r_rta.launch_err || r_rta.exit_code == 0 {
+            std.sys.Stdio.eprintln("audit: RODATA TAMPER FAILED — 1-bit @_curdle_rta_ patch still returned valid result")
+            rm_rf(tmp)
+            return 1
+        }
+        tamper_status = "1bit-trapped-i64+i1+rodata"
     }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/8, ir_leaks=0, o2_novol_attack_leaks=0, cff_cases=${sw_cases}, vm_dispatch=indirectbr, vm_tamper=${tamper_status})\n")?
+    std.sys.Stdio.write_out("audit: PASS (plain_exposed=${plain_exposed}/7, hard_leaked=0/7, rtk_bin_leaks=0/8, ir_leaks=0, o2_novol_attack_leaks=0, cff_cases=${sw_cases}, vm_dispatch=indirectbr, icall=ok, antidebug=ok, vm_tamper=${tamper_status})\n")?
     0
 }

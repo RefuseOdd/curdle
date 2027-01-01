@@ -189,6 +189,10 @@ priv fn run_curdle_build(
         std.sys.Stdio.eprintln("curdle build: --protect / protect cannot be used with preset 'noop'")
         return 1
     }
+    if cfg.preset == .Noop && cfg.anti_debug {
+        std.sys.Stdio.eprintln("curdle build: --anti-debug / anti_debug cannot be used with preset 'noop'")
+        return 1
+    }
 
     let ckey = cache_key(cfg, seed)
     let tmp_root = temp_root()
@@ -306,6 +310,7 @@ priv fn run_curdle_build(
     overrides.push((ENV_SHIM_DIR, shim_dir.clone()))
     overrides.push((ENV_VM_FUNCS, std.text.join(cfg.vm_functions, ",")))
     overrides.push((ENV_PROTECT_FUNCS, std.text.join(cfg.protect_functions, ",")))
+    overrides.push((ENV_ANTI_DEBUG, if cfg.anti_debug { "1" } else { "0" }))
     overrides.push((ENV_PKG_NAME, pkg_name_detected.clone()))
     if std.sys.Fs.exists("curdle.toml")? {
         let abs_cfg = std.sys.Fs.resolve("curdle.toml")?

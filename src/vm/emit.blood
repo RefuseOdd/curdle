@@ -168,7 +168,7 @@ priv fn emit_vm_to_i64(mut out: Vec<str>, ty: str, val: str, pfx: str) -> str {
     "%${pfx}_64"
 }
 
-priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> (Vec<str>, str) {
+priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmResult {
     let header = lowered.header
     let ret_ty = lowered.ret_ty
     let params = lowered.params
@@ -1187,7 +1187,17 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> (Vec
     }
     out.push("}")
 
-    (out, init_sym)
+    let final_brd_sym = if br_delta_u64s.is_empty() { "" } else { brd_sym }
+    VmResult {
+        lines: out,
+        init_sym: init_sym,
+        bc_sym: bc_sym,
+        bc_words: bc_u64s,
+        brd_sym: final_brd_sym,
+        brd_words: br_delta_u64s,
+        ok: true,
+        error: "",
+    }
 }
 
 pub fn virtualize_ir_function(
@@ -1198,10 +1208,18 @@ pub fn virtualize_ir_function(
 ) -> VmResult {
     let lowered = lower_ir_to_vm(orig_name, fn_lines)
     if !lowered.ok {
-        return VmResult { lines: fn_lines, init_sym: "", ok: false, error: lowered.error }
+        return VmResult {
+            lines: fn_lines,
+            init_sym: "",
+            bc_sym: "",
+            bc_words: [],
+            brd_sym: "",
+            brd_words: [],
+            ok: false,
+            error: lowered.error,
+        }
     }
-    let (out, init_sym) = emit_vm_interpreter(fn_name, lowered, seed)
-    VmResult { lines: out, init_sym: init_sym, ok: true, error: "" }
+    emit_vm_interpreter(fn_name, lowered, seed)
 }
 
 test "virtualizes integer function with indirectbr, integrity checksum, encrypted deltas, and rejects aggregate signature" {

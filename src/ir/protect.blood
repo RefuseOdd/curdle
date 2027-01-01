@@ -1,0 +1,506 @@
+namespace curdle
+
+priv struct TamperTable {
+    pub sym: str,
+    pub words: Vec<u64>,
+}
+
+priv fn at_avalanche_fold(acc_in: u64, words: Vec<u64>, mul_k: u64) -> u64 {
+    let acc = acc_in
+    for w in words {
+        let x0 = acc ^ w
+        let x1 = x0 ^ (x0 >> 29)
+        let a1 = x1.wrapping_mul(mul_k)
+        acc = a1 ^ (a1 >> 33)
+    }
+    acc
+}
+
+priv fn emit_at_checksum_fn(tag: str) -> (Vec<str>, str) {
+    let sym = "@_curdle_at_chk_${tag}"
+    let out: Vec<str> = []
+    out.push("define internal fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {")
+    out.push("entry:")
+    out.push("  %ip = alloca i64, align 8")
+    out.push("  %ap = alloca i64, align 8")
+    out.push("  store i64 0, ptr %ip, align 8")
+    out.push("  store i64 %iv, ptr %ap, align 8")
+    out.push("  br label %loop")
+    out.push("loop:")
+    out.push("  %i = load i64, ptr %ip, align 8")
+    out.push("  %done = icmp uge i64 %i, %n")
+    out.push("  br i1 %done, label %exit, label %body")
+    out.push("body:")
+    out.push("  %wp = getelementptr inbounds i64, ptr %p, i64 %i")
+    out.push("  %wv = load i64, ptr %wp, align 8")
+    out.push("  %a0 = load i64, ptr %ap, align 8")
+    out.push("  %x0 = xor i64 %a0, %wv")
+    out.push("  %xs = lshr i64 %x0, 29")
+    out.push("  %x1 = xor i64 %x0, %xs")
+    out.push("  %a1 = mul i64 %x1, %m")
+    out.push("  %as = lshr i64 %a1, 33")
+    out.push("  %a2 = xor i64 %a1, %as")
+    out.push("  store i64 %a2, ptr %ap, align 8")
+    out.push("  %ni = add i64 %i, 1")
+    out.push("  store i64 %ni, ptr %ip, align 8")
+    out.push("  br label %loop")
+    out.push("exit:")
+    out.push("  %res = load i64, ptr %ap, align 8")
+    out.push("  ret i64 %res")
+    out.push("}")
+    (out, sym)
+}
+
+priv fn detect_ir_target_os(lines: Vec<str>) -> str {
+    for line in lines {
+        let t = line.trim()
+        if t.starts_with("target triple = ") {
+            if t.contains("windows") {
+                return "windows"
+            }
+            if t.contains("apple") || t.contains("darwin") || t.contains("macos") {
+                return "macos"
+            }
+            if t.contains("linux") {
+                return "linux"
+            }
+            return ""
+        }
+    }
+    ""
+}
+
+priv fn ir_find_decl_line(lines: Vec<str>, sym_call: str) -> Option<str> {
+    for line in lines {
+        let t = line.trim()
+        if t.starts_with("declare ") && t.contains(sym_call) {
+            return .Some(t.clone())
+        }
+    }
+    .None
+}
+
+priv fn format_xor_i8_array(raw: str, add_nul: bool, k: u8) -> (str, u64) {
+    let items: Vec<str> = []
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i) ^ k
+        items.push("i8 ${b.to_i8()}")
+        i += 1
+    }
+    if add_nul {
+        items.push("i8 ${(0u8 ^ k).to_i8()}")
+    }
+    (std.text.join(items, ", "), items.len())
+}
+
+priv fn emit_anti_debug_ir(
+    seed: str,
+    tag: str,
+    target_os: str,
+    existing_lines: Vec<str>,
+) -> (Vec<str>, str) {
+    let out: Vec<str> = []
+    if target_os.is_empty() {
+        return (out, "")
+    }
+    let fn_sym = "@_curdle_ad_check_${tag}"
+    let poison = derive_u64_mask(seed, "ad:poison", 0) | 1
+
+    if target_os == "windows" {
+        let has_idp = ir_find_decl_line(existing_lines, "@IsDebuggerPresent(")
+        if has_idp is .Some(dw) {
+            if !dw.contains("i32 @IsDebuggerPresent()") {
+                return (out, "")
+            }
+        } else {
+            out.push("declare dllimport i32 @IsDebuggerPresent()")
+        }
+        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
+        out.push("entry:")
+        out.push("  %d = call i32 @IsDebuggerPresent()")
+        out.push("  %nz = icmp ne i32 %d, 0")
+        out.push("  %r = select i1 %nz, i64 ${poison.to_i64()}, i64 0")
+        out.push("  ret i64 %r")
+        out.push("}")
+        return (out, fn_sym)
+    }
+
+    if target_os == "macos" {
+        let has_pt = ir_find_decl_line(existing_lines, "@ptrace(")
+        if has_pt is .Some(dp) {
+            if !dp.contains("i32 @ptrace(i32, i32, ptr, i32)") {
+                return (out, "")
+            }
+        } else {
+            out.push("declare i32 @ptrace(i32, i32, ptr, i32)")
+        }
+        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
+        out.push("entry:")
+        out.push("  %r = call i32 @ptrace(i32 31, i32 0, ptr null, i32 0)")
+        out.push("  ret i64 0")
+        out.push("}")
+        return (out, fn_sym)
+    }
+
+    if target_os == "linux" {
+        let has_fopen = ir_find_decl_line(existing_lines, "@fopen(")
+        let has_fread = ir_find_decl_line(existing_lines, "@fread(")
+        let has_fclose = ir_find_decl_line(existing_lines, "@fclose(")
+        if has_fopen is .Some(df) {
+            if !df.contains("ptr @fopen(ptr") {
+                return (out, "")
+            }
+        }
+        if has_fread is .Some(dr) {
+            if !dr.contains("i64 @fread(ptr") {
+                return (out, "")
+            }
+        }
+        if has_fclose is .Some(dc) {
+            if !dc.contains("i32 @fclose(ptr") {
+                return (out, "")
+            }
+        }
+        if has_fopen is .None {
+            out.push("declare ptr @fopen(ptr, ptr)")
+        }
+        if has_fread is .None {
+            out.push("declare i64 @fread(ptr, i64, i64, ptr)")
+        }
+        if has_fclose is .None {
+            out.push("declare i32 @fclose(ptr)")
+        }
+        let k0 = ((derive_u64_mask(seed, "ad:k0", 1) & 0x7f) | 0x21).to_u8()
+        let k1 = ((derive_u64_mask(seed, "ad:k1", 2) & 0x7f) | 0x21).to_u8()
+        let k2 = ((derive_u64_mask(seed, "ad:k2", 3) & 0x7f) | 0x21).to_u8()
+        let (p_arr, p_len) = format_xor_i8_array("/proc/self/status", true, k0)
+        let (m_arr, m_len) = format_xor_i8_array("r", true, k1)
+        let (n_arr, n_len) = format_xor_i8_array("\nTracerPid:", false, k2)
+        let s0_sym = "@_curdle_ads0_${tag}"
+        let s1_sym = "@_curdle_ads1_${tag}"
+        let s2_sym = "@_curdle_ads2_${tag}"
+        out.push("${s0_sym} = private unnamed_addr constant [${p_len} x i8] [ ${p_arr} ], align 1")
+        out.push("${s1_sym} = private unnamed_addr constant [${m_len} x i8] [ ${m_arr} ], align 1")
+        out.push("${s2_sym} = private unnamed_addr constant [${n_len} x i8] [ ${n_arr} ], align 1")
+        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
+        out.push("entry:")
+        out.push("  %path = alloca [${p_len} x i8], align 1")
+        out.push("  %mode = alloca [${m_len} x i8], align 1")
+        out.push("  %ndl = alloca [${n_len} x i8], align 1")
+        out.push("  %buf = alloca [1024 x i8], align 1")
+        out.push("  %i_p = alloca i64, align 8")
+        out.push("  %j_p = alloca i64, align 8")
+        out.push("  %k_p = alloca i64, align 8")
+        out.push("  store i64 0, ptr %i_p, align 8")
+        out.push("  br label %dec0")
+        out.push("dec0:")
+        out.push("  %d0i = load i64, ptr %i_p, align 8")
+        out.push("  %d0ok = icmp ult i64 %d0i, ${p_len}")
+        out.push("  br i1 %d0ok, label %dec0_b, label %dec1_init")
+        out.push("dec0_b:")
+        out.push("  %d0sp = getelementptr inbounds [${p_len} x i8], ptr ${s0_sym}, i64 0, i64 %d0i")
+        out.push("  %d0v = load i8, ptr %d0sp, align 1")
+        out.push("  %d0x = xor i8 %d0v, ${k0.to_i8()}")
+        out.push("  %d0dp = getelementptr inbounds [${p_len} x i8], ptr %path, i64 0, i64 %d0i")
+        out.push("  store i8 %d0x, ptr %d0dp, align 1")
+        out.push("  %d0n = add i64 %d0i, 1")
+        out.push("  store i64 %d0n, ptr %i_p, align 8")
+        out.push("  br label %dec0")
+        out.push("dec1_init:")
+        out.push("  store i64 0, ptr %i_p, align 8")
+        out.push("  br label %dec1")
+        out.push("dec1:")
+        out.push("  %d1i = load i64, ptr %i_p, align 8")
+        out.push("  %d1ok = icmp ult i64 %d1i, ${m_len}")
+        out.push("  br i1 %d1ok, label %dec1_b, label %dec2_init")
+        out.push("dec1_b:")
+        out.push("  %d1sp = getelementptr inbounds [${m_len} x i8], ptr ${s1_sym}, i64 0, i64 %d1i")
+        out.push("  %d1v = load i8, ptr %d1sp, align 1")
+        out.push("  %d1x = xor i8 %d1v, ${k1.to_i8()}")
+        out.push("  %d1dp = getelementptr inbounds [${m_len} x i8], ptr %mode, i64 0, i64 %d1i")
+        out.push("  store i8 %d1x, ptr %d1dp, align 1")
+        out.push("  %d1n = add i64 %d1i, 1")
+        out.push("  store i64 %d1n, ptr %i_p, align 8")
+        out.push("  br label %dec1")
+        out.push("dec2_init:")
+        out.push("  store i64 0, ptr %i_p, align 8")
+        out.push("  br label %dec2")
+        out.push("dec2:")
+        out.push("  %d2i = load i64, ptr %i_p, align 8")
+        out.push("  %d2ok = icmp ult i64 %d2i, ${n_len}")
+        out.push("  br i1 %d2ok, label %dec2_b, label %open_f")
+        out.push("dec2_b:")
+        out.push("  %d2sp = getelementptr inbounds [${n_len} x i8], ptr ${s2_sym}, i64 0, i64 %d2i")
+        out.push("  %d2v = load i8, ptr %d2sp, align 1")
+        out.push("  %d2x = xor i8 %d2v, ${k2.to_i8()}")
+        out.push("  %d2dp = getelementptr inbounds [${n_len} x i8], ptr %ndl, i64 0, i64 %d2i")
+        out.push("  store i8 %d2x, ptr %d2dp, align 1")
+        out.push("  %d2n = add i64 %d2i, 1")
+        out.push("  store i64 %d2n, ptr %i_p, align 8")
+        out.push("  br label %dec2")
+        out.push("open_f:")
+        out.push("  %fp = call ptr @fopen(ptr %path, ptr %mode)")
+        out.push("  %fp_null = icmp eq ptr %fp, null")
+        out.push("  br i1 %fp_null, label %clean, label %do_read")
+        out.push("do_read:")
+        out.push("  %nread = call i64 @fread(ptr %buf, i64 1, i64 1023, ptr %fp)")
+        out.push("  %cl = call i32 @fclose(ptr %fp)")
+        out.push("  %has_bytes = icmp ugt i64 %nread, 12")
+        out.push("  br i1 %has_bytes, label %scan_init, label %clean")
+        out.push("scan_init:")
+        out.push("  %limit = sub i64 %nread, 11")
+        out.push("  store i64 0, ptr %i_p, align 8")
+        out.push("  br label %scan_outer")
+        out.push("scan_outer:")
+        out.push("  %si = load i64, ptr %i_p, align 8")
+        out.push("  %si_ok = icmp ult i64 %si, %limit")
+        out.push("  br i1 %si_ok, label %match_init, label %clean")
+        out.push("match_init:")
+        out.push("  store i64 0, ptr %j_p, align 8")
+        out.push("  br label %match_loop")
+        out.push("match_loop:")
+        out.push("  %sj = load i64, ptr %j_p, align 8")
+        out.push("  %sj_done = icmp uge i64 %sj, 11")
+        out.push("  br i1 %sj_done, label %found_hdr, label %match_step")
+        out.push("match_step:")
+        out.push("  %bi = add i64 %si, %sj")
+        out.push("  %bp = getelementptr inbounds [1024 x i8], ptr %buf, i64 0, i64 %bi")
+        out.push("  %bv = load i8, ptr %bp, align 1")
+        out.push("  %np = getelementptr inbounds [${n_len} x i8], ptr %ndl, i64 0, i64 %sj")
+        out.push("  %nv = load i8, ptr %np, align 1")
+        out.push("  %meq = icmp eq i8 %bv, %nv")
+        out.push("  br i1 %meq, label %match_next, label %scan_next")
+        out.push("match_next:")
+        out.push("  %nsj = add i64 %sj, 1")
+        out.push("  store i64 %nsj, ptr %j_p, align 8")
+        out.push("  br label %match_loop")
+        out.push("scan_next:")
+        out.push("  %nsi = add i64 %si, 1")
+        out.push("  store i64 %nsi, ptr %i_p, align 8")
+        out.push("  br label %scan_outer")
+        out.push("found_hdr:")
+        out.push("  %k0 = add i64 %si, 11")
+        out.push("  store i64 %k0, ptr %k_p, align 8")
+        out.push("  br label %skip_ws")
+        out.push("skip_ws:")
+        out.push("  %sk = load i64, ptr %k_p, align 8")
+        out.push("  %sk_in = icmp ult i64 %sk, %nread")
+        out.push("  br i1 %sk_in, label %ws_check, label %clean")
+        out.push("ws_check:")
+        out.push("  %kp = getelementptr inbounds [1024 x i8], ptr %buf, i64 0, i64 %sk")
+        out.push("  %kc = load i8, ptr %kp, align 1")
+        out.push("  %is_sp = icmp eq i8 %kc, 32")
+        out.push("  %is_tb = icmp eq i8 %kc, 9")
+        out.push("  %is_ws = or i1 %is_sp, %is_tb")
+        out.push("  br i1 %is_ws, label %ws_adv, label %dig_loop")
+        out.push("ws_adv:")
+        out.push("  %nsk = add i64 %sk, 1")
+        out.push("  store i64 %nsk, ptr %k_p, align 8")
+        out.push("  br label %skip_ws")
+        out.push("dig_loop:")
+        out.push("  %dk = load i64, ptr %k_p, align 8")
+        out.push("  %dk_in = icmp ult i64 %dk, %nread")
+        out.push("  br i1 %dk_in, label %dig_check, label %clean")
+        out.push("dig_check:")
+        out.push("  %dp = getelementptr inbounds [1024 x i8], ptr %buf, i64 0, i64 %dk")
+        out.push("  %dc = load i8, ptr %dp, align 1")
+        out.push("  %ge0 = icmp uge i8 %dc, 48")
+        out.push("  %le9 = icmp ule i8 %dc, 57")
+        out.push("  %is_dig = and i1 %ge0, %le9")
+        out.push("  br i1 %is_dig, label %dig_val, label %clean")
+        out.push("dig_val:")
+        out.push("  %dnz = icmp ne i8 %dc, 48")
+        out.push("  br i1 %dnz, label %traced, label %dig_adv")
+        out.push("dig_adv:")
+        out.push("  %ndk = add i64 %dk, 1")
+        out.push("  store i64 %ndk, ptr %k_p, align 8")
+        out.push("  br label %dig_loop")
+        out.push("traced:")
+        out.push("  ret i64 ${poison.to_i64()}")
+        out.push("clean:")
+        out.push("  ret i64 0")
+        out.push("}")
+        return (out, fn_sym)
+    }
+
+    (out, "")
+}
+
+priv fn collect_icall_candidates(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        let t = line.trim()
+        if !t.starts_with("define internal ") || !t.ends_with("{") {
+            continue
+        }
+        if t.contains("returns_twice") || t.contains("...") || t.contains(" comdat") || t.contains("available_externally") {
+            continue
+        }
+        if extract_defined_fn_name(t) is .Some(name) {
+            if name.starts_with("_curdle_")
+                || name.starts_with("__curdle_")
+                || name.starts_with("llvm.")
+                || name.starts_with("__blood_")
+                || name.starts_with("blood_rt_")
+            {
+                continue
+            }
+            if !out.contains(name) {
+                out.push(name)
+            }
+        }
+    }
+    out
+}
+
+priv fn icall_lookup_or_add(mut used: Vec<str>, sym: str) -> u64 {
+    let i: u64 = 0
+    while i < used.len() {
+        if used[i] == sym {
+            return i
+        }
+        i += 1
+    }
+    let idx = used.len()
+    used.push(sym.clone())
+    idx
+}
+
+priv fn rewrite_fn_indirect_calls(
+    move fn_lines: Vec<str>,
+    candidates: Vec<str>,
+    tag: str,
+    seed: str,
+    mut used_callees: Vec<str>,
+    mut icall_count: u64,
+) -> Vec<str> {
+    if candidates.is_empty() || fn_lines.len() < 4 {
+        return fn_lines
+    }
+    if fn_lines[0].contains("returns_twice") {
+        return fn_lines
+    }
+    let idx_mask = derive_u64_mask(seed, "icall:im", 0) | 1
+    let get_sym = "@_curdle_icall_get_${tag}"
+    let out: Vec<str> = []
+    out.push(fn_lines[0].clone())
+    let uid: u64 = 0
+    let i: u64 = 1
+    let last_idx = fn_lines.len() - 1
+    while i < last_idx {
+        let line = fn_lines[i]
+        let t = line.trim()
+        if !t.starts_with(";")
+            && !t.contains("musttail ")
+            && !t.contains("asm ")
+            && !t.contains("invoke ")
+            && t.contains("call ")
+        {
+            let cp = line.find("call ") catch { NotFound => 0 }
+            let cp_ok = cp == 0 || line.byte(cp - 1) == ' ' || line.byte(cp - 1) == '\t'
+            if cp_ok {
+                let at_pos = line.find_from("@", cp + 5) catch { NotFound => 0 }
+                if at_pos > cp + 5 && !line[cp..at_pos].contains("(") && !line[cp..at_pos].contains("\"") {
+                    let lp = line.find_from("(", at_pos + 1) catch { NotFound => 0 }
+                    if lp > at_pos + 1 {
+                        let callee = line[(at_pos + 1)..lp].clone()
+                        if !callee.contains(" ") && !callee.contains("\t") && candidates.contains(callee) {
+                            let idx = icall_lookup_or_add(mut used_callees, callee)
+                            let enc_idx = (idx ^ idx_mask).to_i64()
+                            let fp_reg = "%curdle_icf_${uid}"
+                            out.push("  ${fp_reg} = call fastcc ptr ${get_sym}(i64 ${enc_idx})")
+                            out.push("${line[0..at_pos]}${fp_reg}${line[lp..line.len()]}")
+                            uid += 1
+                            icall_count += 1
+                            i += 1
+                            continue
+                        }
+                    }
+                }
+            }
+        }
+        out.push(line.clone())
+        i += 1
+    }
+    out.push(fn_lines[last_idx].clone())
+    out
+}
+
+priv fn emit_icall_table_and_helpers(
+    seed: str,
+    rtk: RtkTable,
+    used_callees: Vec<str>,
+) -> (Vec<str>, str) {
+    let out: Vec<str> = []
+    if used_callees.is_empty() {
+        return (out, "")
+    }
+    let tag = rtk.tag
+    let k = used_callees.len()
+    let tbl_sym = "@_curdle_icall_${tag}"
+    let init_sym = "@_curdle_icall_init_${tag}"
+    let get_sym = "@_curdle_icall_get_${tag}"
+    let ready_sym = "@_curdle_rtk_ready_${tag}"
+    let rtk_init_sym = "@_curdle_rtk_init_${tag}"
+    let slot_a = derive_u64_mask(seed, "icall:sa", 1) % 8
+    let slot_b = (slot_a + 3) % 8
+    let salt_a = derive_u64_mask(seed, "icall:ma", 2) | 1
+    let salt_b = derive_u64_mask(seed, "icall:mb", 3) | 1
+    let stride = derive_u64_mask(seed, "icall:st", 4) | 1
+    let idx_mask = derive_u64_mask(seed, "icall:im", 0) | 1
+
+    out.push("${tbl_sym} = internal global [${k} x i64] zeroinitializer, align 8")
+
+    out.push("define internal void ${init_sym}() optnone noinline {")
+    out.push("entry:")
+    emit_rtk_load(mut out, rtk, slot_a, "%ic_a0", "ic_ia")
+    emit_rtk_load(mut out, rtk, slot_b, "%ic_b0", "ic_ib")
+    out.push("  %ic_a = mul i64 %ic_a0, ${salt_a.to_i64()}")
+    out.push("  %ic_b = mul i64 %ic_b0, ${salt_b.to_i64()}")
+    out.push("  %ic_k = xor i64 %ic_a, %ic_b")
+    let ci: u64 = 0
+    while ci < k {
+        out.push("  %fp_${ci} = ptrtoint ptr @${used_callees[ci]} to i64")
+        out.push("  %st_${ci} = mul i64 ${ci}, ${stride.to_i64()}")
+        out.push("  %mk_${ci} = xor i64 %ic_k, %st_${ci}")
+        out.push("  %en_${ci} = xor i64 %fp_${ci}, %mk_${ci}")
+        out.push("  %dp_${ci} = getelementptr inbounds [${k} x i64], ptr ${tbl_sym}, i64 0, i64 ${ci}")
+        out.push("  store i64 %en_${ci}, ptr %dp_${ci}, align 8")
+        ci += 1
+    }
+    out.push("  ret void")
+    out.push("}")
+
+    out.push("define internal fastcc ptr ${get_sym}(i64 %enc_idx) noinline {")
+    out.push("entry:")
+    out.push("  %rdy = load i8, ptr ${ready_sym}, align 1")
+    out.push("  %need = icmp eq i8 %rdy, 0")
+    out.push("  br i1 %need, label %lazy_init, label %ready")
+    out.push("lazy_init:")
+    out.push("  call void ${rtk_init_sym}()")
+    out.push("  br label %ready")
+    out.push("ready:")
+    out.push("  %idx = xor i64 %enc_idx, ${idx_mask.to_i64()}")
+    out.push("  %ok = icmp ult i64 %idx, ${k}")
+    out.push("  br i1 %ok, label %lookup, label %bad")
+    out.push("bad:")
+    out.push("  call void @llvm.trap()")
+    out.push("  unreachable")
+    out.push("lookup:")
+    out.push("  %ep = getelementptr inbounds [${k} x i64], ptr ${tbl_sym}, i64 0, i64 %idx")
+    out.push("  %enc = load i64, ptr %ep, align 8")
+    emit_rtk_load(mut out, rtk, slot_a, "%ga0", "ic_ga")
+    emit_rtk_load(mut out, rtk, slot_b, "%gb0", "ic_gb")
+    out.push("  %ga = mul i64 %ga0, ${salt_a.to_i64()}")
+    out.push("  %gb = mul i64 %gb0, ${salt_b.to_i64()}")
+    out.push("  %gk = xor i64 %ga, %gb")
+    out.push("  %gm = mul i64 %idx, ${stride.to_i64()}")
+    out.push("  %gmk = xor i64 %gk, %gm")
+    out.push("  %dec = xor i64 %enc, %gmk")
+    out.push("  %fp = inttoptr i64 %dec to ptr")
+    out.push("  ret ptr %fp")
+    out.push("}")
+
+    (out, init_sym)
+}

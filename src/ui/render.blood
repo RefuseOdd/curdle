@@ -9,10 +9,10 @@ pub fn render_usage(ui: UiCtx) -> str {
             Usage:
               curdle init [--force]
               curdle source <IN.blood> -o <OUT.blood> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out curdle-map.json]
-              curdle ir <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--protect FN] [--vm FN] [--seed HEX] [--map-out curdle-map.json]
+              curdle ir <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--protect FN] [--vm FN] [--anti-debug] [--seed HEX] [--map-out curdle-map.json]
               curdle package <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out curdle-map.json]
-              curdle build [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]
-              curdle verify [ENTRY] [--preset standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]
+              curdle build [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--anti-debug] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]
+              curdle verify [ENTRY] [--preset standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--anti-debug] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]
               curdle explain [ENTRY] [--preset standard|hardened] [--protect FN] [--vm FN] [--ir FILE.ll] [--cc PATH] [--json]
               curdle inspect <BINARY> [--min-len N] [--deny STR] [--max-paths N] [--max-markers N] [--fail-on-leak] [--json]
               curdle reverse <CRASH_LOG> [--map curdle-map.json] [--build-id ID]
@@ -25,12 +25,12 @@ pub fn render_usage(ui: UiCtx) -> str {
         "",
         h_use,
         "  ${c_cyan(c, "curdle init")}     [--force]",
-        "  ${c_cyan(c, "curdle build")}    [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]",
-        "  ${c_cyan(c, "curdle verify")}   [ENTRY] [--preset standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]",
+        "  ${c_cyan(c, "curdle build")}    [ENTRY] [-o OUT] [--preset noop|standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--anti-debug] [--tiny] [--seed HEX] [--map-out PATH] [--cc PATH]",
+        "  ${c_cyan(c, "curdle verify")}   [ENTRY] [--preset standard|hardened] [--rename-pub] [--protect FN] [--vm FN] [--anti-debug] [--tiny] [--seed HEX] [--seeds N] [--case ARGS] [--timeout SECS] [--strict-stderr] [--cc PATH] [--json] [-- ARGS...]",
         "  ${c_cyan(c, "curdle explain")}  [ENTRY] [--preset standard|hardened] [--protect FN] [--vm FN] [--ir FILE.ll] [--cc PATH] [--json]",
         "  ${c_cyan(c, "curdle source")}   <IN.blood> -o <OUT.blood> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
         "  ${c_cyan(c, "curdle package")}  <SRC_DIR> -o <OUT_DIR> [--preset standard|hardened] [--rename-pub] [--seed HEX] [--map-out PATH]",
-        "  ${c_cyan(c, "curdle ir")}       <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--protect FN] [--vm FN] [--seed HEX] [--map-out PATH]",
+        "  ${c_cyan(c, "curdle ir")}       <IN.ll> -o <OUT.ll> [--preset standard|hardened] [--protect FN] [--vm FN] [--anti-debug] [--seed HEX] [--map-out PATH]",
         "  ${c_cyan(c, "curdle inspect")}  <BINARY> [--min-len N] [--deny STR] [--max-paths N] [--max-markers N] [--fail-on-leak] [--json]",
         "  ${c_cyan(c, "curdle reverse")}  <CRASH_LOG> [--map curdle-map.json] [--build-id ID]",
     ]
