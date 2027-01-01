@@ -257,6 +257,291 @@ priv fn vm_is_ret_attr_tok(tok: str) -> bool {
     tok == "noundef" || tok == "signext" || tok == "zeroext" || tok == "noalias" || tok == "nonnull" || tok == "inreg"
 }
 
+priv fn vm_is_ascii_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn vm_is_safe_call_attr_str(attr_str: str) -> bool {
+    let s = attr_str.trim()
+    if s.is_empty() {
+        return true
+    }
+    let toks: Vec<str> = []
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (s.byte(i) == ' ' || s.byte(i) == '\t') {
+            i += 1
+        }
+        if i >= n {
+            break
+        }
+        let start = i
+        let pd: u64 = 0
+        let in_q = false
+        while i < n {
+            let b = s.byte(i)
+            if b == '"' {
+                in_q = !in_q
+            } else if !in_q {
+                if b == '(' {
+                    pd += 1
+                } else if b == ')' {
+                    if pd == 0 {
+                        return false
+                    }
+                    pd -= 1
+                } else if pd == 0 && (b == ' ' || b == '\t') {
+                    break
+                }
+            }
+            i += 1
+        }
+        if pd != 0 || in_q {
+            return false
+        }
+        toks.push(s[start..i].clone())
+    }
+    let ti: u64 = 0
+    while ti < toks.len() {
+        let tk = toks[ti]
+        if tk == "align" {
+            if ti + 1 >= toks.len() || !vm_is_ascii_digits(toks[ti + 1]) {
+                return false
+            }
+            ti += 2
+            continue
+        }
+        if tk == "noundef"
+            || tk == "nonnull"
+            || tk == "noalias"
+            || tk == "nocapture"
+            || tk == "readonly"
+            || tk == "writeonly"
+            || tk == "readnone"
+            || tk == "writable"
+            || tk == "dead_on_unwind"
+            || tk == "dead_on_return"
+            || tk == "nofree"
+        {
+            ti += 1
+            continue
+        }
+        if tk.ends_with(")")
+            && (tk.starts_with("dereferenceable(")
+                || tk.starts_with("dereferenceable_or_null(")
+                || tk.starts_with("align(")
+                || tk.starts_with("captures(")
+                || tk.starts_with("range(")
+                || tk.starts_with("nofpclass(")
+                || tk.starts_with("initializes("))
+        {
+            ti += 1
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn vm_parse_call_ret_type(rest_before: str) -> Option<(str, Vec<str>)> {
+    let s = rest_before.trim()
+    if s.is_empty() {
+        return .None
+    }
+    if s.ends_with("}") {
+        let lb = s.len() - 1
+        let depth: u64 = 0
+        let found = false
+        while true {
+            let ch = s.byte(lb)
+            if ch == '}' {
+                depth += 1
+            } else if ch == '{' {
+                if depth > 0 {
+                    depth -= 1
+                }
+                if depth == 0 {
+                    found = true
+                    break
+                }
+            }
+            if lb == 0 {
+                break
+            }
+            lb -= 1
+        }
+        if !found {
+            return .None
+        }
+        let agg_ty = s[lb..s.len()].trim()
+        let prefix = s[0..lb].trim()
+        if !vm_is_safe_call_attr_str(prefix) {
+            return .None
+        }
+        if vm_parse_agg_fields(agg_ty) is .Some(ftys) {
+            return .Some((agg_ty.clone(), ftys))
+        }
+        return .None
+    }
+    let sp = s.len()
+    while sp > 0 && s.byte(sp - 1) != ' ' && s.byte(sp - 1) != '\t' {
+        sp -= 1
+    }
+    let tok = s[sp..s.len()].trim()
+    let prefix = s[0..sp].trim()
+    if !vm_is_safe_call_attr_str(prefix) {
+        return .None
+    }
+    if tok == "void" || (vm_val_bits(tok) is .Some(_)) {
+        return .Some((tok.clone(), []))
+    }
+    .None
+}
+
+priv fn vm_extract_param_reg(item: str) -> Option<(str, u64)> {
+    let s = item.trim()
+    if s.len() < 2 {
+        return .None
+    }
+    if s.ends_with("\"") {
+        let i = s.len() - 1
+        while i > 0 {
+            i -= 1
+            if s.byte(i) == '"' {
+                let bs: u64 = 0
+                let k = i
+                while k > 0 && s.byte(k - 1) == 92 {
+                    bs += 1
+                    k -= 1
+                }
+                if (bs & 1) == 0 {
+                    if i == 0 || s.byte(i - 1) != '%' {
+                        return .None
+                    }
+                    let pct = i - 1
+                    if pct > 0 {
+                        let prev = s.byte(pct - 1)
+                        if prev != ' ' && prev != '\t' && prev != '}' {
+                            return .None
+                        }
+                    }
+                    return .Some((s[pct..s.len()].clone(), pct))
+                }
+            }
+        }
+        return .None
+    }
+    let sp = s.len()
+    while sp > 0 && s.byte(sp - 1) != ' ' && s.byte(sp - 1) != '\t' && s.byte(sp - 1) != '}' {
+        sp -= 1
+    }
+    let tok = s[sp..s.len()]
+    if tok.len() >= 2 && tok.starts_with("%") {
+        return .Some((tok.clone(), sp))
+    }
+    .None
+}
+
+priv fn vm_extract_tail_value(item: str) -> Option<(str, u64)> {
+    let s = item.trim()
+    if s.is_empty() {
+        return .None
+    }
+    if vm_extract_param_reg(s) is .Some(res) {
+        return .Some(res)
+    }
+    let sp = s.len()
+    while sp > 0 && s.byte(sp - 1) != ' ' && s.byte(sp - 1) != '\t' && s.byte(sp - 1) != '}' {
+        sp -= 1
+    }
+    let tok = s[sp..s.len()].trim()
+    if tok.is_empty() {
+        return .None
+    }
+    .Some((tok.clone(), sp))
+}
+
+priv fn vm_count_unnamed_entry_slot(params: Vec<VmParam>) -> u64 {
+    let next_slot: u64 = 0
+    for p in params {
+        if p.reg.starts_with("%") && !p.reg.starts_with("%\"") {
+            let body = p.reg[1..p.reg.len()]
+            if vm_is_ascii_digits(body) {
+                let pv = std.num.parse_u64(body) catch { _ => 0 }
+                if pv >= next_slot {
+                    next_slot = pv + 1
+                }
+            }
+        }
+    }
+    next_slot
+}
+
+priv fn vm_extract_block_label(line: str) -> Option<str> {
+    let t = vm_strip_line_comment(line)
+    if t.len() < 2 || !t.ends_with(":") {
+        return .None
+    }
+    let lbl = t[0..(t.len() - 1)]
+    if lbl.is_empty() {
+        return .None
+    }
+    if lbl.starts_with("\"") {
+        if lbl.len() < 2 || !lbl.ends_with("\"") {
+            return .None
+        }
+        let i: u64 = 1
+        while i + 1 < lbl.len() {
+            if lbl.byte(i) == '"' {
+                let bs: u64 = 0
+                let k = i
+                while k > 1 && lbl.byte(k - 1) == 92 {
+                    bs += 1
+                    k -= 1
+                }
+                if (bs & 1) == 0 {
+                    return .None
+                }
+            }
+            i += 1
+        }
+        return .Some(lbl.clone())
+    }
+    let i: u64 = 0
+    while i < lbl.len() {
+        let b = lbl.byte(i)
+        if b == ' ' || b == '\t' || b == '=' || b == '(' || b == ')' || b == ',' || b == '"' {
+            return .None
+        }
+        i += 1
+    }
+    .Some(lbl.clone())
+}
+
+priv fn vm_parse_i64_imm(s: str) -> Option<i64> {
+    if parse_i64_literal(s) is .Some(v) {
+        return .Some(v)
+    }
+    let t = s.trim()
+    if !t.is_empty() && !t.starts_with("-") {
+        let uv = std.num.parse_u64(t) catch { _ => return .None }
+        return .Some(uv.to_i64())
+    }
+    .None
+}
+
 priv fn vm_extract_ret_type(before_at: str) -> Option<(str, Vec<str>)> {
     let s = before_at.trim()
     while !s.is_empty() {
@@ -309,7 +594,15 @@ priv fn vm_extract_ret_type(before_at: str) -> Option<(str, Vec<str>)> {
 }
 
 priv fn vm_parse_header(header: str) -> Option<(str, Vec<str>, Vec<VmParam>)> {
-    if header.contains("returns_twice") || header.contains("sret(") || header.contains("...") {
+    if header.contains("returns_twice")
+        || header.contains("sret(")
+        || header.contains("byval(")
+        || header.contains("inalloca(")
+        || header.contains("preallocated(")
+        || header.contains("swifterror")
+        || header.contains("swiftself")
+        || header.contains("...")
+    {
         return .None
     }
     let at_pos = header.find("@") catch { NotFound => return .None }
@@ -340,38 +633,22 @@ priv fn vm_parse_header(header: str) -> Option<(str, Vec<str>, Vec<VmParam>)> {
                     return .None
                 }
                 let rest = t[(rb + 1)..t.len()].trim()
-                let rtoks = split_ws_tokens(rest)
-                let p_reg = ""
-                for rt in rtoks {
-                    if rt.starts_with("%") {
-                        p_reg = rt.clone()
-                    }
-                }
-                if p_reg.is_empty() {
+                let .Some((p_reg, _)) = vm_extract_param_reg(rest) else {
                     return .None
                 }
                 total_param_regs += ftys.len()
                 params.push(VmParam { ty: agg_ty.clone(), reg: p_reg, field_tys: ftys })
             } else {
-                let toks = split_ws_tokens(t)
-                let p_ty = ""
-                let p_reg = ""
-                for tk in toks {
-                    if p_ty.is_empty() {
-                        if vm_val_bits(tk) is .Some(_) {
-                            p_ty = tk.clone()
-                        } else {
-                            return .None
-                        }
-                    } else if tk.starts_with("%") {
-                        p_reg = tk.clone()
-                    }
+                let sp = t.find(" ") catch { NotFound => return .None }
+                let p_ty = t[0..sp].trim()
+                if vm_val_bits(p_ty) is .None {
+                    return .None
                 }
-                if p_ty.is_empty() || p_reg.is_empty() {
+                let .Some((p_reg, _)) = vm_extract_param_reg(t[(sp + 1)..t.len()].trim()) else {
                     return .None
                 }
                 total_param_regs += 1
-                params.push(VmParam { ty: p_ty, reg: p_reg, field_tys: [] })
+                params.push(VmParam { ty: p_ty.clone(), reg: p_reg, field_tys: [] })
             }
         }
     }
@@ -480,7 +757,7 @@ priv fn vm_resolve_operand(
     } else if t == "false" || t == "null" || t == "undef" || t == "poison" {
         0
     } else {
-        let .Some(v) = parse_i64_literal(t) else { return .None }
+        let .Some(v) = vm_parse_i64_imm(t) else { return .None }
         v
     }
     let dst = vm_new_tmp_reg(mut reg_names)

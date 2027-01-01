@@ -1257,6 +1257,68 @@ test "virtualizes integer function with direct-threaded dispatch, superoperators
     assert !da_res.ok
     assert da_res.error.contains("unsupported alloca")
 
+    let unnamed_phi_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.uphi$$1({ i64, i64 } %"pair") {
+          br label %done
+        done:
+          %p = phi { i64, i64 } [ %"pair", %0 ]
+          %v = extractvalue { i64, i64 } %p, 0
+          ret i64 %v
+        }
+        """
+    let up_res = virtualize_ir_function("blood$$vmp_vmp.uphi$$1", "uphi", unnamed_phi_ir.lines(), "vm-seed-1")
+    assert up_res.ok
+    let up_txt = std.text.join(up_res.lines, "\n")
+    assert up_txt.contains("({ i64, i64 } %_cvm_arg_0)")
+    assert !up_txt.contains("%\"pair\"")
+
+    let quoted_entry_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.qent$$1(i64 %x) {
+        "entry":
+          br label %done
+        done:
+          %p = phi i64 [ %x, %"entry" ]
+          ret i64 %p
+        }
+        """
+    let qe_res = virtualize_ir_function("blood$$vmp_vmp.qent$$1", "qent", quoted_entry_ir.lines(), "vm-seed-1")
+    assert qe_res.ok
+
+    let bad_cc_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.bcc$$1(i64 %x) {
+        entry:
+          %r = call win64cc { i64, i64 } @ext_w64(i64 %x)
+          %v = extractvalue { i64, i64 } %r, 0
+          ret i64 %v
+        }
+        """
+    let bcc_res = virtualize_ir_function("blood$$vmp_vmp.bcc$$1", "bcc", bad_cc_ir.lines(), "vm-seed-1")
+    assert !bcc_res.ok
+
+    let bad_byval_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.bbv$$1(i64 %x) {
+        entry:
+          %s = alloca { i64, i64 }, align 8
+          store i64 %x, ptr %s, align 8
+          %r = call i64 @ext_bv(ptr byval({ i64, i64 }) align 8 %s)
+          ret i64 %r
+        }
+        """
+    let bbv_res = virtualize_ir_function("blood$$vmp_vmp.bbv$$1", "bbv", bad_byval_ir.lines(), "vm-seed-1")
+    assert !bbv_res.ok
+
+    let gep_ptr_ir = """
+        define internal fastcc ptr @blood$$vmp_vmp.gptr$$1(ptr %p) {
+        entry:
+          call void @llvm.assume(i1 true)
+          %q = getelementptr inbounds { i64, ptr }, ptr %p, i64 0, i32 1
+          %v = load ptr, ptr %q, align 8
+          ret ptr %v
+        }
+        """
+    let gp_res = virtualize_ir_function("blood$$vmp_vmp.gptr$$1", "gptr", gep_ptr_ir.lines(), "vm-seed-1")
+    assert gp_res.ok
+
     let collision_ir = """
         define internal fastcc i64 @blood$$vmp_vmp.col$$1(i64 %pc, i64 %_cvm_arg_0) {
         entry_alloca:

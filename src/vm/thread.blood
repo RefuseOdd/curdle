@@ -311,10 +311,15 @@ priv fn vm_clean_and_rename_header(header: str, params: Vec<VmParam>) -> str {
         let new_items: Vec<str> = []
         let ri: u64 = 0
         while ri < p_items.len() {
+            let pit = p_items[ri].trim()
             if ri < params.len() {
-                new_items.push(replace_ssa_reg_in_rhs(p_items[ri].trim(), params[ri].reg, "%_cvm_arg_${ri}"))
+                if vm_extract_param_reg(pit) is .Some((_, reg_pos)) {
+                    new_items.push("${pit[0..reg_pos]}%_cvm_arg_${ri}")
+                } else {
+                    new_items.push(replace_ssa_reg_in_rhs(pit, params[ri].reg, "%_cvm_arg_${ri}"))
+                }
             } else {
-                new_items.push(p_items[ri].trim().clone())
+                new_items.push(pit.clone())
             }
             ri += 1
         }
