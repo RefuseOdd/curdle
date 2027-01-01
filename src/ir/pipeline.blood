@@ -44,6 +44,54 @@ priv fn is_empty_attr_group(line: str) -> bool {
     line[(lb + 1)..rb].trim().is_empty()
 }
 
+priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
+    if empty_ids.is_empty() || !line.contains("#") || line.starts_with("attributes #") {
+        return line.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = line.len()
+    let in_str = false
+    while i < n {
+        let b = line.byte(i)
+        if b == '"' {
+            in_str = !in_str
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if in_str {
+            if b == '\\' && i + 1 < n {
+                out.push_byte(b)
+                out.push_byte(line.byte(i + 1))
+                i += 2
+                continue
+            }
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if b == ' ' && i + 2 < n && line.byte(i + 1) == '#' {
+            let ds = i + 2
+            let de = ds
+            while de < n && line.byte(de) >= '0' && line.byte(de) <= '9' {
+                de += 1
+            }
+            let after_ok = de == n || line.byte(de) == ' ' || line.byte(de) == '{' || line.byte(de) == ',' || line.byte(de) == ';'
+            if de > ds && after_ok {
+                let aid = std.num.parse_u64(line[ds..de]) catch { _ => std.u64.MAX }
+                if empty_ids.contains(aid) {
+                    i = de
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => line.clone() }
+}
+
 priv fn find_header_attr_group_id(hdr: str) -> Option<(u64, u64, u64)> {
     let at_pos = hdr.find("@") catch { NotFound => return .None }
     let lp = hdr.find_from("(", at_pos) catch { NotFound => return .None }
@@ -90,6 +138,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     }
 
     let cleaned_lines: Vec<str> = []
+    let empty_attr_ids: Vec<u64> = []
     let stripped: u64 = 0
     let qstr_count: u64 = 0
 
@@ -106,8 +155,24 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         cur = replace_ir_symbols_in_line(cur, rename_list)
         if (cfg.preset == .Hardened || cfg.encrypt_strings || !cfg.vm_functions.is_empty() || !cfg.protect_functions.is_empty()) && (cur.starts_with("attributes #") || cur.starts_with("declare ")) {
             cur = strip_pure_mem_attrs(cur)
+            if cur.starts_with("attributes #") && is_empty_attr_group(cur) {
+                if parse_attr_group_id(cur) is .Some(eid) {
+                    if !empty_attr_ids.contains(eid) {
+                        empty_attr_ids.push(eid)
+                    }
+                    continue
+                }
+            }
         }
         cleaned_lines.push(cur)
+    }
+
+    if !empty_attr_ids.is_empty() {
+        let pruned_lines: Vec<str> = []
+        for cl in cleaned_lines {
+            pruned_lines.push(remove_attr_group_refs(cl, empty_attr_ids))
+        }
+        cleaned_lines = pruned_lines
     }
 
     let q_hidden_total: u64 = 0
@@ -909,4 +974,25 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res2.ir.contains("local_unnamed_addr noinline {")
     assert res2.ir.contains("attributes #0 = { alwaysinline }")
     assert !res2.ir.contains("attributes #1 = {")
+
+    let ir_mem = """
+        define internal fastcc i64 @blood$$app_app.mem_fn$$1(i64 %x) #0 {
+        entry:
+          %r = call i64 @ext_fn(i64 %x) #0
+          %s = add i64 %r, 5
+          ret i64 %s
+        }
+        declare i64 @ext_fn(i64) #10
+        attributes #0 = { memory(argmem: write, inaccessiblemem: readwrite) }
+        attributes #10 = { memory(read, inaccessiblemem: none) nounwind }
+        """
+    let cfg3 = default_config()
+    cfg3.preset = .Hardened
+    cfg3.vm_functions.push("mem_fn")
+    let res3 = obfuscate_llvm_ir(cfg3, "mem-empty-seed", ir_mem)
+    assert res3.vm_error.is_empty()
+    assert !res3.ir.contains("attributes #0 =")
+    assert !res3.ir.contains(" #0")
+    assert res3.ir.contains("declare i64 @ext_fn(i64) #10")
+    assert res3.ir.contains("attributes #10 = { nounwind }")
 }

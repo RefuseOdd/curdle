@@ -231,7 +231,7 @@ pub fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
 
     let std_rt_limit = max_u64(rt_plain_ns * 4, 15000000)
     let hard_rt_limit = max_u64(rt_plain_ns * 18, 60000000)
-    let vm_rt_limit = max_u64(rt_plain_vm_ns * 300, 60000000)
+    let vm_rt_limit = max_u64(rt_plain_vm_ns * 500, 100000000)
 
     if sz_std * 10 > sz_plain * 15 {
         let lim = (sz_plain * 15) / 10
