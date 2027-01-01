@@ -170,6 +170,17 @@ priv fn cmd_ir(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
             }
         } else if a == "--anti-debug" {
             cfg.anti_debug = true
+        } else if a == "--vm-isa" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("curdle ir: --vm-isa requires a value (auto, reg, stack)")
+                return 1
+            }
+            i += 1
+            let .Some(vi) = parse_vm_isa(args[i]) else {
+                std.sys.Stdio.eprintln("curdle ir: unknown --vm-isa '${args[i]}' (expected: auto, reg, stack)")
+                return 1
+            }
+            cfg.vm_isa = vi
         } else if a == "--seed" && i + 1 < args.len() {
             i += 1
             cli_seed = args[i].clone()

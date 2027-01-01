@@ -167,6 +167,14 @@ pub fn parse_config_toml_strict(raw: str) -> CurdleConfig fails { ConfigError } 
                 fail ConfigError { message: "anti_debug must be true or false" }
             }
             cfg.anti_debug = b
+        } else if key == "vm_isa" {
+            let .Some(s) = unquote_toml_str(val) else {
+                fail ConfigError { message: "vm_isa must be a quoted string" }
+            }
+            let .Some(vi) = parse_vm_isa(s) else {
+                fail ConfigError { message: "unknown vm_isa '${s}' (expected: auto, reg, stack)" }
+            }
+            cfg.vm_isa = vi
         } else if key == "exclude" {
             saw_exclude = true
             if val.starts_with("[") && val.ends_with("]") {
@@ -377,16 +385,24 @@ test "cache_key changes when preset, seed, excludes, or protect change" {
     c4.protect_functions.push("auth.")
     let c5 = default_config()
     c5.anti_debug = true
+    let c6 = default_config()
+    c6.vm_isa = .Stack
     let k1 = cache_key(c1, "seed-1")
     let k2 = cache_key(c2, "seed-1")
     let k3 = cache_key(c1, "seed-2")
     let k4 = cache_key(c3, "seed-1")
     let k5 = cache_key(c4, "seed-1")
     let k6 = cache_key(c5, "seed-1")
+    let k7 = cache_key(c6, "seed-1")
     assert k1.len() == 16
     assert k1 != k2
     assert k1 != k3
     assert k1 != k4
     assert k1 != k5
     assert k1 != k6
+    assert k1 != k7
+    let parsed_stk = try parse_config_toml_strict("preset = \"hardened\"\n[passes]\nvm_isa = \"stack\"\n")
+    assert parsed_stk is .Ok(_)
+    let parsed_bad = try parse_config_toml_strict("preset = \"hardened\"\n[passes]\nvm_isa = \"mips\"\n")
+    assert parsed_bad is .Err(_)
 }

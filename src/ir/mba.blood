@@ -97,7 +97,7 @@ priv fn format_rtk_globals_and_ctor(
     for afl in at_fn_lines {
         out.push(afl.clone())
     }
-    out.push("define internal void ${ctor_sym}() optnone noinline {")
+    out.push("define internal void ${ctor_sym}() optnone noinline cold {")
     out.push("entry:")
     out.push("  %i_p = alloca i64, align 8")
     out.push("  %acc_p = alloca i64, align 8")
@@ -201,7 +201,7 @@ priv fn format_rtk_globals_and_ctor(
     out.push("}")
 
     let init2_iv = derive_u64_mask(seed, "rtk2:iv", 0) | 1
-    out.push("define internal void ${init2_sym}() optnone noinline {")
+    out.push("define internal void ${init2_sym}() optnone noinline cold {")
     out.push("entry:")
     out.push("  %j_p = alloca i64, align 8")
     out.push("  %a2_p = alloca i64, align 8")
@@ -888,6 +888,144 @@ priv fn try_hide_call_const_args(
     .Some("${line[0..(lp + 1)]}${joined}${line[rp..line.len()]}")
 }
 
+priv fn find_curdle_enc_str_store_lines(fn_lines: Vec<str>, seed: str) -> Vec<bool> {
+    let n = fn_lines.len()
+    let d0 = ".${decoder_fn_name_variant(seed, 0)}$"
+    let d1 = ".${decoder_fn_name_variant(seed, 1)}$"
+    let d2 = ".${decoder_fn_name_variant(seed, 2)}$"
+    let has_any = false
+    for ln in fn_lines {
+        if ln.contains(d0) || ln.contains(d1) || ln.contains(d2) {
+            has_any = true
+            break
+        }
+    }
+    let skip: Vec<bool> = []
+    if !has_any {
+        return skip
+    }
+    let si: u64 = 0
+    while si < n {
+        skip.push(false)
+        si += 1
+    }
+    let idx: u64 = 1
+    while idx < n {
+        let ln = fn_lines[idx]
+        if (ln.contains(d0) || ln.contains(d1) || ln.contains(d2)) && ln.contains("call ") {
+            let lp = ln.find("(ptr %") catch { NotFound => 0 }
+            if lp > 0 {
+                let p_start = lp + 5
+                let p_end = ln.find_from(",", p_start) catch { NotFound => 0 }
+                if p_end > p_start {
+                    let cur = ln[p_start..p_end].trim().clone()
+                    let buf_reg = ""
+                    let buf_line: u64 = 0
+                    let low = if idx > 20 { idx - 20 } else { 0 }
+                    let j = idx
+                    while j > low {
+                        j -= 1
+                        let tj = fn_lines[j].trim()
+                        let p_ev = "${cur} = extractvalue { ptr, i64 } "
+                        let p_ld = "${cur} = load { ptr, i64 }, ptr "
+                        let p_iv0 = "${cur} = insertvalue { ptr, i64 } poison, ptr "
+                        let p_iv = "${cur} = insertvalue { ptr, i64 } "
+                        let p_gp = "${cur} = getelementptr inbounds i8, ptr "
+                        if tj.starts_with(p_ev) {
+                            let rest = tj[p_ev.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with(p_ld) {
+                            let rest = tj[p_ld.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with("store { ptr, i64 } ") && tj.contains(", ptr ${cur},") {
+                            let rest = tj[19..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with(p_iv0) {
+                            let rest = tj[p_iv0.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with(p_iv) {
+                            let rest = tj[p_iv.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                            }
+                        } else if tj.starts_with(p_gp) {
+                            let rest = tj[p_gp.len()..tj.len()]
+                            let cm = rest.find(",") catch { NotFound => 0 }
+                            if cm > 0 {
+                                cur = rest[0..cm].trim().clone()
+                                buf_reg = cur.clone()
+                                buf_line = j
+                            }
+                        } else if tj.contains("llvm.memcpy.") && tj.contains(" ${cur},") {
+                            let c1 = tj.find(",") catch { NotFound => 0 }
+                            if c1 > 0 {
+                                let after1 = tj[(c1 + 1)..tj.len()]
+                                let c2 = after1.find(",") catch { NotFound => 0 }
+                                if c2 > 0 {
+                                    let arg1 = after1[0..c2].trim()
+                                    let sp_i = arg1.len()
+                                    while sp_i > 0 && arg1.byte(sp_i - 1) != ' ' {
+                                        sp_i -= 1
+                                    }
+                                    let src_r = arg1[sp_i..arg1.len()].trim()
+                                    if src_r.starts_with("%") {
+                                        buf_reg = src_r.clone()
+                                        buf_line = j
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !buf_reg.is_empty() && buf_line >= 2 {
+                        let k = buf_line - 1
+                        let gep_pat = ", ptr ${buf_reg},"
+                        while k >= 1 {
+                            let tk = fn_lines[k].trim()
+                            if tk.starts_with("call void @llvm.lifetime.") {
+                                k -= 1
+                                continue
+                            }
+                            if !tk.starts_with("store i8 ") {
+                                break
+                            }
+                            let ptr_pos = tk.find(", ptr %") catch { NotFound => break }
+                            let g_start = ptr_pos + 6
+                            let g_end = tk.find_from(",", g_start) catch { NotFound => break }
+                            let g_reg = tk[g_start..g_end].trim()
+                            let prev = fn_lines[k - 1].trim()
+                            if prev.starts_with("${g_reg} = getelementptr inbounds ") && prev.contains(gep_pat) {
+                                skip[k] = true
+                                if k < 2 {
+                                    break
+                                }
+                                k -= 2
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        idx += 1
+    }
+    skip
+}
+
 priv fn apply_mba_and_const_hiding(
     fn_name: str,
     move fn_lines: Vec<str>,
@@ -904,6 +1042,9 @@ priv fn apply_mba_and_const_hiding(
     }
 
     let rtk = make_rtk_table(seed)
+    let skip_enc_i8 = find_curdle_enc_str_store_lines(fn_lines, seed)
+    let before_mba = mba_count
+    let before_const = const_count
     let out: Vec<str> = []
     out.push(strip_pure_mem_attrs(header))
 
@@ -1048,8 +1189,9 @@ priv fn apply_mba_and_const_hiding(
                 continue
             }
             if parse_ir_store(t) is .Some(st) {
-                if is_hideable_int_ty(st.ty) {
-                    let ma: i64 = if st.ty == "i8" || st.ty == "i16" { 16 } else { 2 }
+                let is_curdle_enc_buf = st.ty == "i8" && i < skip_enc_i8.len() && skip_enc_i8[i]
+                if is_hideable_int_ty(st.ty) && !is_curdle_enc_buf {
+                    let ma: i64 = if st.ty == "i16" { 16 } else { 2 }
                     let (hv, hid_v) = maybe_hide_const(mut out, st.val, st.ty, seed, fn_name, mut uid, mut const_count, false, ma, rtk)
                     if hid_v {
                         out.push("  store ${st.ty} ${hv}${st.tail}")
@@ -1158,7 +1300,600 @@ priv fn apply_mba_and_const_hiding(
     }
 
     out.push(fn_lines[last_idx].clone())
+    if mba_count > before_mba || const_count > before_const {
+        return ensure_unflattened_rtk_guard(move out, rtk)
+    }
     out
+}
+
+priv fn mba_strip_comment_trim(line: str) -> str {
+    let in_q = false
+    let i: u64 = 0
+    let n = line.len()
+    while i < n {
+        let ch = line.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q && ch == ';' {
+            return line[0..i].trim().clone()
+        }
+        i += 1
+    }
+    line.trim().clone()
+}
+
+priv fn mba_hex_val(ch: u8) -> Option<u8> {
+    if ch >= '0' && ch <= '9' {
+        return .Some(ch - '0')
+    }
+    if ch >= 'a' && ch <= 'f' {
+        return .Some(10 + (ch - 'a'))
+    }
+    if ch >= 'A' && ch <= 'F' {
+        return .Some(10 + (ch - 'A'))
+    }
+    .None
+}
+
+priv fn mba_unescape_ir_quoted(inner: str) -> str {
+    if !inner.contains("\\") {
+        return inner.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = inner.len()
+    while i < n {
+        if inner.byte(i) == '\\' && i + 1 < n && inner.byte(i + 1) == '\\' {
+            out.push_byte('\\')
+            i += 2
+            continue
+        }
+        if inner.byte(i) == '\\' && i + 2 < n {
+            if mba_hex_val(inner.byte(i + 1)) is .Some(hi) {
+                if mba_hex_val(inner.byte(i + 2)) is .Some(lo) {
+                    out.push_byte((hi << 4) | lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(inner.byte(i))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => inner.clone() }
+}
+
+priv fn mba_is_ssa_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '$' || b == '-'
+}
+
+priv fn mba_extract_block_label(line: str) -> Option<str> {
+    let t = mba_strip_comment_trim(line)
+    if !t.ends_with(":") || t.len() < 2 {
+        return .None
+    }
+    let lbl = t[0..(t.len() - 1)]
+    if lbl.starts_with("\"") {
+        if lbl.len() < 2 || !lbl.ends_with("\"") {
+            return .None
+        }
+        let i: u64 = 1
+        while i + 1 < lbl.len() {
+            if lbl.byte(i) == '"' {
+                return .None
+            }
+            i += 1
+        }
+        return .Some(lbl.clone())
+    }
+    let i: u64 = 0
+    while i < lbl.len() {
+        if !mba_is_ssa_ident_byte(lbl.byte(i)) {
+            return .None
+        }
+        i += 1
+    }
+    .Some(lbl.clone())
+}
+
+priv fn mba_fn_uses_ident_or_label(fn_lines: Vec<str>, name: str) -> bool {
+    for ln in fn_lines {
+        if mba_extract_block_label(ln) is .Some(lbl) {
+            if lbl.starts_with("\"") && lbl.ends_with("\"") && lbl.len() >= 2 {
+                if mba_unescape_ir_quoted(lbl[1..(lbl.len() - 1)].clone()) == name {
+                    return true
+                }
+            } else if lbl == name {
+                return true
+            }
+        }
+        let in_q = false
+        let i: u64 = 0
+        let n = ln.len()
+        while i < n {
+            let ch = ln.byte(i)
+            if !in_q && ch == ';' {
+                break
+            }
+            if !in_q && ch == '%' {
+                if i + 1 < n && ln.byte(i + 1) == '"' {
+                    let j = i + 2
+                    while j < n && ln.byte(j) != '"' {
+                        j += 1
+                    }
+                    if j < n {
+                        if mba_unescape_ir_quoted(ln[(i + 2)..j].clone()) == name {
+                            return true
+                        }
+                        i = j + 1
+                        continue
+                    }
+                } else {
+                    let j = i + 1
+                    while j < n && mba_is_ssa_ident_byte(ln.byte(j)) {
+                        j += 1
+                    }
+                    if j > i + 1 && ln[(i + 1)..j] == name {
+                        return true
+                    }
+                    i = j
+                    continue
+                }
+            }
+            if ch == '"' {
+                in_q = !in_q
+            }
+            i += 1
+        }
+    }
+    false
+}
+
+priv fn mba_is_all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let ch = s.byte(i)
+        if ch < '0' || ch > '9' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn mba_parse_u64_digits(s: str) -> u64 {
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        v = v * 10 + (s.byte(i) - '0').to_u64()
+        i += 1
+    }
+    v
+}
+
+priv fn mba_count_unnamed_entry_slot(hdr: str) -> u64 {
+    let at_pos = hdr.find("@") catch { NotFound => return 0 }
+    let in_q = false
+    let lp: u64 = 0
+    let i = at_pos + 1
+    let n = hdr.len()
+    while i < n {
+        let ch = hdr.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q && ch == '(' {
+            lp = i
+            break
+        }
+        i += 1
+    }
+    if lp == 0 {
+        return 0
+    }
+    let depth: u64 = 0
+    let rp: u64 = 0
+    in_q = false
+    i = lp
+    while i < n {
+        let ch = hdr.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q {
+            if ch == '(' {
+                depth += 1
+            } else if ch == ')' {
+                depth -= 1
+                if depth == 0 {
+                    rp = i
+                    break
+                }
+            }
+        }
+        i += 1
+    }
+    if rp <= lp + 1 {
+        return 0
+    }
+    let inner = hdr[(lp + 1)..rp]
+    let items: Vec<str> = []
+    let start: u64 = 0
+    let pd: u64 = 0
+    let bd: u64 = 0
+    let sd: u64 = 0
+    let ad: u64 = 0
+    in_q = false
+    i = 0
+    let m = inner.len()
+    while i < m {
+        let ch = inner.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q {
+            if ch == '(' {
+                pd += 1
+            } else if ch == ')' && pd > 0 {
+                pd -= 1
+            } else if ch == '{' {
+                bd += 1
+            } else if ch == '}' && bd > 0 {
+                bd -= 1
+            } else if ch == '[' {
+                sd += 1
+            } else if ch == ']' && sd > 0 {
+                sd -= 1
+            } else if ch == '<' {
+                ad += 1
+            } else if ch == '>' && ad > 0 {
+                ad -= 1
+            } else if ch == ',' && pd == 0 && bd == 0 && sd == 0 && ad == 0 {
+                items.push(inner[start..i].trim().clone())
+                start = i + 1
+            }
+        }
+        i += 1
+    }
+    items.push(inner[start..m].trim().clone())
+    let slot: u64 = 0
+    for raw_item in items {
+        let it = raw_item.trim()
+        if it.is_empty() || it == "..." {
+            continue
+        }
+        let last_sp: u64 = 0
+        let found_sp = false
+        let j = it.len()
+        in_q = false
+        while j > 0 {
+            j -= 1
+            let ch = it.byte(j)
+            if ch == '"' {
+                in_q = !in_q
+            } else if !in_q && (ch == ' ' || ch == '\t') {
+                last_sp = j
+                found_sp = true
+                break
+            }
+        }
+        if !found_sp {
+            slot += 1
+        } else {
+            let last_tok = it[(last_sp + 1)..it.len()]
+            if !last_tok.starts_with("%") {
+                slot += 1
+            } else if mba_is_all_digits(last_tok[1..last_tok.len()]) {
+                slot = mba_parse_u64_digits(last_tok[1..last_tok.len()]) + 1
+            }
+        }
+    }
+    slot
+}
+
+priv fn mba_is_alloca_instr(t: str) -> bool {
+    if t.starts_with("alloca ") || t.starts_with("alloca\t") {
+        return true
+    }
+    let in_q = false
+    let i: u64 = 0
+    let n = t.len()
+    while i < n {
+        let ch = t.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q && ch == '=' {
+            let rhs = t[(i + 1)..n].trim()
+            return rhs.starts_with("alloca ") || rhs.starts_with("alloca\t")
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn mba_is_phi_start_line(ct: str) -> bool {
+    if ct.starts_with("phi ") || ct.starts_with("phi\t") {
+        return true
+    }
+    let in_q = false
+    let i: u64 = 0
+    let n = ct.len()
+    while i < n {
+        let ch = ct.byte(i)
+        if ch == '"' {
+            in_q = !in_q
+        } else if !in_q && ch == '=' {
+            let rhs = ct[(i + 1)..n].trim()
+            return rhs.starts_with("phi ") || rhs.starts_with("phi\t")
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn mba_phi_label_matches(tok: str, old_lbl: str, entry_is_unnamed: bool) -> bool {
+    if !tok.starts_with("%") {
+        return false
+    }
+    let body = tok[1..tok.len()]
+    if entry_is_unnamed {
+        return body == old_lbl
+    }
+    let old_is_quoted = old_lbl.starts_with("\"") && old_lbl.ends_with("\"") && old_lbl.len() >= 2
+    let old_norm = if old_is_quoted { mba_unescape_ir_quoted(old_lbl[1..(old_lbl.len() - 1)].clone()) } else { old_lbl.clone() }
+    if body.starts_with("\"") && body.ends_with("\"") && body.len() >= 2 {
+        return mba_unescape_ir_quoted(body[1..(body.len() - 1)].clone()) == old_norm
+    }
+    if old_is_quoted && mba_is_all_digits(old_norm) {
+        return false
+    }
+    body == old_norm
+}
+
+priv fn replace_phi_pred_label_stateful(
+    line: str,
+    old_lbl: str,
+    entry_is_unnamed: bool,
+    new_lbl: str,
+    mut bracket_depth: u64,
+    mut brace_depth: u64,
+    mut paren_depth: u64,
+    mut angle_depth: u64,
+    mut expect_pred: bool,
+) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = line.len()
+    let in_q = false
+    while i < n {
+        let ch = line.byte(i)
+        if !in_q && ch == ';' {
+            out.push_str(line[i..n])
+            break
+        }
+        if !in_q {
+            if ch == '[' {
+                bracket_depth += 1
+                if bracket_depth == 1 && brace_depth == 0 && paren_depth == 0 && angle_depth == 0 {
+                    expect_pred = false
+                }
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == ']' {
+                if bracket_depth > 0 {
+                    bracket_depth -= 1
+                }
+                if bracket_depth == 0 {
+                    expect_pred = false
+                }
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '{' {
+                brace_depth += 1
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '}' {
+                if brace_depth > 0 {
+                    brace_depth -= 1
+                }
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '(' {
+                paren_depth += 1
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == ')' {
+                if paren_depth > 0 {
+                    paren_depth -= 1
+                }
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '<' {
+                angle_depth += 1
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if ch == '>' {
+                if angle_depth > 0 {
+                    angle_depth -= 1
+                }
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if bracket_depth == 1 && brace_depth == 0 && paren_depth == 0 && angle_depth == 0 && ch == ',' {
+                expect_pred = true
+                out.push_byte(ch)
+                i += 1
+                continue
+            }
+            if bracket_depth == 1 && brace_depth == 0 && paren_depth == 0 && angle_depth == 0 && expect_pred && ch == '%' {
+                let end_i = i + 1
+                if end_i < n && line.byte(end_i) == '"' {
+                    end_i += 1
+                    while end_i < n && line.byte(end_i) != '"' {
+                        end_i += 1
+                    }
+                    if end_i < n {
+                        end_i += 1
+                    }
+                } else {
+                    while end_i < n && mba_is_ssa_ident_byte(line.byte(end_i)) {
+                        end_i += 1
+                    }
+                }
+                let tok = line[i..end_i]
+                if mba_phi_label_matches(tok, old_lbl, entry_is_unnamed) {
+                    out.push_str("%${new_lbl}")
+                } else {
+                    out.push_str(tok)
+                }
+                expect_pred = false
+                i = end_i
+                continue
+            }
+        }
+        if ch == '"' {
+            in_q = !in_q
+        }
+        out.push_byte(ch)
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => line.clone() }
+}
+
+priv fn ensure_unflattened_rtk_guard(move fn_lines: Vec<str>, rtk: RtkTable) -> Vec<str> {
+    if fn_lines.len() < 3 {
+        return fn_lines
+    }
+    let init1_stmt = "call void @_curdle_rtk_init_${rtk.tag}()"
+    let init2_stmt = "call void @_curdle_rtk2_init_${rtk.tag}()"
+    for ln in fn_lines {
+        let ct = mba_strip_comment_trim(ln)
+        if ct == init1_stmt || ct == init2_stmt {
+            return fn_lines
+        }
+    }
+    let last_idx = fn_lines.len() - 1
+    let first_body: u64 = 1
+    while first_body < last_idx {
+        let bt = mba_strip_comment_trim(fn_lines[first_body])
+        if bt.is_empty() {
+            first_body += 1
+            continue
+        }
+        break
+    }
+    if first_body >= last_idx {
+        return fn_lines
+    }
+    let entry_lbl = ""
+    let entry_is_unnamed = false
+    let split_idx: u64 = first_body
+    if mba_extract_block_label(fn_lines[first_body]) is .Some(lbl) {
+        entry_is_unnamed = mba_is_all_digits(lbl)
+        entry_lbl = lbl
+        split_idx = first_body + 1
+    } else {
+        entry_lbl = "${mba_count_unnamed_entry_slot(fn_lines[0])}"
+        entry_is_unnamed = true
+        split_idx = first_body
+    }
+    while split_idx < last_idx {
+        let t = mba_strip_comment_trim(fn_lines[split_idx])
+        if t.is_empty() || mba_is_alloca_instr(t) {
+            split_idx += 1
+            continue
+        }
+        break
+    }
+    if split_idx >= last_idx || mba_extract_block_label(fn_lines[split_idx]) is .Some(_) {
+        return fn_lines
+    }
+    let sfx = ""
+    let sfx_n: u64 = 0
+    while true {
+        let c_rdy = "curdle_mrdy${sfx}"
+        let c_need = "curdle_mneed${sfx}"
+        let c_lazy = "curdle_mlazy${sfx}"
+        let c_ready = "curdle_mready${sfx}"
+        if !mba_fn_uses_ident_or_label(fn_lines, c_rdy) && !mba_fn_uses_ident_or_label(fn_lines, c_need) && !mba_fn_uses_ident_or_label(fn_lines, c_lazy) && !mba_fn_uses_ident_or_label(fn_lines, c_ready) {
+            break
+        }
+        sfx = "_${sfx_n}"
+        sfx_n += 1
+    }
+    let rdy_name = "curdle_mrdy${sfx}"
+    let need_name = "curdle_mneed${sfx}"
+    let lazy_lbl = "curdle_mlazy${sfx}"
+    let ready_lbl = "curdle_mready${sfx}"
+    let res: Vec<str> = []
+    let i: u64 = 0
+    while i < split_idx {
+        res.push(fn_lines[i].clone())
+        i += 1
+    }
+    res.push("  %${rdy_name} = load atomic i8, ptr @_curdle_rtk_ready_${rtk.tag} acquire, align 1")
+    res.push("  %${need_name} = icmp ne i8 %${rdy_name}, 2")
+    res.push("  br i1 %${need_name}, label %${lazy_lbl}, label %${ready_lbl}")
+    res.push("${lazy_lbl}:")
+    res.push("  call void @_curdle_rtk_init_${rtk.tag}()")
+    res.push("  br label %${ready_lbl}")
+    res.push("${ready_lbl}:")
+    let in_phi = false
+    let prev_comma = false
+    let bracket_depth: u64 = 0
+    let brace_depth: u64 = 0
+    let paren_depth: u64 = 0
+    let angle_depth: u64 = 0
+    let expect_pred = false
+    while i < fn_lines.len() {
+        let cur = fn_lines[i]
+        let ct = mba_strip_comment_trim(cur)
+        if mba_is_phi_start_line(ct) {
+            bracket_depth = 0
+            brace_depth = 0
+            paren_depth = 0
+            angle_depth = 0
+            expect_pred = false
+            res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut bracket_depth, mut brace_depth, mut paren_depth, mut angle_depth, mut expect_pred))
+            in_phi = true
+            prev_comma = ct.ends_with(",")
+        } else if in_phi {
+            if ct.is_empty() {
+                res.push(cur.clone())
+            } else if bracket_depth > 0 || brace_depth > 0 || paren_depth > 0 || angle_depth > 0 || prev_comma || ct.starts_with("[") || ct.starts_with(",") {
+                res.push(replace_phi_pred_label_stateful(cur, entry_lbl, entry_is_unnamed, ready_lbl, mut bracket_depth, mut brace_depth, mut paren_depth, mut angle_depth, mut expect_pred))
+                prev_comma = ct.ends_with(",")
+            } else {
+                in_phi = false
+                prev_comma = false
+                bracket_depth = 0
+                brace_depth = 0
+                paren_depth = 0
+                angle_depth = 0
+                expect_pred = false
+                res.push(cur.clone())
+            }
+        } else {
+            res.push(cur.clone())
+        }
+        i += 1
+    }
+    res
 }
 
 test "hides arithmetic, overflow, store, and return constants and handles nuw nsw" {

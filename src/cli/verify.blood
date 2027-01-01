@@ -193,7 +193,7 @@ priv fn is_timeout_io_error(err: std.sys.IoError) -> bool {
 }
 
 priv fn is_verify_reserved_flag(s: str) -> bool {
-    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--anti-debug" || s == "--vm" || s == "--protect" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
+    s == "--" || s == "--preset" || s == "--rename-pub" || s == "--anti-debug" || s == "--vm" || s == "--vm-isa" || s == "--protect" || s == "--tiny" || s == "--cc" || s == "--seed" || s == "--seeds" || s == "--timeout" || s == "--case" || s == "--strict-stderr" || s == "--json"
 }
 
 pub fn parse_case_args(raw: str) -> Vec<str> {
@@ -280,6 +280,17 @@ priv fn cmd_verify(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Clock, std.s
             cfg.rename_pub = true
         } else if a == "--anti-debug" {
             cfg.anti_debug = true
+        } else if a == "--vm-isa" {
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                std.sys.Stdio.eprintln("curdle verify: --vm-isa requires a value (auto, reg, stack)")
+                return 1
+            }
+            i += 1
+            let .Some(vi) = parse_vm_isa(args[i]) else {
+                std.sys.Stdio.eprintln("curdle verify: unknown --vm-isa '${args[i]}' (expected: auto, reg, stack)")
+                return 1
+            }
+            cfg.vm_isa = vi
         } else if a == "--vm" {
             if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
                 std.sys.Stdio.eprintln("curdle verify: --vm requires a valid target name")

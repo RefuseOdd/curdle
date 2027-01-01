@@ -229,30 +229,16 @@ priv fn emit_vm_rk_advance(
     rk_mode: u64,
 ) -> str {
     let dst = "%${pfx}_rkn"
-    if rk_mode == 1 {
-        out.push("  %${pfx}_rks = lshr i64 ${rk_cur}, %vm_rshrk")
-        out.push("  %${pfx}_rkt = xor i64 ${rk_cur}, %${pfx}_rks")
-        out.push("  %${pfx}_rkm = mul i64 %${pfx}_rkt, %vm_kst")
-        out.push("  ${dst} = add i64 %${pfx}_rkm, ${op_reg}")
-        return dst
+    let tpl = if rk_mode == 1 {
+        "  %T_rks = lshr i64 ~R, %vm_rshrk\n  %T_rkt = xor i64 ~R, %T_rks\n  %T_rkm = mul i64 %T_rkt, %vm_kst\n  %T_rkn = add i64 %T_rkm, ~O"
+    } else if rk_mode == 2 {
+        "  %T_rka = add i64 ~R, %vm_ks\n  %T_rkt = mul i64 %T_rka, %vm_kst\n  %T_rks = lshr i64 %T_rkt, %vm_rshrk\n  %T_rku = xor i64 %T_rkt, %T_rks\n  %T_rkn = xor i64 %T_rku, ~O"
+    } else if rk_mode == 3 {
+        "  %T_rkt = xor i64 ~R, ~O\n  %T_rkm = mul i64 %T_rkt, %vm_kst\n  %T_rks = lshr i64 %T_rkt, %vm_rshrk\n  %T_rkn = xor i64 %T_rkm, %T_rks"
+    } else {
+        "  %T_rkm = mul i64 ~R, %vm_kst\n  %T_rkn = xor i64 %T_rkm, ~O"
     }
-    if rk_mode == 2 {
-        out.push("  %${pfx}_rka = add i64 ${rk_cur}, %vm_ks")
-        out.push("  %${pfx}_rkt = mul i64 %${pfx}_rka, %vm_kst")
-        out.push("  %${pfx}_rks = lshr i64 %${pfx}_rkt, %vm_rshrk")
-        out.push("  %${pfx}_rku = xor i64 %${pfx}_rkt, %${pfx}_rks")
-        out.push("  ${dst} = xor i64 %${pfx}_rku, ${op_reg}")
-        return dst
-    }
-    if rk_mode == 3 {
-        out.push("  %${pfx}_rkt = xor i64 ${rk_cur}, ${op_reg}")
-        out.push("  %${pfx}_rkm = mul i64 %${pfx}_rkt, %vm_kst")
-        out.push("  %${pfx}_rks = lshr i64 %${pfx}_rkt, %vm_rshrk")
-        out.push("  ${dst} = xor i64 %${pfx}_rkm, %${pfx}_rks")
-        return dst
-    }
-    out.push("  %${pfx}_rkm = mul i64 ${rk_cur}, %vm_kst")
-    out.push("  ${dst} = xor i64 %${pfx}_rkm, ${op_reg}")
+    vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~R", rk_cur).replace("~O", op_reg))
     dst
 }
 
@@ -270,11 +256,8 @@ priv fn emit_vm_threaded_dispatch(
     fn_name: str,
 ) {
     let site_salt = (vm_derive_u64(seed, fn_name, "dt:${site_id}") | 1).to_i64()
-    out.push("  %${t}_pcr = load i64, ptr %vm_pc, align 8")
-    out.push("  %${t}_pc = call i64 asm sideeffect \"\", \"=r,0\"(i64 %${t}_pcr)")
-    out.push("  %${t}_pcn = add i64 %${t}_pc, 1")
-    out.push("  store i64 %${t}_pcn, ptr %vm_pc, align 8")
-    out.push("  %${t}_base = shl i64 %${t}_pc, 2")
+    let pre = "  %T_pcr = load i64, ptr %vm_pc, align 8\n  %T_pc = call i64 asm sideeffect \"\", \"=r,0\"(i64 %T_pcr)\n  %T_pcn = add i64 %T_pc, 1\n  store i64 %T_pcn, ptr %vm_pc, align 8\n  %T_base = shl i64 %T_pc, 2"
+    vm_push_lines(mut out, pre.replace("%T", "%${t}"))
 
     let order_mode = vm_derive_u64(seed, fn_name, "dtord:${site_id}") % 4
     let load_order: Vec<u64> = if order_mode == 1 {
@@ -288,12 +271,11 @@ priv fn emit_vm_threaded_dispatch(
     }
     for lane in load_order {
         if lane == 0 {
-            out.push("  %${t}_p0 = getelementptr inbounds [${num_words} x i64], ptr ${bc_sym}, i64 0, i64 %${t}_base")
-            out.push("  %${t}_ew0 = load i64, ptr %${t}_p0, align 8")
+            let l0 = "  %T_p0 = getelementptr inbounds [~N x i64], ptr ~B, i64 0, i64 %T_base\n  %T_ew0 = load i64, ptr %T_p0, align 8"
+            vm_push_lines(mut out, l0.replace("%T", "%${t}").replace("~N", "${num_words}").replace("~B", bc_sym))
         } else {
-            out.push("  %${t}_b${lane} = or i64 %${t}_base, ${lane}")
-            out.push("  %${t}_p${lane} = getelementptr inbounds [${num_words} x i64], ptr ${bc_sym}, i64 0, i64 %${t}_b${lane}")
-            out.push("  %${t}_ew${lane} = load i64, ptr %${t}_p${lane}, align 8")
+            let ln_t = "  %T_b~L = or i64 %T_base, ~L\n  %T_p~L = getelementptr inbounds [~N x i64], ptr ~B, i64 0, i64 %T_b~L\n  %T_ew~L = load i64, ptr %T_p~L, align 8"
+            vm_push_lines(mut out, ln_t.replace("%T", "%${t}").replace("~L", "${lane}").replace("~N", "${num_words}").replace("~B", bc_sym))
         }
     }
 
@@ -302,58 +284,149 @@ priv fn emit_vm_threaded_dispatch(
     let ew_w2 = "%${t}_ew${slot_perm[2]}"
     let ew_w3 = "%${t}_ew${slot_perm[3]}"
 
-    out.push("  %${t}_rkc = load i64, ptr %vm_rk, align 8")
-    out.push("  %${t}_pm = mul i64 %${t}_pc, %vm_km")
-    out.push("  %${t}_x0a = add i64 %${t}_pm, %vm_ks")
-    out.push("  %${t}_x0 = xor i64 %${t}_x0a, %${t}_rkc")
-    out.push("  %${t}_s0 = lshr i64 %${t}_x0, %vm_rsh")
-    out.push("  %${t}_y0 = xor i64 %${t}_x0, %${t}_s0")
-    out.push("  %${t}_k0 = mul i64 %${t}_y0, %vm_kx")
-    out.push("  %${t}_opr = xor i64 ${ew_op}, %${t}_k0")
-    out.push("  %${t}_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %${t}_opr)")
+    let mid0 = "  %T_rkc = load i64, ptr %vm_rk, align 8\n  %T_pm = mul i64 %T_pc, %vm_km\n  %T_x0a = add i64 %T_pm, %vm_ks\n  %T_x0 = xor i64 %T_x0a, %T_rkc\n  %T_s0 = lshr i64 %T_x0, %vm_rsh\n  %T_y0 = xor i64 %T_x0, %T_s0\n  %T_k0 = mul i64 %T_y0, %vm_kx\n  %T_opr = xor i64 ~E0, %T_k0\n  %T_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %T_opr)"
+    vm_push_lines(mut out, mid0.replace("%T", "%${t}").replace("~E0", ew_op))
 
     let rkn = emit_vm_rk_advance(mut out, t, "%${t}_rkc", "%${t}_op", rk_mode)
-    out.push("  store i64 ${rkn}, ptr %vm_rk, align 8")
 
-    out.push("  %${t}_x1a = add i64 %${t}_x0, %vm_kl")
-    out.push("  %${t}_x1 = xor i64 %${t}_x1a, %${t}_op")
-    out.push("  %${t}_s1 = lshr i64 %${t}_x1, %vm_rsh")
-    out.push("  %${t}_y1 = xor i64 %${t}_x1, %${t}_s1")
-    out.push("  %${t}_k1 = mul i64 %${t}_y1, %vm_kx")
-    out.push("  %${t}_w1 = xor i64 ${ew_w1}, %${t}_k1")
-    out.push("  store i64 %${t}_w1, ptr %vm_w1, align 8")
+    let mid1 = "  store i64 ~RK, ptr %vm_rk, align 8\n  %T_x1a = add i64 %T_x0, %vm_kl\n  %T_x1 = xor i64 %T_x1a, %T_op\n  %T_s1 = lshr i64 %T_x1, %vm_rsh\n  %T_y1 = xor i64 %T_x1, %T_s1\n  %T_k1 = mul i64 %T_y1, %vm_kx\n  %T_w1 = xor i64 ~E1, %T_k1\n  store i64 %T_w1, ptr %vm_w1, align 8\n  %T_x2a = add i64 %T_x1, %vm_kl\n  %T_x2 = xor i64 %T_x2a, %T_op\n  %T_s2 = lshr i64 %T_x2, %vm_rsh\n  %T_y2 = xor i64 %T_x2, %T_s2\n  %T_k2 = mul i64 %T_y2, %vm_kx\n  %T_w2 = xor i64 ~E2, %T_k2\n  store i64 %T_w2, ptr %vm_w2, align 8\n  %T_x3a = add i64 %T_x2, %vm_kl\n  %T_x3 = xor i64 %T_x3a, %T_op\n  %T_s3 = lshr i64 %T_x3, %vm_rsh\n  %T_y3 = xor i64 %T_x3, %T_s3\n  %T_k3 = mul i64 %T_y3, %vm_kx\n  %T_w3 = xor i64 ~E3, %T_k3\n  store i64 %T_w3, ptr %vm_w3, align 8\n  %T_oob = icmp uge i64 %T_op, 63\n  %T_idx = select i1 %T_oob, i64 63, i64 %T_op\n  %T_htp = getelementptr inbounds [64 x i64], ptr ~H, i64 0, i64 %T_idx\n  %T_hte = load i64, ptr %T_htp, align 8\n  %T_htm = mul i64 %T_idx, %vm_hts\n  %T_sz = mul i64 %vm_zp, ~S"
+    vm_push_lines(mut out, mid1.replace("%T", "%${t}").replace("~RK", rkn).replace("~E1", ew_w1).replace("~E2", ew_w2).replace("~E3", ew_w3).replace("~H", ht_sym).replace("~S", "${site_salt}"))
 
-    out.push("  %${t}_x2a = add i64 %${t}_x1, %vm_kl")
-    out.push("  %${t}_x2 = xor i64 %${t}_x2a, %${t}_op")
-    out.push("  %${t}_s2 = lshr i64 %${t}_x2, %vm_rsh")
-    out.push("  %${t}_y2 = xor i64 %${t}_x2, %${t}_s2")
-    out.push("  %${t}_k2 = mul i64 %${t}_y2, %vm_kx")
-    out.push("  %${t}_w2 = xor i64 ${ew_w2}, %${t}_k2")
-    out.push("  store i64 %${t}_w2, ptr %vm_w2, align 8")
-
-    out.push("  %${t}_x3a = add i64 %${t}_x2, %vm_kl")
-    out.push("  %${t}_x3 = xor i64 %${t}_x3a, %${t}_op")
-    out.push("  %${t}_s3 = lshr i64 %${t}_x3, %vm_rsh")
-    out.push("  %${t}_y3 = xor i64 %${t}_x3, %${t}_s3")
-    out.push("  %${t}_k3 = mul i64 %${t}_y3, %vm_kx")
-    out.push("  %${t}_w3 = xor i64 ${ew_w3}, %${t}_k3")
-    out.push("  store i64 %${t}_w3, ptr %vm_w3, align 8")
-
-    out.push("  %${t}_oob = icmp uge i64 %${t}_op, 63")
-    out.push("  %${t}_idx = select i1 %${t}_oob, i64 63, i64 %${t}_op")
-    out.push("  %${t}_htp = getelementptr inbounds [64 x i64], ptr ${ht_sym}, i64 0, i64 %${t}_idx")
-    out.push("  %${t}_hte = load i64, ptr %${t}_htp, align 8")
-    out.push("  %${t}_htm = mul i64 %${t}_idx, %vm_hts")
-    out.push("  %${t}_sz = mul i64 %vm_zp, ${site_salt}")
-    if (site_id & 1) == 0 {
-        out.push("  %${t}_htk = xor i64 %vm_htk, %${t}_htm")
-        out.push("  %${t}_htd0 = xor i64 %${t}_hte, %${t}_htk")
-        out.push("  %${t}_htd = xor i64 %${t}_htd0, %${t}_sz")
+    let tail = if (site_id & 1) == 0 {
+        "  %T_htk = xor i64 %vm_htk, %T_htm\n  %T_htd0 = xor i64 %T_hte, %T_htk\n  %T_htd = xor i64 %T_htd0, %T_sz\n  %T_ptr = inttoptr i64 %T_htd to ptr\n  indirectbr ptr %T_ptr, [ ~I ]"
     } else {
-        out.push("  %${t}_htd0 = xor i64 %${t}_hte, %vm_htk")
-        out.push("  %${t}_htd1 = xor i64 %${t}_htd0, %${t}_htm")
-        out.push("  %${t}_htd = add i64 %${t}_htd1, %${t}_sz")
+        "  %T_htd0 = xor i64 %T_hte, %vm_htk\n  %T_htd1 = xor i64 %T_htd0, %T_htm\n  %T_htd = add i64 %T_htd1, %T_sz\n  %T_ptr = inttoptr i64 %T_htd to ptr\n  indirectbr ptr %T_ptr, [ ~I ]"
     }
-    out.push("  %${t}_ptr = inttoptr i64 %${t}_htd to ptr")
-    out.push("  indirectbr ptr %${t}_ptr, [ ${indbr_targets_csv} ]")
+    vm_push_lines(mut out, tail.replace("%T", "%${t}").replace("~I", indbr_targets_csv))
+}
+
+priv fn vm_clean_and_rename_header(header: str, params: Vec<VmParam>) -> str {
+    let clean_hdr = strip_pure_mem_attrs(header)
+    let hdr_at = clean_hdr.find("@") catch { NotFound => 0 }
+    let hdr_lp = clean_hdr.find_from("(", hdr_at) catch { NotFound => 0 }
+    let hdr_rp = vm_find_matching_paren(clean_hdr, hdr_lp) ?? 0
+    if hdr_lp > 0 && hdr_rp > hdr_lp && !params.is_empty() {
+        let p_slice = clean_hdr[(hdr_lp + 1)..hdr_rp].clone()
+        let p_items = p_slice.split(",")
+        let new_items: Vec<str> = []
+        let ri: u64 = 0
+        while ri < p_items.len() {
+            if ri < params.len() {
+                new_items.push(replace_ssa_reg_in_rhs(p_items[ri].trim(), params[ri].reg, "%_cvm_arg_${ri}"))
+            } else {
+                new_items.push(p_items[ri].trim().clone())
+            }
+            ri += 1
+        }
+        let p_mid = std.text.join(new_items, ", ")
+        clean_hdr = "${clean_hdr[0..(hdr_lp + 1)]}${p_mid}${clean_hdr[hdr_rp..clean_hdr.len()]}"
+    }
+    let new_rp = vm_find_matching_paren(clean_hdr, hdr_lp) ?? hdr_rp
+    vm_ensure_noinline_header(clean_hdr, new_rp)
+}
+
+priv fn vm_push_lines(mut out: Vec<str>, txt: str) {
+    for ln in txt.lines() {
+        out.push(ln.clone())
+    }
+}
+
+priv fn emit_vm_chk_fn(mut out: Vec<str>, chk_sym: str) {
+    let tpl = "define internal fastcc i64 ~C(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {\nentry:\n  %ip = alloca i64, align 8\n  %ap = alloca i64, align 8\n  store i64 0, ptr %ip, align 8\n  store i64 %iv, ptr %ap, align 8\n  br label %loop\nloop:\n  %i = load i64, ptr %ip, align 8\n  %done = icmp uge i64 %i, %n\n  br i1 %done, label %exit, label %body\nbody:\n  %wp = getelementptr inbounds i64, ptr %p, i64 %i\n  %wv = load i64, ptr %wp, align 8\n  %a0 = load i64, ptr %ap, align 8\n  %x0 = xor i64 %a0, %wv\n  %xs = lshr i64 %x0, 29\n  %x1 = xor i64 %x0, %xs\n  %a1 = mul i64 %x1, %m\n  %as = lshr i64 %a1, 33\n  %a2 = xor i64 %a1, %as\n  store i64 %a2, ptr %ap, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %ip, align 8\n  br label %loop\nexit:\n  %res = load i64, ptr %ap, align 8\n  ret i64 %res\n}"
+    vm_push_lines(mut out, tpl.replace("~C", chk_sym))
+}
+
+priv fn emit_vm_ht_init_fn(
+    mut out: Vec<str>,
+    init_sym: str,
+    fn_name: str,
+    ht_sym: str,
+    ht_lbls: Vec<str>,
+    ht_key: u64,
+    ht_stride: u64,
+    seed: str,
+    rtk: RtkTable,
+    fill_tag: str,
+) {
+    out.push("define internal void ${init_sym}() optnone noinline {")
+    out.push("entry:")
+    emit_vm_hidden_i64_b1(mut out, "%ht_k", ht_key, seed, fn_name, 16, rtk)
+    emit_vm_hidden_i64_b1(mut out, "%ht_s", ht_stride, seed, fn_name, 17, rtk)
+    let fill_ord: Vec<u64> = []
+    let foi: u64 = 0
+    while foi < 64 {
+        fill_ord.push(foi)
+        foi += 1
+    }
+    let fk_sh = fill_ord.len()
+    while fk_sh > 1 {
+        fk_sh -= 1
+        let fr = vm_derive_u64(seed, fn_name, "${fill_tag}:${fk_sh}") % (fk_sh + 1)
+        let ftmp = fill_ord[fk_sh]
+        fill_ord[fk_sh] = fill_ord[fr]
+        fill_ord[fr] = ftmp
+    }
+    for si_ht in fill_ord {
+        out.push("  %ha_${si_ht} = ptrtoint ptr blockaddress(@${fn_name}, %${ht_lbls[si_ht]}) to i64")
+        out.push("  %hm_${si_ht} = mul i64 ${si_ht}, %ht_s")
+        out.push("  %hk_${si_ht} = xor i64 %ht_k, %hm_${si_ht}")
+        out.push("  %he_${si_ht} = xor i64 %ha_${si_ht}, %hk_${si_ht}")
+        out.push("  %hp_${si_ht} = getelementptr inbounds [64 x i64], ptr ${ht_sym}, i64 0, i64 ${si_ht}")
+        out.push("  store i64 %he_${si_ht}, ptr %hp_${si_ht}, align 8")
+    }
+    out.push("  ret void")
+    out.push("}")
+}
+
+priv fn vm_shuffle_handler_blocks(
+    move out: Vec<str>,
+    h_start: u64,
+    seed: str,
+    fn_name: str,
+    blk_tag: str,
+) -> Vec<str> {
+    let blocks: Vec<Vec<str>> = []
+    let cur_blk: Vec<str> = []
+    let hi_s = h_start
+    while hi_s < out.len() {
+        let ln = out[hi_s]
+        if !ln.starts_with(" ") && !ln.starts_with("\t") && ln.trim().ends_with(":") {
+            if !cur_blk.is_empty() {
+                blocks.push(cur_blk)
+                cur_blk = []
+            }
+        }
+        cur_blk.push(ln.clone())
+        hi_s += 1
+    }
+    if !cur_blk.is_empty() {
+        blocks.push(cur_blk)
+    }
+    let blk_ord: Vec<u64> = []
+    let boi: u64 = 0
+    while boi < blocks.len() {
+        blk_ord.push(boi)
+        boi += 1
+    }
+    let bk_sh = blk_ord.len()
+    while bk_sh > 1 {
+        bk_sh -= 1
+        let br = vm_derive_u64(seed, fn_name, "${blk_tag}:${bk_sh}") % (bk_sh + 1)
+        let btmp = blk_ord[bk_sh]
+        blk_ord[bk_sh] = blk_ord[br]
+        blk_ord[br] = btmp
+    }
+    let final_out: Vec<str> = []
+    let fi_o: u64 = 0
+    while fi_o < h_start {
+        final_out.push(out[fi_o].clone())
+        fi_o += 1
+    }
+    for bidx in blk_ord {
+        for bln in blocks[bidx] {
+            final_out.push(bln.clone())
+        }
+    }
+    final_out.push("}")
+    final_out
 }

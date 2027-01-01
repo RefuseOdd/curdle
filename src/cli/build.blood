@@ -25,6 +25,17 @@ priv fn cmd_build(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sys.
             cfg.rename_pub = true
         } else if a == "--anti-debug" {
             cfg.anti_debug = true
+        } else if a == "--vm-isa" {
+            if i + 1 >= args.len() {
+                std.sys.Stdio.eprintln("curdle build: --vm-isa requires a value (auto, reg, stack)")
+                return 1
+            }
+            i += 1
+            let .Some(vi) = parse_vm_isa(args[i]) else {
+                std.sys.Stdio.eprintln("curdle build: unknown --vm-isa '${args[i]}' (expected: auto, reg, stack)")
+                return 1
+            }
+            cfg.vm_isa = vi
         } else if a == "--vm" {
             if i + 1 >= args.len() || !is_valid_fn_target(args[i + 1]) {
                 std.sys.Stdio.eprintln("curdle build: --vm requires a valid target name")
