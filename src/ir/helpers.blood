@@ -109,12 +109,6 @@ priv fn strip_balanced_memory_attrs(line: str) -> str {
             continue
         }
         if in_str {
-            if b == '\\' && i + 1 < n {
-                out.push_byte(b)
-                out.push_byte(line.byte(i + 1))
-                i += 2
-                continue
-            }
             out.push_byte(b)
             i += 1
             continue
@@ -172,12 +166,6 @@ priv fn strip_word_attr_outside_quotes(line: str, word: str) -> str {
             continue
         }
         if in_str {
-            if b == '\\' && i + 1 < n {
-                out.push_byte(b)
-                out.push_byte(line.byte(i + 1))
-                i += 2
-                continue
-            }
             out.push_byte(b)
             i += 1
             continue

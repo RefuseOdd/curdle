@@ -63,10 +63,6 @@ priv fn strip_ir_line_comment(line: str) -> str {
             continue
         }
         if in_str {
-            if b == '\\' && i + 1 < n {
-                i += 2
-                continue
-            }
             i += 1
             continue
         }

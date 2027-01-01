@@ -337,7 +337,7 @@ priv fn flatten_ir_function(
         u += 1
     }
 
-    let can_indbr = bb_labels.len() <= 10
+    let can_indbr = bb_labels.len() <= 12
         && !fn_name.contains("\"")
         && !line_contains_word_outside_quotes(header, "comdat")
         && !line_contains_word_outside_quotes(header, "available_externally")
@@ -500,11 +500,12 @@ priv fn flatten_ir_function(
         ei += 1
     }
     let disp_salt = derive_u64_mask(seed, fn_name, 0x6473) | 1
-    let disp_exp64 = rtk.vals[5].wrapping_mul(disp_salt)
-    let disp_exp32 = (disp_exp64 & 0xffffffff).to_i32()
+    let disp_salt2 = derive_u64_mask(seed, fn_name, 0x6474) | 1
+    let disp_exp_sw = rtk.vals[5].wrapping_mul(disp_salt) ^ rtk.vals2[0].wrapping_mul(disp_salt2)
+    let disp_exp32 = (disp_exp_sw & 0xffffffff).to_i32()
     let cff_site: u64 = 0
-    out.push("  %curdle_rdy = load i8, ptr @_curdle_rtk2_ready_${rtk.tag}, align 1")
-    out.push("  %curdle_need = icmp eq i8 %curdle_rdy, 0")
+    out.push("  %curdle_rdy = load atomic i8, ptr @_curdle_rtk2_ready_${rtk.tag} acquire, align 1")
+    out.push("  %curdle_need = icmp ne i8 %curdle_rdy, 2")
     out.push("  br i1 %curdle_need, label %curdle_lazy_init, label %curdle_ready")
     out.push("curdle_lazy_init:")
     out.push("  call void @_curdle_rtk2_init_${rtk.tag}()")
@@ -537,11 +538,13 @@ priv fn flatten_ir_function(
         out.push("  %curdle_stih = lshr i64 %curdle_stxi, 32")
         out.push("  %curdle_sti = trunc i64 %curdle_stih to i32")
         out.push("  %curdle_edk = trunc i64 %curdle_edk64 to i32")
-        out.push("  %curdle_ifp = getelementptr inbounds [8 x i64], ptr @_curdle_rta_${rtk.tag}, i64 0, i64 ${rta_idx}")
-        out.push("  %curdle_ifv = load i64, ptr %curdle_ifp, align 8")
-        out.push("  %curdle_ifd = xor i64 %curdle_ifv, %curdle_ifexp")
         out.push("  %curdle_drkm = mul i64 %curdle_kb1b, ${disp_salt.to_i64()}")
         out.push("  %curdle_drz0 = sub i64 %curdle_drkm, ${disp_b1_exp.to_i64()}")
+        out.push("  %curdle_if_i0 = add i64 %curdle_drz0, ${rta_idx}")
+        out.push("  %curdle_if_idx = and i64 %curdle_if_i0, 7")
+        out.push("  %curdle_ifp = getelementptr inbounds [8 x i64], ptr @_curdle_rta_${rtk.tag}, i64 0, i64 %curdle_if_idx")
+        out.push("  %curdle_ifv = load volatile i64, ptr %curdle_ifp, align 8")
+        out.push("  %curdle_ifd = xor i64 %curdle_ifv, %curdle_ifexp")
         out.push("  %curdle_drz64 = or i64 %curdle_drz0, %curdle_ifd")
         out.push("  %curdle_drz_hi = lshr i64 %curdle_drz64, 32")
         out.push("  %curdle_drz_f = or i64 %curdle_drz64, %curdle_drz_hi")
@@ -561,7 +564,10 @@ priv fn flatten_ir_function(
         out.push("curdle_disp:")
         out.push("  %curdle_st_raw = load i32, ptr %curdle_st_slot, align 4")
         emit_rtk_load(mut out, rtk, 5, "%curdle_drk", "curdle_drk")
-        out.push("  %curdle_drkm = mul i64 %curdle_drk, ${disp_salt.to_i64()}")
+        emit_rtk2_load(mut out, rtk, 0, "%curdle_drk2", "curdle_drk2")
+        out.push("  %curdle_drkm1 = mul i64 %curdle_drk, ${disp_salt.to_i64()}")
+        out.push("  %curdle_drkm2 = mul i64 %curdle_drk2, ${disp_salt2.to_i64()}")
+        out.push("  %curdle_drkm = xor i64 %curdle_drkm1, %curdle_drkm2")
         out.push("  %curdle_drkt = trunc i64 %curdle_drkm to i32")
         out.push("  %curdle_drz = sub i32 %curdle_drkt, ${disp_exp32}")
         out.push("  %curdle_st = add i32 %curdle_st_raw, %curdle_drz")
@@ -859,13 +865,16 @@ priv fn flatten_ir_function(
                 let ti: u64 = 0
                 while ti < tramp_lbls.len() {
                     let b_mask = if can_indbr { derive_u64_mask(seed, fn_name, 0x770000 + this_sw * 1024 + ti) & 0xffffffff } else { 0 }
-                    let sw_k = if can_indbr { edge_key & 0xffffffff } else { 0 }
+                    let sw_m = (derive_u64_mask(seed, fn_name, 0x780000 + this_sw * 1024 + ti) & 0xffffffff) | 1
+                    let sw_k = if can_indbr { edge_key.wrapping_mul(sw_m) & 0xffffffff } else { 0 }
                     let td = (cur_id ^ tramp_tids[ti] ^ b_mask ^ sw_k).to_i32()
                     out.push("${tramp_lbls[ti]}:")
                     let cs_reg = emit_cff_load_cur_state(mut out, "sw_${this_sw}_${ti}", can_indbr)
                     if can_indbr {
-                        out.push("  %curdle_swn0_${this_sw}_${ti} = xor i32 ${cs_reg}, ${td}")
-                        out.push("  %curdle_swn_${this_sw}_${ti} = xor i32 %curdle_swn0_${this_sw}_${ti}, %curdle_ekr")
+                        out.push("  %curdle_swek_${this_sw}_${ti} = mul i32 %curdle_edk, ${sw_m.to_i32()}")
+                        out.push("  %curdle_swdl_${this_sw}_${ti} = xor i32 %curdle_swek_${this_sw}_${ti}, ${td}")
+                        out.push("  %curdle_swn0_${this_sw}_${ti} = xor i32 ${cs_reg}, %curdle_swdl_${this_sw}_${ti}")
+                        out.push("  %curdle_swn_${this_sw}_${ti} = xor i32 %curdle_swn0_${this_sw}_${ti}, %curdle_rte")
                         out.push("  %curdle_swb_${this_sw}_${ti} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
                         emit_cff_indbr_jump(mut out, "sw_${this_sw}_${ti}", cff_site, "%curdle_swn_${this_sw}_${ti}", "%curdle_swb_${this_sw}_${ti}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
                         cff_site += 1

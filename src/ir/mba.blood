@@ -81,7 +81,6 @@ priv fn format_rtk_globals_and_ctor(
     let at_exp = at_avalanche_fold(at_iv, rta_u64s, at_mul)
     at_exp = at_avalanche_fold(at_exp, rtb_u64s, at_mul)
     at_exp = at_avalanche_fold(at_exp, rtc_u64s, at_mul)
-    let at2_exp = at_exp
     for tbl in extra_tables {
         at_exp = at_avalanche_fold(at_exp, tbl.words, at_mul)
     }
@@ -100,15 +99,24 @@ priv fn format_rtk_globals_and_ctor(
     }
     out.push("define internal void ${ctor_sym}() optnone noinline {")
     out.push("entry:")
-    out.push("  %rdy = load i8, ptr ${ready_sym}, align 1")
-    out.push("  %already = icmp ne i8 %rdy, 0")
-    out.push("  br i1 %already, label %already_done, label %init_start")
-    out.push("already_done:")
-    out.push("  ret void")
-    out.push("init_start:")
     out.push("  %i_p = alloca i64, align 8")
     out.push("  %acc_p = alloca i64, align 8")
     out.push("  %aslr_p = alloca i64, align 8")
+    out.push("  br label %spin")
+    out.push("spin:")
+    out.push("  %rdy = load atomic i8, ptr ${ready_sym} acquire, align 1")
+    out.push("  %already = icmp eq i8 %rdy, 2")
+    out.push("  br i1 %already, label %already_done, label %try_claim")
+    out.push("try_claim:")
+    out.push("  %busy = icmp eq i8 %rdy, 1")
+    out.push("  br i1 %busy, label %spin, label %do_cas")
+    out.push("do_cas:")
+    out.push("  %cas = cmpxchg ptr ${ready_sym}, i8 0, i8 1 acq_rel acquire")
+    out.push("  %won = extractvalue { i8, i1 } %cas, 1")
+    out.push("  br i1 %won, label %init_start, label %spin")
+    out.push("already_done:")
+    out.push("  ret void")
+    out.push("init_start:")
     out.push("  %aslr = ptrtoint ptr ${rtk.sym} to i64")
     out.push("  store i64 %aslr, ptr %aslr_p, align 8")
     out.push("  store i64 0, ptr %i_p, align 8")
@@ -188,32 +196,50 @@ priv fn format_rtk_globals_and_ctor(
             out.push("  call void ${vinit}()")
         }
     }
-    out.push("  store i8 1, ptr ${ready_sym}, align 1")
+    out.push("  store atomic i8 2, ptr ${ready_sym} release, align 1")
     out.push("  ret void")
     out.push("}")
 
     let init2_iv = derive_u64_mask(seed, "rtk2:iv", 0) | 1
     out.push("define internal void ${init2_sym}() optnone noinline {")
     out.push("entry:")
-    out.push("  %r2 = load i8, ptr ${ready2_sym}, align 1")
-    out.push("  %d2 = icmp ne i8 %r2, 0")
-    out.push("  br i1 %d2, label %done2, label %chk1")
+    out.push("  %j_p = alloca i64, align 8")
+    out.push("  %a2_p = alloca i64, align 8")
+    out.push("  br label %spin2")
+    out.push("spin2:")
+    out.push("  %r2 = load atomic i8, ptr ${ready2_sym} acquire, align 1")
+    out.push("  %d2 = icmp eq i8 %r2, 2")
+    out.push("  br i1 %d2, label %done2, label %try2")
+    out.push("try2:")
+    out.push("  %busy2 = icmp eq i8 %r2, 1")
+    out.push("  br i1 %busy2, label %spin2, label %cas2")
+    out.push("cas2:")
+    out.push("  %c2_res = cmpxchg ptr ${ready2_sym}, i8 0, i8 1 acq_rel acquire")
+    out.push("  %won2 = extractvalue { i8, i1 } %c2_res, 1")
+    out.push("  br i1 %won2, label %chk1, label %spin2")
     out.push("done2:")
     out.push("  ret void")
     out.push("chk1:")
-    out.push("  %r1 = load i8, ptr ${ready_sym}, align 1")
-    out.push("  %n1 = icmp eq i8 %r1, 0")
+    out.push("  %r1 = load atomic i8, ptr ${ready_sym} acquire, align 1")
+    out.push("  %n1 = icmp ne i8 %r1, 2")
     out.push("  br i1 %n1, label %run1, label %start2")
     out.push("run1:")
     out.push("  call void ${ctor_sym}()")
     out.push("  br label %start2")
     out.push("start2:")
-    out.push("  %j_p = alloca i64, align 8")
-    out.push("  %a2_p = alloca i64, align 8")
     out.push("  %c0 = call fastcc i64 ${at_chk_sym}(ptr ${rta_sym}, i64 8, i64 ${at_iv.to_i64()}, i64 ${at_mul.to_i64()})")
     out.push("  %c1 = call fastcc i64 ${at_chk_sym}(ptr ${rtb_sym}, i64 8, i64 %c0, i64 ${at_mul.to_i64()})")
     out.push("  %c2 = call fastcc i64 ${at_chk_sym}(ptr ${rtc_sym}, i64 4, i64 %c1, i64 ${at_mul.to_i64()})")
-    out.push("  %at2_diff = xor i64 %c2, ${at2_exp.to_i64()}")
+    let prev_at2 = "%c2"
+    let ti2: u64 = 0
+    while ti2 < extra_tables.len() {
+        let tbl2 = extra_tables[ti2]
+        let cur_at2 = "%c_e_${ti2}"
+        out.push("  ${cur_at2} = call fastcc i64 ${at_chk_sym}(ptr ${tbl2.sym}, i64 ${tbl2.words.len()}, i64 ${prev_at2}, i64 ${at_mul.to_i64()})")
+        prev_at2 = cur_at2
+        ti2 += 1
+    }
+    out.push("  %at2_diff = xor i64 ${prev_at2}, ${at_exp.to_i64()}")
     if !ad_check_sym.is_empty() {
         out.push("  %ad2_diff = call fastcc i64 ${ad_check_sym}()")
         out.push("  %p2_val = or i64 %at2_diff, %ad2_diff")
@@ -252,7 +278,7 @@ priv fn format_rtk_globals_and_ctor(
     out.push("  store i64 %nj, ptr %j_p, align 8")
     out.push("  br label %l2")
     out.push("fin2:")
-    out.push("  store i8 1, ptr ${ready2_sym}, align 1")
+    out.push("  store atomic i8 2, ptr ${ready2_sym} release, align 1")
     out.push("  ret void")
     out.push("}")
     (out, ctor_sym)

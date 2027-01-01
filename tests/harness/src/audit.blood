@@ -461,11 +461,15 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let o2_txt = std.sys.Fs.read_text(ir_o2) catch { _ => "" }
     let vm_indbr_after: u64 = 0
     let cff_indbr_after: u64 = 0
+    let cff_rta_after: u64 = 0
     let in_cff_fn = false
     for ol in o2_txt.lines() {
         let ot = ol.trim()
         if ot.starts_with("define ") {
             in_cff_fn = ot.contains("helper") || ot.contains("i16")
+        }
+        if in_cff_fn && ot.contains("@_curdle_rta_") {
+            cff_rta_after += 1
         }
         if ot.starts_with("indirectbr ptr ") {
             if in_cff_fn {
@@ -475,8 +479,8 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             }
         }
     }
-    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || !o2_txt.contains("@_curdle_rtk2_") || !o2_txt.contains("@_curdle_rtk2_init_") || !o2_txt.contains("@_curdle_cffht_") || vm_indbr_before < 75 || vm_indbr_after < vm_indbr_before || cff_indbr_before < 5 || cff_indbr_after < cff_indbr_before || o2_txt.contains("vm_loop:") || !o2_txt.contains("@_curdle_vmht_") || !o2_txt.contains("@_curdle_vm_chk_") || !o2_txt.contains("@_curdle_icall_") || !o2_txt.contains("@_curdle_at_chk_") {
-        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away RTK, CFF indirectbr (before=${cff_indbr_before}, after=${cff_indbr_after}), direct-threaded VM indirectbr (before=${vm_indbr_before}, after=${vm_indbr_after}), handler table, checksum, icall table, or anti-tamper")
+    if !o2_txt.contains("define ") || !o2_txt.contains("@_curdle_rtk_") || !o2_txt.contains("@_curdle_rtk2_") || !o2_txt.contains("@_curdle_rtk2_init_") || !o2_txt.contains("@_curdle_cffht_") || !o2_txt.contains("load atomic i8") || !o2_txt.contains("cmpxchg ") || cff_rta_after < 1 || vm_indbr_before < 75 || vm_indbr_after < vm_indbr_before || cff_indbr_before < 5 || cff_indbr_after < cff_indbr_before || o2_txt.contains("vm_loop:") || !o2_txt.contains("@_curdle_vmht_") || !o2_txt.contains("@_curdle_vm_chk_") || !o2_txt.contains("@_curdle_icall_") || !o2_txt.contains("@_curdle_at_chk_") {
+        std.sys.Stdio.eprintln("audit: clang -O2 attack (asm+volatile stripped) folded away RTK, atomic lazy init, CFF in-flight rta check (${cff_rta_after}), CFF indirectbr (before=${cff_indbr_before}, after=${cff_indbr_after}), direct-threaded VM indirectbr (before=${vm_indbr_before}, after=${vm_indbr_after}), handler table, checksum, icall table, or anti-tamper")
         rm_rf(tmp)
         return 1
     }
@@ -580,6 +584,94 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
             return 1
         }
         tamper_status = "1bit-trapped-i64+i1+cross-at"
+        if is_file_path("/proc/self/status") {
+            let rta_pos = out_ir_txt.find("@_curdle_rta_") catch { NotFound => 0 }
+            if rta_pos == 0 || rta_pos + 29 > out_ir_txt.len() {
+                std.sys.Stdio.eprintln("audit: could not extract @_curdle_rta_ tag for in-flight probe")
+                rm_rf(tmp)
+                return 1
+            }
+            let rta_sym = out_ir_txt[rta_pos..(rta_pos + 29)]
+            let cff_if_main = "\ndeclare i32 @mprotect(ptr, i64, i32)\ndefine i32 @main() {\nentry:\n  %c0 = call i64 @blood$$audit_audit.caller$$3(i64 42)\n  %ok0 = icmp eq i64 %c0, 3745594884\n  br i1 %ok0, label %do_patch, label %fail_pre\nfail_pre:\n  ret i32 91\ndo_patch:\n  %p_int = ptrtoint ptr ${rta_sym} to i64\n  %p_aln = and i64 %p_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 8192, i32 3)\n  %mp_ok = icmp eq i32 %mp, 0\n  br i1 %mp_ok, label %flip_loop_init, label %fail_mp\nfail_mp:\n  ret i32 92\nflip_loop_init:\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %ip = alloca i64, align 8\n  store i64 0, ptr %ip, align 8\n  br label %flip_loop\nflip_loop:\n  %i = load i64, ptr %ip, align 8\n  %done = icmp uge i64 %i, 8\n  br i1 %done, label %recheck, label %flip_body\nflip_body:\n  %ep = getelementptr inbounds i64, ptr %p_mut, i64 %i\n  %ev = load volatile i64, ptr %ep, align 8\n  %fv = xor i64 %ev, 1\n  store volatile i64 %fv, ptr %ep, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %ip, align 8\n  br label %flip_loop\nrecheck:\n  %c1 = call i64 @blood$$audit_audit.caller$$3(i64 42)\n  %still_ok = icmp eq i64 %c1, 3745594884\n  %rc = select i1 %still_ok, i32 0, i32 42\n  ret i32 %rc\n}\n"
+            let cff_if_ll = path_join(tmp, "cff_inflight.ll")
+            let cff_if_bin = path_join(tmp, "cff_inflight")
+            std.sys.Fs.write(cff_if_ll, std.bytes.of_str("${out_ir_txt}${cff_if_main}"))?
+            let c_cif = run_cmd(clang_bin, ["-x", "ir", "-O2", cff_if_ll, "-o", cff_if_bin.clone()], tmp, 60)
+            if c_cif.timed_out || c_cif.launch_err || c_cif.exit_code != 0 {
+                std.sys.Stdio.eprintln("audit: failed compiling CFF in-flight tamper probe (${c_cif.exit_code})\n${c_cif.stderr}")
+                rm_rf(tmp)
+                return 1
+            }
+            let r_cif = run_cmd(cff_if_bin, [], tmp, 5)
+            if r_cif.launch_err || r_cif.exit_code == 91 || r_cif.exit_code == 92 || (!r_cif.timed_out && r_cif.exit_code == 0) {
+                std.sys.Stdio.eprintln("audit: CFF IN-FLIGHT TAMPER FAILED at -O2 (exit=${r_cif.exit_code})")
+                rm_rf(tmp)
+                return 1
+            }
+
+            let vm_if_in = path_join(tmp, "vm_if_in.ll")
+            let vm_if_out = path_join(tmp, "vm_if_out.ll")
+            let vm_if_src = "declare void @mid_patch()\ndefine i64 @blood$$audit_audit.vmloop$$5(i64 %n) {\nentry_alloca:\n  %i = alloca i64, align 8\n  %acc = alloca i64, align 8\n  store i64 0, ptr %i, align 8\n  store i64 0, ptr %acc, align 8\n  br label %bb_loop\nbb_loop:\n  %iv = load i64, ptr %i, align 8\n  %c = icmp slt i64 %iv, %n\n  br i1 %c, label %bb_body, label %bb_done\nbb_body:\n  call void @mid_patch()\n  %a0 = load i64, ptr %acc, align 8\n  %x = xor i64 %iv, 12345\n  %a1 = add i64 %a0, %x\n  store i64 %a1, ptr %acc, align 8\n  %ni = add i64 %iv, 1\n  store i64 %ni, ptr %i, align 8\n  br label %bb_loop\nbb_done:\n  %res = load i64, ptr %acc, align 8\n  ret i64 %res\n}\n"
+            std.sys.Fs.write(vm_if_in, std.bytes.of_str(vm_if_src))?
+            let r_vif_ir = run_cmd(curdle, ["ir", vm_if_in, "--preset", "hardened", "--vm", "vmloop", "--seed", seed.clone(), "-o", vm_if_out.clone()], tmp, 60)
+            if r_vif_ir.timed_out || r_vif_ir.launch_err || r_vif_ir.exit_code != 0 {
+                std.sys.Stdio.eprintln("audit: curdle ir failed on VM in-flight probe (${r_vif_ir.exit_code})\n${r_vif_ir.stderr}")
+                rm_rf(tmp)
+                return 1
+            }
+            let vif_txt = std.sys.Fs.read_text(vm_if_out) catch { _ => "" }
+            let vmbc_pos = vif_txt.find("@_curdle_vmbc_") catch { NotFound => 0 }
+            let jidx_pos = vif_txt.find("%jmp_ifi0 = add i64 %vm_zp, ") catch { NotFound => 0 }
+            let bidx_pos = vif_txt.find("%br_ifi0 = add i64 %vm_zp, ") catch { NotFound => 0 }
+            if vmbc_pos == 0 || jidx_pos == 0 || bidx_pos == 0 {
+                std.sys.Stdio.eprintln("audit: missing VM in-flight check markers in vmloop IR")
+                rm_rf(tmp)
+                return 1
+            }
+            let vmbc_sym = vif_txt[vmbc_pos..(vmbc_pos + 30)]
+            let j_eol = vif_txt.find_from("\n", jidx_pos) catch { NotFound => vif_txt.len() }
+            let b_eol = vif_txt.find_from("\n", bidx_pos) catch { NotFound => vif_txt.len() }
+            let j_idx_s = vif_txt[(jidx_pos + 28)..j_eol].trim()
+            let b_idx_s = vif_txt[(bidx_pos + 27)..b_eol].trim()
+            let vif_o2 = path_join(tmp, "vm_if_o2.ll")
+            let c_vif_o2 = run_cmd(clang_bin, ["-x", "ir", "-S", "-O2", "-emit-llvm", vm_if_out, "-o", vif_o2.clone()], tmp, 60)
+            if c_vif_o2.timed_out || c_vif_o2.launch_err || c_vif_o2.exit_code != 0 {
+                std.sys.Stdio.eprintln("audit: clang -O2 emit-llvm failed on VM in-flight probe")
+                rm_rf(tmp)
+                return 1
+            }
+            let vif_o2_txt = std.sys.Fs.read_text(vif_o2) catch { _ => "" }
+            let vmbc_o2_vol_refs: u64 = 0
+            for vl in vif_o2_txt.lines() {
+                let vt = vl.trim()
+                if vt.contains(vmbc_sym) && vt.contains("getelementptr") {
+                    vmbc_o2_vol_refs += 1
+                }
+            }
+            if vmbc_o2_vol_refs < 2 || !vif_o2_txt.contains("load volatile i64") {
+                std.sys.Stdio.eprintln("audit: VM in-flight @_curdle_vmbc_ loads folded at -O2 (refs=${vmbc_o2_vol_refs})")
+                rm_rf(tmp)
+                return 1
+            }
+            let vm_if_harness = "\ndeclare i32 @mprotect(ptr, i64, i32)\n@mid_once = internal global i64 0, align 8\n@mid_mp_err = internal global i32 0, align 4\ndefine void @mid_patch() noinline {\nentry:\n  %c = load i64, ptr @mid_once, align 8\n  %is0 = icmp eq i64 %c, 0\n  br i1 %is0, label %do_p, label %done\ndo_p:\n  store i64 1, ptr @mid_once, align 8\n  %p_int = ptrtoint ptr ${vmbc_sym} to i64\n  %p_aln = and i64 %p_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 8192, i32 3)\n  %mp_ok = icmp eq i32 %mp, 0\n  br i1 %mp_ok, label %do_flip, label %mp_fail\nmp_fail:\n  store i32 1, ptr @mid_mp_err, align 4\n  br label %done\ndo_flip:\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %jp = getelementptr inbounds i64, ptr %p_mut, i64 ${j_idx_s}\n  %jv = load volatile i64, ptr %jp, align 8\n  %jf = xor i64 %jv, 1\n  store volatile i64 %jf, ptr %jp, align 8\n  %bp = getelementptr inbounds i64, ptr %p_mut, i64 ${b_idx_s}\n  %bv = load volatile i64, ptr %bp, align 8\n  %bf = xor i64 %bv, 1\n  store volatile i64 %bf, ptr %bp, align 8\n  br label %done\ndone:\n  ret void\n}\ndefine i32 @main() {\nentry:\n  %r = call i64 @blood$$audit_audit.vmloop$$5(i64 5)\n  %me = load i32, ptr @mid_mp_err, align 4\n  %mfail = icmp ne i32 %me, 0\n  br i1 %mfail, label %ret_mp, label %chk_r\nret_mp:\n  ret i32 92\nchk_r:\n  %ok = icmp eq i64 %r, 61731\n  %rc = select i1 %ok, i32 0, i32 42\n  ret i32 %rc\n}\n"
+            let vm_if_ll = path_join(tmp, "vm_inflight.ll")
+            let vm_if_bin = path_join(tmp, "vm_inflight")
+            let vif_clean = vif_txt.replace("declare void @mid_patch()\n", "")
+            std.sys.Fs.write(vm_if_ll, std.bytes.of_str("${vif_clean}${vm_if_harness}"))?
+            let c_vif = run_cmd(clang_bin, ["-x", "ir", "-O2", vm_if_ll, "-o", vm_if_bin.clone()], tmp, 60)
+            if c_vif.timed_out || c_vif.launch_err || c_vif.exit_code != 0 {
+                std.sys.Stdio.eprintln("audit: failed compiling VM in-flight tamper probe (${c_vif.exit_code})\n${c_vif.stderr}")
+                rm_rf(tmp)
+                return 1
+            }
+            let r_vif = run_cmd(vm_if_bin, [], tmp, 5)
+            if r_vif.launch_err || r_vif.exit_code == 92 || (!r_vif.timed_out && r_vif.exit_code == 0) {
+                std.sys.Stdio.eprintln("audit: VM IN-FLIGHT TAMPER FAILED at -O2 (exit=${r_vif.exit_code})")
+                rm_rf(tmp)
+                return 1
+            }
+            tamper_status = "1bit-trapped-i64+i1+cross-at+inflight-o2"
+        }
     }
 
     let antidebug_status = "ok"
