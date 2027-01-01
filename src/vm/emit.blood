@@ -61,7 +61,33 @@ priv fn vm_ensure_noinline_header(hdr: str, rp: u64) -> str {
         return out
     }
     if rp > 0 && rp + 1 <= out.len() {
-        return "${out[0..(rp + 1)]} noinline${out[(rp + 1)..out.len()]}"
+        let pos = rp + 1
+        let progressed = true
+        while progressed && pos < out.len() {
+            progressed = false
+            while pos < out.len() && out.byte(pos) == ' ' {
+                pos += 1
+            }
+            let rest = out[pos..out.len()]
+            if rest.starts_with("local_unnamed_addr") && (rest.len() == 18 || rest.byte(18) == ' ' || rest.byte(18) == '{') {
+                pos += 18
+                progressed = true
+            } else if rest.starts_with("unnamed_addr") && (rest.len() == 12 || rest.byte(12) == ' ' || rest.byte(12) == '{') {
+                pos += 12
+                progressed = true
+            } else if rest.starts_with("addrspace(") {
+                let end_as = rest.find(")") catch { NotFound => 0 }
+                if end_as > 0 {
+                    pos += end_as + 1
+                    progressed = true
+                }
+            }
+        }
+        let insert_at = pos
+        while insert_at > rp + 1 && out.byte(insert_at - 1) == ' ' {
+            insert_at -= 1
+        }
+        return "${out[0..insert_at]} noinline${out[insert_at..out.len()]}"
     }
     let bp = out.find(" {") catch { NotFound => 0 }
     if bp > 0 {
@@ -1304,6 +1330,18 @@ test "vm supports f32/f64 arithmetic, comparisons, conversions, and pointer stor
     assert txt.contains("vm_fv_1:")
     assert txt.contains("vm_fv_2:")
     assert txt.contains("ret double %vm_retv_v")
+
+    let ua_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.check_comdat$$1(i64 %x) local_unnamed_addr addrspace(0) #0 {
+        entry:
+          %r = add i64 %x, 1
+          ret i64 %r
+        }
+        """
+    let ua_res = virtualize_ir_function("blood$$vmp_vmp.check_comdat$$1", "check_comdat", ua_ir.lines(), "ua-seed")
+    assert ua_res.ok
+    let ua_txt = std.text.join(ua_res.lines, "\n")
+    assert ua_txt.contains(") local_unnamed_addr addrspace(0) noinline #0 {")
 }
 
 test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helper calls" {

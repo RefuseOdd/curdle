@@ -156,16 +156,14 @@ priv fn vm_find_matching_paren(s: str, lp: u64) -> Option<u64> {
 }
 
 priv fn vm_parse_header(header: str) -> Option<(str, Vec<VmParam>)> {
-    if header.contains("returns_twice")
-        || header.contains("sret(")
-        || header.contains("...")
-        || header.contains("comdat")
-        || header.contains("available_externally")
-    {
+    if header.contains("returns_twice") || header.contains("sret(") || header.contains("...") {
         return .None
     }
     let at_pos = header.find("@") catch { NotFound => return .None }
     let before_at = header[0..at_pos].trim()
+    if before_at.contains("available_externally") {
+        return .None
+    }
     let ret_parts = before_at.split(" ")
     let ret_ty = ""
     let ri = ret_parts.len()
@@ -190,6 +188,9 @@ priv fn vm_parse_header(header: str) -> Option<(str, Vec<VmParam>)> {
 
     let lp = header.find_from("(", at_pos) catch { NotFound => return .None }
     let .Some(rp) = vm_find_matching_paren(header, lp) else { return .None }
+    if header[rp..header.len()].contains(" comdat") {
+        return .None
+    }
     let p_str = header[(lp + 1)..rp].trim()
     let params: Vec<VmParam> = []
     if !p_str.is_empty() {
@@ -298,8 +299,15 @@ priv fn vm_resolve_operand(
         if t == "undef" || t == "poison" {
             0
         } else if vm_parse_hex_u64(t) is .Some(hv) {
-            let d = std.f64.from_bits(hv)
-            std.f32.to_bits(d.to_f32()).to_u64().to_i64()
+            let exp = (hv >> 52) & 0x7ff
+            if exp == 0x7ff {
+                let sign = (hv >> 63) & 1
+                let frac = hv & 0xfffffffffffff
+                ((sign << 31) | (0xff << 23) | ((frac >> 29) & 0x7fffff)).to_i64()
+            } else {
+                let d = std.f64.from_bits(hv)
+                std.f32.to_bits(d.to_f32()).to_u64().to_i64()
+            }
         } else {
             let fv = std.num.parse_f32(t) catch { std.Malformed { .. } => return .None }
             std.f32.to_bits(fv).to_u64().to_i64()

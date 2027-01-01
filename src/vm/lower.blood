@@ -1263,4 +1263,15 @@ test "lower_ir_to_vm lowers phi, f32/f64 hex+dec, pointer store, and rejects agg
     let comdat_ir = "define linkonce_odr i64 @app.c(i64 %x) comdat {\nentry:\n  ret i64 %x\n}\n"
     let lc = lower_ir_to_vm("c", comdat_ir.lines())
     assert !lc.ok
+
+    let snan_ir = "define internal fastcc float @app.snan() {\nentry:\n  ret float 0x7FF0000020000000\n}\n"
+    let ls = lower_ir_to_vm("snan", snan_ir.lines())
+    assert ls.ok
+    let found_snan = false
+    for ins in ls.code {
+        if ins.op == 1 && ins.w3 == 2139095041 {
+            found_snan = true
+        }
+    }
+    assert found_snan
 }

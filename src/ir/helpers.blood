@@ -98,10 +98,17 @@ priv fn strip_pure_mem_attrs(line: str) -> str {
     out = out.replace(" nosync", "")
     out = out.replace(" readnone", "")
     out = out.replace(" readonly", "")
+    out = out.replace(" writeonly", "")
     out = out.replace(" memory(none)", "")
     out = out.replace(" memory(read)", "")
+    out = out.replace(" memory(write)", "")
     out = out.replace(" memory(argmem: read)", "")
+    out = out.replace(" memory(argmem: write)", "")
     out = out.replace(" memory(argmem: readwrite)", "")
+    out = out.replace(" memory(inaccessiblemem: none)", "")
+    out = out.replace(" memory(inaccessiblemem: read)", "")
+    out = out.replace(" memory(inaccessiblemem: write)", "")
+    out = out.replace(" memory(inaccessiblemem: readwrite)", "")
     out
 }
 

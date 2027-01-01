@@ -38,6 +38,12 @@ priv fn strip_inline_attrs_from_group(line: str, old_id: u64, new_id: u64) -> st
     out
 }
 
+priv fn is_empty_attr_group(line: str) -> bool {
+    let lb = line.find("{") catch { NotFound => return false }
+    let rb = line.find_from("}", lb + 1) catch { NotFound => return false }
+    line[(lb + 1)..rb].trim().is_empty()
+}
+
 priv fn find_header_attr_group_id(hdr: str) -> Option<(u64, u64, u64)> {
     let at_pos = hdr.find("@") catch { NotFound => return .None }
     let lp = hdr.find_from("(", at_pos) catch { NotFound => return .None }
@@ -205,25 +211,31 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                                         if attr_ids[aidx] == aid {
                                             let aline = attr_lines[aidx]
                                             if aline.contains("alwaysinline") || aline.contains("inlinehint") {
-                                                let new_id: u64 = 0
-                                                let found_clone = false
-                                                let ci_cl: u64 = 0
-                                                while ci_cl < cloned_src_ids.len() {
-                                                    if cloned_src_ids[ci_cl] == aid {
-                                                        new_id = cloned_dst_ids[ci_cl]
-                                                        found_clone = true
-                                                        break
+                                                let probe = strip_inline_attrs_from_group(aline, aid, aid)
+                                                if is_empty_attr_group(probe) {
+                                                    let cut_start = if h_start > 0 && cur_fl.byte(h_start - 1) == ' ' { h_start - 1 } else { h_start }
+                                                    cur_fl = "${cur_fl[0..cut_start]}${cur_fl[h_end..cur_fl.len()]}"
+                                                } else {
+                                                    let new_id: u64 = 0
+                                                    let found_clone = false
+                                                    let ci_cl: u64 = 0
+                                                    while ci_cl < cloned_src_ids.len() {
+                                                        if cloned_src_ids[ci_cl] == aid {
+                                                            new_id = cloned_dst_ids[ci_cl]
+                                                            found_clone = true
+                                                            break
+                                                        }
+                                                        ci_cl += 1
                                                     }
-                                                    ci_cl += 1
+                                                    if !found_clone {
+                                                        new_id = max_attr_id
+                                                        max_attr_id += 1
+                                                        cloned_src_ids.push(aid)
+                                                        cloned_dst_ids.push(new_id)
+                                                        extra_attr_lines.push(strip_inline_attrs_from_group(aline, aid, new_id))
+                                                    }
+                                                    cur_fl = "${cur_fl[0..h_start]}#${new_id}${cur_fl[h_end..cur_fl.len()]}"
                                                 }
-                                                if !found_clone {
-                                                    new_id = max_attr_id
-                                                    max_attr_id += 1
-                                                    cloned_src_ids.push(aid)
-                                                    cloned_dst_ids.push(new_id)
-                                                    extra_attr_lines.push(strip_inline_attrs_from_group(aline, aid, new_id))
-                                                }
-                                                cur_fl = "${cur_fl[0..h_start]}#${new_id}${cur_fl[h_end..cur_fl.len()]}"
                                             }
                                             break
                                         }
@@ -876,4 +888,25 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res.ir.contains("attributes #1 = { nounwind }")
     assert res.ir.contains("declare void @llvm.trap()")
     assert res.ir.contains("@_curdle_rtk_ready_")
+
+    let ir_only = """
+        define internal fastcc i64 @blood$$app_app.vm_only$$1(i64 %x) local_unnamed_addr #0 {
+        entry:
+          %r = add i64 %x, 3
+          ret i64 %r
+        }
+        define internal fastcc i64 @blood$$app_app.sib$$2(i64 %x) #0 {
+        entry:
+          ret i64 %x
+        }
+        attributes #0 = { alwaysinline }
+        """
+    let cfg2 = default_config()
+    cfg2.preset = .Standard
+    cfg2.vm_functions.push("vm_only")
+    let res2 = obfuscate_llvm_ir(cfg2, "attr-empty-seed", ir_only)
+    assert res2.vm_error.is_empty()
+    assert res2.ir.contains("local_unnamed_addr noinline {")
+    assert res2.ir.contains("attributes #0 = { alwaysinline }")
+    assert !res2.ir.contains("attributes #1 = {")
 }
