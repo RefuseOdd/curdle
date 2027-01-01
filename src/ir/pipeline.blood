@@ -147,6 +147,9 @@ priv fn find_header_attr_group_ids(hdr: str) -> Vec<(u64, u64, u64)> {
             i += 1
             continue
         }
+        if b == ';' {
+            break
+        }
         if b == '#' && (prev_hash_end || i == rp + 1 || (hdr.byte(i - 1) != '%' && hdr.byte(i - 1) != '@' && hdr.byte(i - 1) != '!' && hdr.byte(i - 1) != '$')) {
             let start = i + 1
             let end = start
@@ -1307,6 +1310,9 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_ec.ir.contains("call fastcc i64 @blood$$app_app.rtcallee$$2")
     assert res_ec.ir.contains("call fastcc i64 @_c")
     assert res_ec.ir.contains(") #7")
+    assert !res_ec.ir.contains("load i8, ptr @_curdle_rtk_ready_")
+    assert !res_ec.ir.contains("load i8, ptr @_curdle_rtk2_ready_")
+    assert res_ec.ir.contains("load atomic i8, ptr @_curdle_rtk_ready_")
 
     let ir_tab_attr = "define internal fastcc i64 @blood$$app_app.tabvm$$1(i64 %x)\t#0 {\nentry:\n  %r = add i64 %x, 9\n  ret i64 %r\n}\nattributes\t#0 = {\talwaysinline\tnounwind }\n"
     let cfg_ta = default_config()
