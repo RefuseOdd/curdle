@@ -74,10 +74,12 @@ priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
     let i: u64 = 0
     let n = line.len()
     let in_str = false
+    let prev_hash_end = false
     while i < n {
         let b = line.byte(i)
         if b == '"' {
             in_str = !in_str
+            prev_hash_end = false
             out.push_byte(b)
             i += 1
             continue
@@ -93,8 +95,8 @@ priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
             i += 1
             continue
         }
-        if (b == ' ' || b == '\t' || b == ')') && i + 2 < n && line.byte(i + 1) == '#' {
-            let ds = i + 2
+        if b == '#' && (prev_hash_end || (i > 0 && (line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t' || line.byte(i - 1) == ')'))) {
+            let ds = i + 1
             let de = ds
             while de < n && line.byte(de) >= '0' && line.byte(de) <= '9' {
                 de += 1
@@ -103,14 +105,23 @@ priv fn remove_attr_group_refs(line: str, empty_ids: Vec<u64>) -> str {
             if de > ds && after_ok {
                 let aid = std.num.parse_u64(line[ds..de]) catch { _ => std.u64.MAX }
                 if empty_ids.contains(aid) {
-                    if b == ')' {
-                        out.push_byte(b)
+                    let cur_s = out.to_str() catch { std.Malformed { .. } => "" }
+                    if !prev_hash_end && !cur_s.is_empty() && (cur_s.byte(cur_s.len() - 1) == ' ' || cur_s.byte(cur_s.len() - 1) == '\t') {
+                        let trimmed_out = std.bytes.Bytes.new()
+                        trimmed_out.push_str(cur_s[0..(cur_s.len() - 1)])
+                        out = trimmed_out
                     }
+                    prev_hash_end = true
                     i = de
                     continue
                 }
+                prev_hash_end = true
+                out.push_str(line[i..de])
+                i = de
+                continue
             }
         }
+        prev_hash_end = false
         out.push_byte(b)
         i += 1
     }
@@ -123,12 +134,14 @@ priv fn find_header_attr_group_ids(hdr: str) -> Vec<(u64, u64, u64)> {
     let lp = hdr.find_from("(", at_pos) catch { NotFound => return out }
     let .Some(rp) = vm_find_matching_paren(hdr, lp) else { return out }
     let n = hdr.len()
-    let i = rp
+    let i = rp + 1
     let in_str = false
+    let prev_hash_end = false
     while i < n {
         let b = hdr.byte(i)
         if b == '"' {
             in_str = !in_str
+            prev_hash_end = false
             i += 1
             continue
         }
@@ -140,8 +153,8 @@ priv fn find_header_attr_group_ids(hdr: str) -> Vec<(u64, u64, u64)> {
             i += 1
             continue
         }
-        if (b == ' ' || b == '\t' || b == ')') && i + 2 < n && hdr.byte(i + 1) == '#' {
-            let start = i + 2
+        if b == '#' && (prev_hash_end || i == rp + 1 || hdr.byte(i - 1) == ' ' || hdr.byte(i - 1) == '\t' || hdr.byte(i - 1) == ')') {
+            let start = i + 1
             let end = start
             while end < n && hdr.byte(end) >= '0' && hdr.byte(end) <= '9' {
                 end += 1
@@ -150,12 +163,14 @@ priv fn find_header_attr_group_ids(hdr: str) -> Vec<(u64, u64, u64)> {
             if end > start && after_ok {
                 let id = std.num.parse_u64(hdr[start..end]) catch { _ => std.u64.MAX }
                 if id != std.u64.MAX {
-                    out.push((id, i + 1, end))
+                    out.push((id, i, end))
+                    prev_hash_end = true
                     i = end
                     continue
                 }
             }
         }
+        prev_hash_end = false
         i += 1
     }
     out
@@ -223,12 +238,15 @@ priv fn join_multiline_attr_groups(raw_lines: Vec<str>) -> Vec<str> {
     let i: u64 = 0
     while i < raw_lines.len() {
         let cur = raw_lines[i]
-        if is_attr_group_line(cur) && cur.contains("{") && !cur.contains("}") {
-            let acc = cur.trim().clone()
+        let cur_code = strip_ir_line_comment(cur).trim()
+        if is_attr_group_line(cur_code) && cur_code.contains("{") && !cur_code.contains("}") {
+            let acc = cur_code.clone()
             i += 1
             while i < raw_lines.len() {
-                let nxt = raw_lines[i].trim()
-                acc = "${acc} ${nxt}"
+                let nxt = strip_ir_line_comment(raw_lines[i]).trim()
+                if !nxt.is_empty() {
+                    acc = "${acc} ${nxt}"
+                }
                 i += 1
                 if nxt.contains("}") {
                     break
@@ -1335,13 +1353,13 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_cn.ir.contains("noinline #1 {")
     assert res_cn.ir.contains("declare void @llvm.trap()")
 
-    let ir_multi_attr = "define internal fastcc i64 @blood$$app_app.mattr$$1(i64 %x)#1 #0 {\nentry_alloca:\n  %s = alloca i64, align 8\n  %e = add i64 %x, 5\n  store i64 %e, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v = load i64, ptr %s, align 8\n  %c = icmp sgt i64 %v, 0\n  br i1 %c, label %bb_1, label %bb_2\nbb_1:\n  ret i64 %v\nbb_2:\n  ret i64 0\n}\nattributes #1 = { nounwind }\nattributes #0 = {\n  alwaysinline\n  uwtable\n}\n"
+    let ir_multi_attr = "define internal fastcc i64 @blood$$app_app.mattr$$1(i64 %x) local_unnamed_addr#1#0 {\nentry_alloca:\n  %s = alloca i64, align 8\n  %e = add i64 %x, 5\n  store i64 %e, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v = load i64, ptr %s, align 8\n  %c = icmp sgt i64 %v, 0\n  br i1 %c, label %bb_1, label %bb_2\nbb_1:\n  ret i64 %v\nbb_2:\n  ret i64 0\n}\nattributes #1 = { nounwind }\nattributes #0 = { ; group start\n  alwaysinline ; inline attr\n  uwtable\n}\n"
     let cfg_ma = default_config()
     cfg_ma.preset = .Hardened
     let res_ma = obfuscate_llvm_ir(cfg_ma, "multi-attr-seed", ir_multi_attr)
     assert res_ma.vm_error.is_empty()
     assert res_ma.functions_flattened == 1
-    assert res_ma.ir.contains("noinline #1 #2 {")
+    assert res_ma.ir.contains("local_unnamed_addr noinline #1#2 {")
     assert res_ma.ir.contains("attributes #2 = { uwtable }")
     let rdy_pos = res_ma.ir.find("curdle_ready:") catch { NotFound => 0 }
     let ent_st_pos = res_ma.ir.find("store i64 %e, ptr %s") catch { NotFound => 0 }

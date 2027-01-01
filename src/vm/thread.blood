@@ -70,10 +70,10 @@ priv fn vm_ensure_noinline_header(hdr: str, rp: u64) -> str {
                 pos += 1
             }
             let rest = out[pos..out.len()]
-            if rest.starts_with("local_unnamed_addr") && (rest.len() == 18 || rest.byte(18) == ' ' || rest.byte(18) == '\t' || rest.byte(18) == '{') {
+            if rest.starts_with("local_unnamed_addr") && (rest.len() == 18 || rest.byte(18) == ' ' || rest.byte(18) == '\t' || rest.byte(18) == '{' || rest.byte(18) == '#') {
                 pos += 18
                 progressed = true
-            } else if rest.starts_with("unnamed_addr") && (rest.len() == 12 || rest.byte(12) == ' ' || rest.byte(12) == '\t' || rest.byte(12) == '{') {
+            } else if rest.starts_with("unnamed_addr") && (rest.len() == 12 || rest.byte(12) == ' ' || rest.byte(12) == '\t' || rest.byte(12) == '{' || rest.byte(12) == '#') {
                 pos += 12
                 progressed = true
             } else if rest.starts_with("addrspace(") {
