@@ -58,6 +58,50 @@ priv fn extract_kv_token(s: str, key: str) -> str {
     s[start..end].clone()
 }
 
+priv fn count_ir_basic_blocks(fn_body: str) -> u64 {
+    let cnt: u64 = 0
+    for line in fn_body.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("define ") || t.starts_with(";") || line.starts_with("  ") || t == "}" {
+            continue
+        }
+        let colon = t.find(":") catch { NotFound => continue }
+        if colon > 0 && !t[0..colon].contains(" ") {
+            cnt += 1
+        }
+    }
+    cnt
+}
+
+priv fn check_wb_o3_no_lowbyte_unmask(o3_ir: str) -> bool {
+    let ev: u64 = 0
+    while ev < 3 {
+        let body = extract_ir_fn_body(o3_ir, "@_curdle_wb_eval${ev}_")
+        if !body.is_empty() {
+            let io_base = 3840 + ev * 32
+            let bad_off0 = "i64 ${io_base}"
+            let bad_off1 = "i64 ${io_base + 8}"
+            let bad_off2 = "i64 ${io_base + 16}"
+            if body.contains(bad_off0) || body.contains(bad_off1) || body.contains(bad_off2) {
+                return false
+            }
+            for ln in body.lines() {
+                let lt = ln.trim()
+                if lt.contains(" = xor i64 ") {
+                    if lt.contains("%a_enc") {
+                        return false
+                    }
+                    if (lt.contains("%b_enc") || lt.contains("%b_eff")) && (lt.contains("%ia_u") || lt.contains("%ib_u") || lt.contains("%io_")) {
+                        return false
+                    }
+                }
+            }
+        }
+        ev += 1
+    }
+    true
+}
+
 priv fn check_wb_no_static_prefix_leak(ir: str) -> bool {
     let ev: u64 = 0
     while ev < 3 {
@@ -426,6 +470,21 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         std.sys.Stdio.eprintln("redteam: white-box encoded-domain eval did not survive -O3 barrier-stripped attack (wb_fn=${wb_eval_o3}, vm_reg=${vm_reg_wb}, vm_stk=${vm_stk_wb}, ev_defs=${ev_defs_o3})")
         rm_rf(tmp)
         return 1
+    }
+    if !check_wb_o3_no_lowbyte_unmask(reg_o3_txt) || !check_wb_o3_no_lowbyte_unmask(stk_o3_txt) {
+        std.sys.Stdio.eprintln("redteam: POST-O3 LOW-BYTE UNMASK DETECTED inside @_curdle_wb_eval*")
+        rm_rf(tmp)
+        return 1
+    }
+    if ev_defs_o3 == 3 {
+        let bb0 = count_ir_basic_blocks(extract_ir_fn_body(reg_o3_txt, "@_curdle_wb_eval0_"))
+        let bb1 = count_ir_basic_blocks(extract_ir_fn_body(reg_o3_txt, "@_curdle_wb_eval1_"))
+        let bb2 = count_ir_basic_blocks(extract_ir_fn_body(reg_o3_txt, "@_curdle_wb_eval2_"))
+        if bb0 == bb1 || bb1 == bb2 || bb0 == bb2 {
+            std.sys.Stdio.eprintln("redteam: POST-O3 EVALUATOR CFG COLLAPSED (bb0=${bb0}, bb1=${bb1}, bb2=${bb2})")
+            rm_rf(tmp)
+            return 1
+        }
     }
     let reg_indbr_o3 = count_substr_occ(reg_o3_txt, "indirectbr ptr")
     let stk_indbr_o3 = count_substr_occ(stk_o3_txt, "indirectbr ptr")
