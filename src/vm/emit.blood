@@ -1743,4 +1743,8 @@ test "vm superoperator fusion reduces instruction count and remaps branches clea
     assert vtxt.contains("vm_sup_imm_xor:")
     assert vtxt.contains("vm_sup_imm_add:")
     assert vtxt.contains("vm_sup_imm_and:")
+    assert vtxt.contains("%dt_ent_rk20 = xor i64 %dt_ent_k2, %vm_om2")
+    assert vtxt.contains("%dt_ent_rk30 = xor i64 %dt_ent_k3, %vm_om3")
+    assert vtxt.contains("%s58_rk0_0 = xor i64 %vm_om3, %s58_mk")
+    assert vtxt.contains("%s58_rk_0 = add i64 %s58_rk0_0, %vm_zp")
 }

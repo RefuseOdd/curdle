@@ -871,11 +871,12 @@ priv fn emit_wb_eval_call(
     rhs: str,
     op_code: u64,
     uid: u64,
+    wb_seq: u64,
     seed: str,
     fn_name: str,
     rtk: RtkTable,
 ) {
-    let ev_idx = wb_ev_for_site(seed, fn_name, uid)
+    let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
     let (op_enc_val, da, db, dr) = wb_site_params(seed, fn_name, uid, ev_idx, op_code, rtk)
     let s2 = (wb_ev_rtk_slot(ev_idx) + 2) & 7
     let op_enc_masked = op_enc_val ^ rtk.vals[s2]
@@ -912,8 +913,25 @@ priv fn emit_mba_op(
     fn_name: str,
     rtk: RtkTable,
 ) {
+    emit_mba_op_wb(mut out, dst, ty, a, b, op_kind, variant, uid, uid, seed, fn_name, rtk)
+}
+
+priv fn emit_mba_op_wb(
+    mut out: Vec<str>,
+    dst: str,
+    ty: str,
+    a: str,
+    b: str,
+    op_kind: u64,
+    variant: u64,
+    uid: u64,
+    wb_seq: u64,
+    seed: str,
+    fn_name: str,
+    rtk: RtkTable,
+) {
     if (variant == 7 && op_kind <= 2) || (variant >= 2 && (op_kind == 3 || op_kind == 4)) {
-        emit_wb_eval_call(mut out, dst, ty, a, b, op_kind, uid, seed, fn_name, rtk)
+        emit_wb_eval_call(mut out, dst, ty, a, b, op_kind, uid, wb_seq, seed, fn_name, rtk)
         return
     }
     let slot_a = 4 + (uid % 4)
@@ -952,7 +970,7 @@ priv fn emit_mba_op(
             out.push("  %curdle_mm3_${uid} = mul i32 %curdle_mm1_${uid}, %curdle_mm2_${uid}")
             out.push("  %curdle_mm4_${uid} = mul i32 ${b}, ${mk32}")
             if variant >= 3 {
-                emit_wb_eval_call(mut out, "%curdle_mm5_${uid}", "i32", "%curdle_mm3_${uid}", "%curdle_mm4_${uid}", 2, uid, seed, fn_name, rtk)
+                emit_wb_eval_call(mut out, "%curdle_mm5_${uid}", "i32", "%curdle_mm3_${uid}", "%curdle_mm4_${uid}", 2, uid, wb_seq, seed, fn_name, rtk)
             } else {
                 out.push("  %curdle_mm5_${uid} = sub i32 %curdle_mm3_${uid}, %curdle_mm4_${uid}")
             }
@@ -967,7 +985,7 @@ priv fn emit_mba_op(
             out.push("  %curdle_mm3_${uid} = mul i64 %curdle_mm1_${uid}, %curdle_mm2_${uid}")
             out.push("  %curdle_mm4_${uid} = mul i64 ${b}, ${mk64}")
             if variant >= 3 {
-                emit_wb_eval_call(mut out, "%curdle_mm5_${uid}", "i64", "%curdle_mm3_${uid}", "%curdle_mm4_${uid}", 2, uid, seed, fn_name, rtk)
+                emit_wb_eval_call(mut out, "%curdle_mm5_${uid}", "i64", "%curdle_mm3_${uid}", "%curdle_mm4_${uid}", 2, uid, wb_seq, seed, fn_name, rtk)
             } else {
                 out.push("  %curdle_mm5_${uid} = sub i64 %curdle_mm3_${uid}, %curdle_mm4_${uid}")
             }
@@ -1619,8 +1637,9 @@ priv fn apply_mba_and_const_hiding(
                         let pat = " ${ov_regs[oi]}, 0"
                         if rhs.ends_with(pat) {
                             let v0 = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 8
-                            let force_wb = mba_count - before_mba >= 9 && fn_wb_calls == 0 && block_wb_calls == 0
+                            let force_wb = block_wb_calls == 0 && fn_wb_calls < 3 && (mba_count - before_mba >= (fn_wb_calls + 1) * 9)
                             let can_wb = block_wb_calls == 0 && fn_wb_calls < 3
+                            let wb_seq_cur = fn_wb_calls
                             let variant = if (v0 == 7 || force_wb) && can_wb {
                                 block_wb_calls += 1
                                 fn_wb_calls += 1
@@ -1634,7 +1653,7 @@ priv fn apply_mba_and_const_hiding(
                             } else {
                                 v0
                             }
-                            emit_mba_op(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, seed, fn_name, rtk)
+                            emit_mba_op_wb(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, wb_seq_cur, seed, fn_name, rtk)
                             uid += 1
                             mba_count += 1
                             matched_ov = true
@@ -1671,8 +1690,9 @@ priv fn apply_mba_and_const_hiding(
                             let mod_n: u64 = if op_kind == 5 { 2 } else if op_kind >= 3 { 5 } else { 7 }
                             let v0 = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
                             let sub_v = derive_u64_mask(seed, fn_name, uid + 0x4650) % 4
-                            let force_wb = mba_count - before_mba >= 9 && fn_wb_calls == 0 && block_wb_calls == 0
+                            let force_wb = block_wb_calls == 0 && fn_wb_calls < 3 && (mba_count - before_mba >= (fn_wb_calls + 1) * 9)
                             let can_wb = block_wb_calls == 0 && fn_wb_calls < 3
+                            let wb_seq_cur = fn_wb_calls
                             let variant = if op_kind == 5 && (v0 == 1 || force_wb) {
                                 if (sub_v >= 2 || force_wb) && can_wb {
                                     block_wb_calls += 1
@@ -1704,7 +1724,7 @@ priv fn apply_mba_and_const_hiding(
                             } else {
                                 v0
                             }
-                            emit_mba_op(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, seed, fn_name, rtk)
+                            emit_mba_op_wb(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, wb_seq_cur, seed, fn_name, rtk)
                             uid += 1
                             mba_count += 1
                             i += 1

@@ -255,7 +255,7 @@ priv fn emit_svm_threaded_dispatch(
 
     let rkn = emit_svm_rk_advance(mut out, t, "%${t}_rkc", "%${t}_op", rk_mode)
 
-    let mid1 = "  store i64 ~RK, ptr %svm_rk, align 8\n  %T_h1a = xor i64 %T_h0, %T_op\n  %T_h1 = add i64 %T_h1a, %svm_kl\n  %T_s1 = lshr i64 %T_h1, %svm_rsh\n  %T_y1 = xor i64 %T_h1, %T_s1\n  %T_k1 = mul i64 %T_y1, %svm_kx\n  %T_a1 = xor i64 ~E1, %T_k1\n  %T_a1m = xor i64 %T_a1, %svm_om1\n  store i64 %T_a1m, ptr %svm_a1, align 8\n  %T_h2a = xor i64 %T_h1, %T_op\n  %T_h2 = add i64 %T_h2a, %svm_kl\n  %T_s2 = lshr i64 %T_h2, %svm_rsh\n  %T_y2 = xor i64 %T_h2, %T_s2\n  %T_k2 = mul i64 %T_y2, %svm_kx\n  %T_a2 = xor i64 ~E2, %T_k2\n  %T_a2m = xor i64 %T_a2, %svm_om2\n  store i64 %T_a2m, ptr %svm_a2, align 8\n  %T_oob = icmp uge i64 %T_op, 63\n  %T_idx = select i1 %T_oob, i64 63, i64 %T_op\n  %T_htp = getelementptr inbounds [64 x i64], ptr ~H, i64 0, i64 %T_idx\n  %T_hte = load i64, ptr %T_htp, align 8\n  %T_htm = mul i64 %T_idx, %svm_hts\n  %T_sz = mul i64 %svm_zp, ~S"
+    let mid1 = "  store i64 ~RK, ptr %svm_rk, align 8\n  %T_h1a = xor i64 %T_h0, %T_op\n  %T_h1 = add i64 %T_h1a, %svm_kl\n  %T_s1 = lshr i64 %T_h1, %svm_rsh\n  %T_y1 = xor i64 %T_h1, %T_s1\n  %T_k1 = mul i64 %T_y1, %svm_kx\n  %T_rk10 = xor i64 %T_k1, %svm_om1\n  %T_rk1 = add i64 %T_rk10, %svm_zp\n  %T_a1m = xor i64 ~E1, %T_rk1\n  store i64 %T_a1m, ptr %svm_a1, align 8\n  %T_h2a = xor i64 %T_h1, %T_op\n  %T_h2 = add i64 %T_h2a, %svm_kl\n  %T_s2 = lshr i64 %T_h2, %svm_rsh\n  %T_y2 = xor i64 %T_h2, %T_s2\n  %T_k2 = mul i64 %T_y2, %svm_kx\n  %T_rk20 = xor i64 %T_k2, %svm_om2\n  %T_rk2 = add i64 %T_rk20, %svm_zp\n  %T_a2m = xor i64 ~E2, %T_rk2\n  store i64 %T_a2m, ptr %svm_a2, align 8\n  %T_oob = icmp uge i64 %T_op, 63\n  %T_idx = select i1 %T_oob, i64 63, i64 %T_op\n  %T_htp = getelementptr inbounds [64 x i64], ptr ~H, i64 0, i64 %T_idx\n  %T_hte = load i64, ptr %T_htp, align 8\n  %T_htm = mul i64 %T_idx, %svm_hts\n  %T_sz = mul i64 %svm_zp, ~S"
     vm_push_lines(mut out, mid1.replace("%T", "%${t}").replace("~RK", rkn).replace("~E1", ew_a1).replace("~E2", ew_a2).replace("~H", ht_sym).replace("~S", "${site_salt}"))
 
     let tail = if (site_id & 1) == 0 {
@@ -1862,4 +1862,38 @@ priv fn emit_svm_fp_op_handler(
             si += 1
         }
     }
+}
+
+test "stack vm re-keys dispatch tail, WB superops, fused imm eq/ne, and emits opcode 8" {
+    let fn_ir = """
+        define internal fastcc i64 @blood$$vmp_vmp.stkchk$$1(i64 %x, i64 %y) {
+        entry:
+          %a = add i64 %x, 12345
+          %b = xor i64 %a, %y
+          %c = icmp eq i64 %x, 99999
+          %r = select i1 %c, i64 %a, i64 %b
+          ret i64 %r
+        }
+        """
+    let lowered = lower_ir_to_vm("stkchk", fn_ir.lines())
+    assert lowered.ok
+    let scode = translate_to_stack_isa(lowered.code, "stk-rekey-seed", "blood$$vmp_vmp.stkchk$$1")
+    let has_op8 = false
+    for ins in scode {
+        if ins.op == 8 {
+            has_op8 = true
+            break
+        }
+    }
+    assert has_op8
+    let sres = virtualize_ir_function_with_isa("blood$$vmp_vmp.stkchk$$1", "stkchk", fn_ir.lines(), "stk-rekey-seed", VmIsa.Stack, 0, "")
+    assert sres.ok
+    let stxt = std.text.join(sres.lines, "\n")
+    assert stxt.contains("%sdt_ent_rk10 = xor i64 %sdt_ent_k1, %svm_om1")
+    assert stxt.contains("%sdt_ent_rk20 = xor i64 %sdt_ent_k2, %svm_om2")
+    assert stxt.contains("%ss51_rk0_0 = xor i64 %svm_om2, %ss51_mk")
+    assert stxt.contains("%ss51_rk_0 = add i64 %ss51_rk0_0, %svm_zp")
+    assert stxt.contains("svm_pop_acc:")
+    assert !stxt.contains("%ss49_res = phi")
+    assert !stxt.contains("%ss50_res = phi")
 }
