@@ -6,17 +6,17 @@ priv fn emit_vm_wb_direct_bin(
     pfx: str,
     op_k: u64,
     uid: u64,
+    wb_seq: u64,
     seed: str,
     fn_name: str,
     rtk: RtkTable,
 ) {
-    let ev_idx = wb_ev_for_site(seed, fn_name, uid)
-    emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${pfx}_ioa", "${pfx}_ioa")
-    emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${pfx}_iob", "${pfx}_iob")
-    emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${pfx}_ior", "${pfx}_ior")
+    let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
+    let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, uid, ev_idx, op_k, rtk)
+    emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, "%${pfx}_ioa", "%${pfx}_iob", "%${pfx}_ior", "${pfx}_io")
     emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w2", "%${pfx}_ioa", "%${pfx}_va", "${pfx}_la")
     emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w3", "%${pfx}_iob", "%${pfx}_vb", "${pfx}_lb")
-    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_k, ev_idx, uid, seed, fn_name, rtk)
+    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_enc, ev_idx, uid, "%${pfx}_io_k2", rtk)
     emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w1", "%${pfx}_r", "%${pfx}_ior", "${pfx}_sd")
 }
 
@@ -950,21 +950,20 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
 
     out.push("vm_ldloc:")
     emit_vm_load_ops(mut out, "ll", 3)
-    emit_vm_slot_load(mut out, "%vm_locs", n_locs, "%ll_w2", "%ll_v", "ll_l")
-    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%ll_w1", "%ll_v", "ll_s")
+    emit_vm_slot_copy_rekey(mut out, "%vm_locs", n_locs, "%ll_w2", "%vm_regs", n_regs, "%ll_w1", "ll_cp")
     emit_vm_threaded_dispatch(mut out, "dt_ldl", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     out.push("vm_stloc:")
     emit_vm_load_ops(mut out, "sl", 3)
-    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%sl_w2", "%sl_v", "sl_l")
-    emit_vm_slot_store(mut out, "%vm_locs", n_locs, "%sl_w1", "%sl_v", "sl_s")
+    emit_vm_slot_copy_rekey(mut out, "%vm_regs", n_regs, "%sl_w2", "%vm_locs", n_locs, "%sl_w1", "sl_cp")
     emit_vm_threaded_dispatch(mut out, "dt_stl", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     let bin_lbls: Vec<str> = ["vm_add", "vm_sub", "vm_mul", "vm_udiv", "vm_sdiv", "vm_urem", "vm_srem", "vm_and", "vm_or", "vm_xor", "vm_shl", "vm_lshr", "vm_ashr"]
     let bin_ops: Vec<str> = ["add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "and", "or", "xor", "shl", "lshr", "ashr"]
     let wb_prim = vm_derive_u64(seed, fn_name, "h_wb") % 3
+    let wb_seq: u64 = 0
     let bi: u64 = 0
     while bi < bin_lbls.len() {
         let lbl = bin_lbls[bi]
@@ -1002,7 +1001,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
             wb_uid = 9005
         }
         if is_wb_direct {
-            emit_vm_wb_direct_bin(mut out, n_regs, lbl, wb_op_k, wb_uid, seed, fn_name, rtk)
+            emit_vm_wb_direct_bin(mut out, n_regs, lbl, wb_op_k, wb_uid, wb_seq, seed, fn_name, rtk)
+            wb_seq += 1
         } else {
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_va", "${lbl}_la")
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_vb", "${lbl}_lb")
@@ -1041,7 +1041,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
             valt_base[vai] + (vm_derive_u64(seed, fn_name, valt_keys[vai]) % 3)
         }
         if valt_mba[vai] <= 2 && vv == 7 {
-            emit_vm_wb_direct_bin(mut out, n_regs, px, valt_mba[vai], 9011 + vai, seed, fn_name, rtk)
+            emit_vm_wb_direct_bin(mut out, n_regs, px, valt_mba[vai], 9011 + vai, wb_seq, seed, fn_name, rtk)
+            wb_seq += 1
         } else {
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w2", "%${px}_va", "${px}_la")
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w3", "%${px}_vb", "${px}_lb")
@@ -1061,10 +1062,14 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         let pr = cmp_preds[ci2]
         out.push("${lbl}:")
         emit_vm_load_ops(mut out, "${lbl}", 7)
-        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_va", "${lbl}_la")
-        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_vb", "${lbl}_lb")
-        out.push("  %${lbl}_c = icmp ${pr} i64 %${lbl}_va, %${lbl}_vb")
-        out.push("  %${lbl}_r = zext i1 %${lbl}_c to i64")
+        if pr == "eq" || pr == "ne" {
+            emit_vm_slot_eq_rekey(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_w3", pr, "%${lbl}_r", "${lbl}_eq")
+        } else {
+            emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_va", "${lbl}_la")
+            emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_vb", "${lbl}_lb")
+            out.push("  %${lbl}_c = icmp ${pr} i64 %${lbl}_va, %${lbl}_vb")
+            out.push("  %${lbl}_r = zext i1 %${lbl}_c to i64")
+        }
         emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%${lbl}_w1", "%${lbl}_r", "${lbl}_sd")
         if pr == "eq" || pr == "ne" || pr == "ult" || pr == "slt" || pr == "sle" || pr == "sgt" {
             emit_vm_threaded_dispatch(mut out, "dt_${lbl}", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -1122,20 +1127,18 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         site_id += 1
     }
 
-    emit_vm_superop_handlers(mut out, n_regs, n_locs, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name, rtk, mut site_id)
+    emit_vm_superop_handlers(mut out, n_regs, n_locs, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name, rtk, mut site_id, mut wb_seq)
 
     out.push("vm_mov:")
     emit_vm_load_ops(mut out, "mv", 3)
-    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%mv_w2", "%mv_v", "mv_l")
-    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%mv_w1", "%mv_v", "mv_s")
+    emit_vm_slot_copy_rekey(mut out, "%vm_regs", n_regs, "%mv_w2", "%vm_regs", n_regs, "%mv_w1", "mv_cp")
     emit_vm_threaded_dispatch(mut out, "dt_mov", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     out.push("vm_mov_alt:")
     emit_vm_load_ops(mut out, "mva", 3)
-    emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%mva_w2", "%mva_v0", "mva_l")
-    out.push("  %mva_v = add i64 %mva_v0, %vm_zp")
-    emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%mva_w1", "%mva_v", "mva_s")
+    out.push("  %mva_w2z = add i64 %mva_w2, %vm_zp")
+    emit_vm_slot_copy_rekey(mut out, "%vm_regs", n_regs, "%mva_w2z", "%vm_regs", n_regs, "%mva_w1", "mva_cp")
     emit_vm_threaded_dispatch(mut out, "dt_mova", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
@@ -1649,10 +1652,13 @@ test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helpe
     assert btxt.contains("vm_decoy_1:")
     assert btxt.contains("vm_decoy_2:")
     assert btxt.contains("vm_decoy_3:")
-    assert btxt.contains("%curdle_mh_9001") || btxt.contains("%curdle_wvmz_9001")
-    assert btxt.contains("%curdle_mh_9002") || btxt.contains("%curdle_wvmz_9002")
-    assert btxt.contains("%curdle_mh_9003") || btxt.contains("%curdle_wvmz_9003")
-    assert btxt.contains("%curdle_wvmz_900")
+    assert btxt.contains("%curdle_mh_9001") || btxt.contains("%curdle_wbo_9001")
+    assert btxt.contains("%curdle_mh_9002") || btxt.contains("%curdle_wbo_9002")
+    assert btxt.contains("%curdle_mh_9003") || btxt.contains("%curdle_wbo_9003")
+    assert btxt.contains("%curdle_wbo_900")
+    assert btxt.contains("%ll_cp_rk = add i64 %ll_cp_rk0, %vm_zp")
+    assert btxt.contains("%mv_cp_rk = add i64 %mv_cp_rk0, %vm_zp")
+    assert btxt.contains("%vm_eq_eq_rk = add i64 %vm_eq_eq_rk0, %vm_zp")
     assert btxt.contains("_la_rk0 = xor i64")
     assert btxt.contains("_la_rk = add i64")
     assert btxt.contains("_sd_rk0 = xor i64")
@@ -1737,4 +1743,8 @@ test "vm superoperator fusion reduces instruction count and remaps branches clea
     assert vtxt.contains("vm_sup_imm_xor:")
     assert vtxt.contains("vm_sup_imm_add:")
     assert vtxt.contains("vm_sup_imm_and:")
+    assert vtxt.contains("%dt_ent_rk20 = xor i64 %dt_ent_k2, %vm_om2")
+    assert vtxt.contains("%dt_ent_rk30 = xor i64 %dt_ent_k3, %vm_om3")
+    assert vtxt.contains("%s58_rk0_0 = xor i64 %vm_om3, %s58_mk")
+    assert vtxt.contains("%s58_rk_0 = add i64 %s58_rk0_0, %vm_zp")
 }

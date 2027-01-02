@@ -192,6 +192,50 @@ priv fn emit_vm_slot_store_rekey(
     out.push("  store i64 %${pfx}_mv, ptr %${pfx}_p, align 8")
 }
 
+priv fn emit_vm_slot_copy_rekey(
+    mut out: Vec<str>,
+    src_arr: str,
+    src_len: u64,
+    src_idx: str,
+    dst_arr: str,
+    dst_len: u64,
+    dst_idx: str,
+    pfx: str,
+) {
+    out.push("  %${pfx}_sp = getelementptr inbounds [${src_len} x i64], ptr ${src_arr}, i64 0, i64 ${src_idx}")
+    out.push("  %${pfx}_raw = load i64, ptr %${pfx}_sp, align 8")
+    out.push("  %${pfx}_mss = mul i64 ${src_idx}, %vm_rms")
+    out.push("  %${pfx}_msd = mul i64 ${dst_idx}, %vm_rms")
+    out.push("  %${pfx}_rk0 = xor i64 %${pfx}_mss, %${pfx}_msd")
+    out.push("  %${pfx}_rk = add i64 %${pfx}_rk0, %vm_zp")
+    out.push("  %${pfx}_mv = xor i64 %${pfx}_raw, %${pfx}_rk")
+    out.push("  %${pfx}_dp = getelementptr inbounds [${dst_len} x i64], ptr ${dst_arr}, i64 0, i64 ${dst_idx}")
+    out.push("  store i64 %${pfx}_mv, ptr %${pfx}_dp, align 8")
+}
+
+priv fn emit_vm_slot_eq_rekey(
+    mut out: Vec<str>,
+    arr_sym: str,
+    arr_len: u64,
+    idx_a: str,
+    idx_b: str,
+    pred: str,
+    dst: str,
+    pfx: str,
+) {
+    out.push("  %${pfx}_pa = getelementptr inbounds [${arr_len} x i64], ptr ${arr_sym}, i64 0, i64 ${idx_a}")
+    out.push("  %${pfx}_ra = load i64, ptr %${pfx}_pa, align 8")
+    out.push("  %${pfx}_pb = getelementptr inbounds [${arr_len} x i64], ptr ${arr_sym}, i64 0, i64 ${idx_b}")
+    out.push("  %${pfx}_rb = load i64, ptr %${pfx}_pb, align 8")
+    out.push("  %${pfx}_msa = mul i64 ${idx_a}, %vm_rms")
+    out.push("  %${pfx}_msb = mul i64 ${idx_b}, %vm_rms")
+    out.push("  %${pfx}_rk0 = xor i64 %${pfx}_msa, %${pfx}_msb")
+    out.push("  %${pfx}_rk = add i64 %${pfx}_rk0, %vm_zp")
+    out.push("  %${pfx}_bina = xor i64 %${pfx}_rb, %${pfx}_rk")
+    out.push("  %${pfx}_c = icmp ${pred} i64 %${pfx}_ra, %${pfx}_bina")
+    out.push("  ${dst} = zext i1 %${pfx}_c to i64")
+}
+
 priv fn emit_vm_from_i64(mut out: Vec<str>, ty: str, v64: str, pfx: str) -> str {
     if ty == "i64" {
         return v64.clone()
@@ -325,7 +369,7 @@ priv fn emit_vm_threaded_dispatch(
 
     let rkn = emit_vm_rk_advance(mut out, t, "%${t}_rkc", "%${t}_op", rk_mode)
 
-    let mid1 = "  store i64 ~RK, ptr %vm_rk, align 8\n  %T_x1a = add i64 %T_x0, %vm_kl\n  %T_x1 = xor i64 %T_x1a, %T_op\n  %T_s1 = lshr i64 %T_x1, %vm_rsh\n  %T_y1 = xor i64 %T_x1, %T_s1\n  %T_k1 = mul i64 %T_y1, %vm_kx\n  %T_w1 = xor i64 ~E1, %T_k1\n  %T_w1m = xor i64 %T_w1, %vm_om1\n  store i64 %T_w1m, ptr %vm_w1, align 8\n  %T_x2a = add i64 %T_x1, %vm_kl\n  %T_x2 = xor i64 %T_x2a, %T_op\n  %T_s2 = lshr i64 %T_x2, %vm_rsh\n  %T_y2 = xor i64 %T_x2, %T_s2\n  %T_k2 = mul i64 %T_y2, %vm_kx\n  %T_w2 = xor i64 ~E2, %T_k2\n  %T_w2m = xor i64 %T_w2, %vm_om2\n  store i64 %T_w2m, ptr %vm_w2, align 8\n  %T_x3a = add i64 %T_x2, %vm_kl\n  %T_x3 = xor i64 %T_x3a, %T_op\n  %T_s3 = lshr i64 %T_x3, %vm_rsh\n  %T_y3 = xor i64 %T_x3, %T_s3\n  %T_k3 = mul i64 %T_y3, %vm_kx\n  %T_w3 = xor i64 ~E3, %T_k3\n  %T_w3m = xor i64 %T_w3, %vm_om3\n  store i64 %T_w3m, ptr %vm_w3, align 8\n  %T_oob = icmp uge i64 %T_op, 63\n  %T_idx = select i1 %T_oob, i64 63, i64 %T_op\n  %T_htp = getelementptr inbounds [64 x i64], ptr ~H, i64 0, i64 %T_idx\n  %T_hte = load i64, ptr %T_htp, align 8\n  %T_htm = mul i64 %T_idx, %vm_hts\n  %T_sz = mul i64 %vm_zp, ~S"
+    let mid1 = "  store i64 ~RK, ptr %vm_rk, align 8\n  %T_x1a = add i64 %T_x0, %vm_kl\n  %T_x1 = xor i64 %T_x1a, %T_op\n  %T_s1 = lshr i64 %T_x1, %vm_rsh\n  %T_y1 = xor i64 %T_x1, %T_s1\n  %T_k1 = mul i64 %T_y1, %vm_kx\n  %T_rk10 = xor i64 %T_k1, %vm_om1\n  %T_rk1 = add i64 %T_rk10, %vm_zp\n  %T_w1m = xor i64 ~E1, %T_rk1\n  store i64 %T_w1m, ptr %vm_w1, align 8\n  %T_x2a = add i64 %T_x1, %vm_kl\n  %T_x2 = xor i64 %T_x2a, %T_op\n  %T_s2 = lshr i64 %T_x2, %vm_rsh\n  %T_y2 = xor i64 %T_x2, %T_s2\n  %T_k2 = mul i64 %T_y2, %vm_kx\n  %T_rk20 = xor i64 %T_k2, %vm_om2\n  %T_rk2 = add i64 %T_rk20, %vm_zp\n  %T_w2m = xor i64 ~E2, %T_rk2\n  store i64 %T_w2m, ptr %vm_w2, align 8\n  %T_x3a = add i64 %T_x2, %vm_kl\n  %T_x3 = xor i64 %T_x3a, %T_op\n  %T_s3 = lshr i64 %T_x3, %vm_rsh\n  %T_y3 = xor i64 %T_x3, %T_s3\n  %T_k3 = mul i64 %T_y3, %vm_kx\n  %T_rk30 = xor i64 %T_k3, %vm_om3\n  %T_rk3 = add i64 %T_rk30, %vm_zp\n  %T_w3m = xor i64 ~E3, %T_rk3\n  store i64 %T_w3m, ptr %vm_w3, align 8\n  %T_oob = icmp uge i64 %T_op, 63\n  %T_idx = select i1 %T_oob, i64 63, i64 %T_op\n  %T_htp = getelementptr inbounds [64 x i64], ptr ~H, i64 0, i64 %T_idx\n  %T_hte = load i64, ptr %T_htp, align 8\n  %T_htm = mul i64 %T_idx, %vm_hts\n  %T_sz = mul i64 %vm_zp, ~S"
     vm_push_lines(mut out, mid1.replace("%T", "%${t}").replace("~RK", rkn).replace("~E1", ew_w1).replace("~E2", ew_w2).replace("~E3", ew_w3).replace("~H", ht_sym).replace("~S", "${site_salt}"))
 
     let tail = if (site_id & 1) == 0 {

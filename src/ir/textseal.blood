@@ -360,10 +360,16 @@ priv fn emit_text_seal_and_verify_ir(
         "@__curdle_x_start"
     }
 
+    let use_comdat = target_os == "windows" || target_os == "linux"
+    let comdat_part = if use_comdat { " comdat" } else { "" }
+
     let sealed_m0 = p.magic0 ^ p.seal_k0
     let sealed_m1 = p.magic1 ^ p.seal_k2
 
-    out.push("define internal fastcc i64 ${verify_sym}_v0(i64 %salt) optnone noinline ${sec_attr} {")
+    if use_comdat {
+        out.push("$$_curdle_text_verify_${p.tag}_v0 = comdat any")
+    }
+    out.push("define linkonce_odr hidden fastcc i64 ${verify_sym}_v0(i64 %salt) optnone noinline ${sec_attr}${comdat_part} {")
     out.push("entry:")
     out.push("  %ip = alloca i64, align 8")
     out.push("  %ap = alloca i64, align 8")
@@ -442,7 +448,10 @@ priv fn emit_text_seal_and_verify_ir(
     out.push("  ret i64 %res")
     out.push("}")
 
-    out.push("define internal fastcc i64 ${verify_sym}_v1(i64 %salt) optnone noinline ${sec_attr} {")
+    if use_comdat {
+        out.push("$$_curdle_text_verify_${p.tag}_v1 = comdat any")
+    }
+    out.push("define linkonce_odr hidden fastcc i64 ${verify_sym}_v1(i64 %salt) optnone noinline ${sec_attr}${comdat_part} {")
     out.push("entry:")
     out.push("  %rp = alloca i64, align 8")
     out.push("  %ap = alloca i64, align 8")
@@ -521,7 +530,10 @@ priv fn emit_text_seal_and_verify_ir(
     out.push("  ret i64 %res")
     out.push("}")
 
-    out.push("define internal fastcc i64 ${verify_sym}_v2(i64 %salt) optnone noinline ${sec_attr} {")
+    if use_comdat {
+        out.push("$$_curdle_text_verify_${p.tag}_v2 = comdat any")
+    }
+    out.push("define linkonce_odr hidden fastcc i64 ${verify_sym}_v2(i64 %salt) optnone noinline ${sec_attr}${comdat_part} {")
     out.push("entry:")
     out.push("  %ip = alloca i64, align 8")
     out.push("  %ap = alloca i64, align 8")
