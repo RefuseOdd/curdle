@@ -199,7 +199,7 @@ priv fn emit_svm_wb_direct_bin(
     let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
     let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, uid, ev_idx, op_k, rtk)
     let weyl = derive_u64_mask(seed, "svmw:${fn_name}", uid) | 1
-    emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%${pfx}_ioa", "%${pfx}_iob", "%${pfx}_ior", "${pfx}_io")
+    emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%curdle_dyn_p", "%${pfx}_ioa", "%${pfx}_iob", "%${pfx}_ior", "${pfx}_io")
     emit_svm_stk_pop_rekey(mut out, "%${pfx}_ioa", "%${pfx}_va", "${pfx}_pa")
     emit_svm_acc_load_rekey(mut out, "%${pfx}_iob", "%${pfx}_vb", "${pfx}_lb")
     emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_enc, ev_idx, uid, "%${pfx}_io_k2", "%${pfx}_io_dyn", "%${pfx}_io_dm", rtk)
@@ -1175,7 +1175,13 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
     out.push("  %svm_d0a = xor i64 %svm_ent_v, %svm_tsc_v")
     out.push("  %svm_d0b = xor i64 %svm_d0a, %svm_stk_v")
     out.push("  %svm_k1o = or i64 %svm_kb1a, 1")
-    out.push("  %svm_dyn0 = mul i64 %svm_d0b, %svm_k1o")
+    out.push("  %svm_k2o = or i64 %svm_kb1b, 1")
+    out.push("  %svm_dyn0a = mul i64 %svm_d0b, %svm_k1o")
+    out.push("  %svm_dyn0s = lshr i64 %svm_dyn0a, 31")
+    out.push("  %svm_dyn0b = xor i64 %svm_dyn0a, %svm_dyn0s")
+    out.push("  %svm_dyn0c = mul i64 %svm_dyn0b, %svm_k2o")
+    out.push("  %svm_dyn0t = lshr i64 %svm_dyn0c, 29")
+    out.push("  %svm_dyn0 = xor i64 %svm_dyn0c, %svm_dyn0t")
     out.push("  store i64 %svm_dyn0, ptr %curdle_dyn_p, align 8")
     out.push("  %svm_dyn1l = shl i64 %svm_dyn0, 11")
     out.push("  %svm_dyn1r = lshr i64 %svm_dyn0, 53")
@@ -1569,7 +1575,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
             svm_wb_seq += 1
             let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, suid, ev_idx, sim_mba[sim_i], rtk)
             let weyl = derive_u64_mask(seed, "svmw:${fn_name}", suid) | 1
-            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%ss${oid}_ioa", "%ss${oid}_iob", "%ss${oid}_ior", "ss${oid}_io")
+            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%curdle_dyn_p", "%ss${oid}_ioa", "%ss${oid}_iob", "%ss${oid}_ior", "ss${oid}_io")
             emit_svm_slot_load_rekey(mut out, "%svm_frm", n_regs, "%ss${oid}_src", "%ss${oid}_ioa", "%ss${oid}_va", "ss${oid}_l")
             out.push("  %ss${oid}_cr = load i64, ptr %svm_a2, align 8")
             out.push("  %ss${oid}_crk0 = xor i64 %svm_om2, %ss${oid}_iob")
@@ -1646,7 +1652,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
             svm_wb_seq += 1
             let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, s49_uid, ev_idx, s49_op_k, rtk)
             let weyl = derive_u64_mask(seed, "svmw:${fn_name}", s49_uid) | 1
-            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%ss49_${ab_i}_ioa", "%ss49_${ab_i}_iob", "%ss49_${ab_i}_ior", "ss49_${ab_i}_io")
+            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%curdle_dyn_p", "%ss49_${ab_i}_ioa", "%ss49_${ab_i}_iob", "%ss49_${ab_i}_ior", "ss49_${ab_i}_io")
             emit_svm_acc_load_rekey(mut out, "%ss49_${ab_i}_ioa", "%ss49_${ab_i}_va", "ss49_${ab_i}_la")
             emit_svm_slot_load_rekey(mut out, "%svm_frm", n_regs, "%ss49_rb", "%ss49_${ab_i}_iob", "%ss49_${ab_i}_vb", "ss49_${ab_i}_lb")
             emit_wb_eval_vm_encoded(mut out, "%ss49_r${ab_i}", "%ss49_${ab_i}_va", "%ss49_${ab_i}_vb", op_enc, ev_idx, s49_uid, "%ss49_${ab_i}_io_k2", "%ss49_${ab_i}_io_dyn", "%ss49_${ab_i}_io_dm", rtk)
@@ -1692,7 +1698,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
             svm_wb_seq += 1
             let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, suid50, ev_idx, s50_mba[s50_i], rtk)
             let weyl = derive_u64_mask(seed, "svmw:${fn_name}", suid50) | 1
-            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%ss50_${s50_i}_ioa", "%ss50_${s50_i}_iob", "%ss50_${s50_i}_ior", "ss50_${s50_i}_io")
+            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%curdle_dyn_p", "%ss50_${s50_i}_ioa", "%ss50_${s50_i}_iob", "%ss50_${s50_i}_ior", "ss50_${s50_i}_io")
             emit_svm_slot_load_rekey(mut out, "%svm_locs", n_locs, "%ss50_loc", "%ss50_${s50_i}_ioa", "%ss50_${s50_i}_va", "ss50_${s50_i}_la")
             emit_svm_slot_load_rekey(mut out, "%svm_frm", n_regs, "%ss50_rb", "%ss50_${s50_i}_iob", "%ss50_${s50_i}_vb", "ss50_${s50_i}_lb")
             emit_wb_eval_vm_encoded(mut out, "%ss50_r${s50_i}", "%ss50_${s50_i}_va", "%ss50_${s50_i}_vb", op_enc, ev_idx, suid50, "%ss50_${s50_i}_io_k2", "%ss50_${s50_i}_io_dyn", "%ss50_${s50_i}_io_dm", rtk)

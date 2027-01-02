@@ -1672,8 +1672,8 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_lb.ir.contains("noinline {")
     assert res_v10.ir.contains("@_curdle_wbt_")
     assert res_v10.ir.contains("@_curdle_wbe_")
-    assert res_v10.ir.contains("[10928 x i8]")
-    assert res_v10.ir.contains("[1366 x i64]")
+    assert res_v10.ir.contains("[10960 x i8]")
+    assert res_v10.ir.contains("[1370 x i64]")
     assert res_v10.ir.contains("fastcc i64 @_curdle_wb_eval0_")
     assert res_v10.ir.contains("fastcc i64 @_curdle_wb_eval1_")
     assert res_v10.ir.contains("fastcc i64 @_curdle_wb_eval2_")
@@ -1703,6 +1703,17 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_ch.ir.contains("%curdle_wbzp = xor i64 %curdle_zp0, %curdle_zpk2")
     assert res_ch.ir.contains("%curdle_crka_")
     assert res_ch.ir.contains("%curdle_dyn_p = alloca i64, align 8")
+    let ir_loop_phi = "define i64 @blood$$app_app.loop_phi$$1(i64 %a, i64 %b) {\nentry:\n  br label %loop\nloop:\n  %x = phi i64 [ %a, %entry ], [ %s0, %loop ]\n  %s0 = add i64 %x, %b\n  %s1 = xor i64 %s0, %b\n  %done = icmp eq i64 %s1, %a\n  br i1 %done, label %exit, label %loop\nexit:\n  ret i64 %s1\n}\n"
+    let res_lp = obfuscate_llvm_ir(cfg_ten, "a1b2c3d4e5f60718", ir_loop_phi)
+    assert res_lp.ir.contains("%s0 = ")
+    let ir_ooo = "define i64 @blood$$app_app.order$$1(i64 %a, i64 %b, i64 %c, i64 %d) {\nentry:\n  br label %first\nsecond:\n  %k = xor i64 %x1, %x2\n  %k1 = add i64 %k, %x3\n  ret i64 %k1\nfirst:\n  %x0 = add i64 %a, %b\n  %x1 = xor i64 %x0, %c\n  %x2 = sub i64 %x1, %d\n  %x3 = add i64 %x2, %a\n  %x4 = xor i64 %x3, %b\n  br label %second\n}\n"
+    let res_ooo = obfuscate_llvm_ir(cfg_ten, "000000000142cdba", ir_ooo)
+    assert res_ooo.ir.contains("%x1 = ")
+    let ir_qssa = "define i64 @blood$$app_app.qssa$$1(i64 %curdle_dyn_p, i64 %curdle_wbzp) {\nentry:\n  %\"q.0\" = add i64 %curdle_dyn_p, %curdle_wbzp\n  %\"q.1\" = xor i64 %\"q.0\", %curdle_wbzp\n  %\"q.2\" = sub i64 %\"q.1\", %curdle_dyn_p\n  %\"q.3\" = add i64 %\"q.2\", %curdle_wbzp\n  %\"q.4\" = xor i64 %\"q.3\", %curdle_dyn_p\n  %\"q.5\" = sub i64 %\"q.4\", %curdle_wbzp\n  %\"q.6\" = add i64 %\"q.5\", %curdle_dyn_p\n  %\"q.7\" = xor i64 %\"q.6\", %curdle_wbzp\n  %\"q.8\" = sub i64 %\"q.7\", %curdle_dyn_p\n  %\"q.9\" = add i64 %\"q.8\", %curdle_wbzp\n  %\"q.10\" = xor i64 %\"q.9\", %curdle_dyn_p\n  %\"q.11\" = mul i64 %\"q.9\", %\"q.10\"\n  ret i64 %\"q.11\"\n}\n"
+    let res_qssa = obfuscate_llvm_ir(cfg_ten, "0000000000000000", ir_qssa)
+    assert res_qssa.ir.contains("%\"q.9\" = ")
+    assert res_qssa.ir.contains("%curdle_dyn_p_0 = alloca i64, align 8")
+    assert !res_qssa.ir.contains("%curdle_dyn_p = alloca i64, align 8")
     let ir_ten_ov = "declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\ndefine i64 @blood$$app_app.ten_ov$$1(i64 %a, i64 %b) {\nentry:\n  %p0 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)\n  %x0 = extractvalue { i64, i1 } %p0, 0\n  %p1 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x0, i64 %b)\n  %x1 = extractvalue { i64, i1 } %p1, 0\n  %p2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x1, i64 %a)\n  %x2 = extractvalue { i64, i1 } %p2, 0\n  %p3 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x2, i64 %b)\n  %x3 = extractvalue { i64, i1 } %p3, 0\n  %p4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x3, i64 %a)\n  %x4 = extractvalue { i64, i1 } %p4, 0\n  %p5 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x4, i64 %b)\n  %x5 = extractvalue { i64, i1 } %p5, 0\n  %p6 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x5, i64 %a)\n  %x6 = extractvalue { i64, i1 } %p6, 0\n  %p7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x6, i64 %b)\n  %x7 = extractvalue { i64, i1 } %p7, 0\n  %p8 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x7, i64 %a)\n  %x8 = extractvalue { i64, i1 } %p8, 0\n  %p9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x8, i64 %b)\n  %x9 = extractvalue { i64, i1 } %p9, 0\n  ret i64 %x9\n}\n"
     let ov_i: u64 = 0
     while ov_i < 16 {
