@@ -944,6 +944,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
 
     let bin_lbls: Vec<str> = ["vm_add", "vm_sub", "vm_mul", "vm_udiv", "vm_sdiv", "vm_urem", "vm_srem", "vm_and", "vm_or", "vm_xor", "vm_shl", "vm_lshr", "vm_ashr"]
     let bin_ops: Vec<str> = ["add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "and", "or", "xor", "shl", "lshr", "ashr"]
+    let wb_prim = vm_derive_u64(seed, fn_name, "h_wb") % 3
     let bi: u64 = 0
     while bi < bin_lbls.len() {
         let lbl = bin_lbls[bi]
@@ -953,13 +954,13 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_va", "${lbl}_la")
         emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_vb", "${lbl}_lb")
         if op == "xor" {
-            let v = vm_derive_u64(seed, fn_name, "h_xor") % 4
+            let v = if wb_prim == 0 { 7 } else { vm_derive_u64(seed, fn_name, "h_xor") % 4 }
             emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 0, v, 9001, seed, fn_name, rtk)
         } else if op == "add" {
-            let v = vm_derive_u64(seed, fn_name, "h_add") % 4
+            let v = if wb_prim == 1 { 7 } else { vm_derive_u64(seed, fn_name, "h_add") % 4 }
             emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 1, v, 9002, seed, fn_name, rtk)
         } else if op == "sub" {
-            let v = vm_derive_u64(seed, fn_name, "h_sub") % 4
+            let v = if wb_prim == 2 { 7 } else { vm_derive_u64(seed, fn_name, "h_sub") % 4 }
             emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9003, seed, fn_name, rtk)
         } else if op == "and" {
             let v = vm_derive_u64(seed, fn_name, "h_and") % 3
