@@ -10,15 +10,58 @@ permissions:
   contents: read
 
 jobs:
-  build-linux:
+  preflight:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Clang and LLD
+      - name: Verify tag matches package.blood version
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
+          set -euo pipefail
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(awk -F'"' '/version:/ { print $2; exit }' package.blood)"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Tag version ($TAG_VER) does not match package.blood version ($PKG_VER)." >&2
+            exit 1
+          fi
+
+      - name: Reject already-published release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          HTTP_CODE="$(curl -sS -o /tmp/rel.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
+          if [ "$HTTP_CODE" = "404" ]; then
+            echo "No existing release for $TAG; safe to publish."
+          elif [ "$HTTP_CODE" = "200" ]; then
+            if ! jq -e '.draft == true' /tmp/rel.json >/dev/null 2>&1; then
+              echo "Release $TAG is already published or returned unexpected metadata; refusing to overwrite assets in place." >&2
+              exit 1
+            fi
+          else
+            echo "Failed to query release status for $TAG (HTTP $HTTP_CODE); failing closed." >&2
+            exit 1
+          fi
+
+  build-linux:
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure Clang and LLD
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+          fi
 
       - name: Install pinned Blood
         uses: ./.github/actions/install-blood
@@ -34,7 +77,6 @@ jobs:
           ./curdle-linux-x86_64 verify --preset hardened -- --help
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --count 2 --curdle-seeds 1
-          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --check-budgets
           ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64"
           sha256sum curdle-linux-x86_64 > curdle-linux-x86_64.sha256
 
@@ -46,8 +88,34 @@ jobs:
             curdle-linux-x86_64
             curdle-linux-x86_64.sha256
 
+  bench-linux:
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure Clang and LLD
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+          fi
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Run release benchmark budgets (Linux)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle-linux-x86_64
+          (cd tests/harness && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle-linux-x86_64" --repo "$GITHUB_WORKSPACE" --check-budgets
+
   build-windows:
+    needs: [preflight]
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -77,8 +145,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\curdle-harness.exe fuzz --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --count 2 --curdle-seeds 1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\curdle-harness.exe bench --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $h = (Get-FileHash curdle-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
@@ -92,8 +158,32 @@ jobs:
             curdle-windows-x86_64.exe
             curdle-windows-x86_64.exe.sha256
 
+  bench-windows:
+    needs: [preflight]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Run release benchmark budgets (Windows)
+        shell: pwsh
+        run: |
+          blood build --release -o curdle-windows-x86_64.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location tests\harness
+          blood build --release -o "$env:GITHUB_WORKSPACE\curdle-harness.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          .\curdle-harness.exe bench --curdle "$env:GITHUB_WORKSPACE\curdle-windows-x86_64.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   build-macos:
-    runs-on: macos-latest
+    needs: [preflight]
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -111,7 +201,6 @@ jobs:
           ./curdle-macos-arm64 verify --preset hardened -- --help
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --count 2 --curdle-seeds 1
-          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --check-budgets
           ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64"
           shasum -a 256 curdle-macos-arm64 > curdle-macos-arm64.sha256
 
@@ -123,8 +212,25 @@ jobs:
             curdle-macos-arm64
             curdle-macos-arm64.sha256
 
+  bench-macos:
+    needs: [preflight]
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Run release benchmark budgets (macOS)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle-macos-arm64
+          (cd tests/harness && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle-macos-arm64" --repo "$GITHUB_WORKSPACE" --check-budgets
+
   publish-release:
-    needs: [build-linux, build-windows, build-macos]
+    needs: [preflight, build-linux, bench-linux, build-windows, bench-windows, build-macos, bench-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
