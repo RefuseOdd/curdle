@@ -419,8 +419,10 @@ priv fn emit_vm_ht_init_fn(
     seed: str,
     rtk: RtkTable,
     fill_tag: str,
+    sec_attr: str,
 ) {
-    out.push("define internal void ${init_sym}() optnone noinline {")
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
+    out.push("define internal void ${init_sym}() optnone noinline${sec_part} {")
     out.push("entry:")
     emit_vm_hidden_i64_b1(mut out, "%ht_k", ht_key, seed, fn_name, 16, rtk)
     emit_vm_hidden_i64_b1(mut out, "%ht_s", ht_stride, seed, fn_name, 17, rtk)

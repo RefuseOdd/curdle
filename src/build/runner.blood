@@ -379,13 +379,14 @@ priv fn run_curdle_build(
                 )
                 return 1
             }
-            if !staged_out.is_empty() && !final_output.is_empty() {
-                let _ = std.sys.Fs.copy_file(staged_out, final_output)?
-            }
-            let (_, seal_err) = seal_binary_file(final_output, seed)?
+            let seal_target = if !staged_out.is_empty() { staged_out.clone() } else { final_output.clone() }
+            let (_, seal_err) = seal_binary_file(seal_target, seed)?
             if !seal_err.is_empty() {
                 std.sys.Stdio.eprintln("curdle build: text seal failed: ${seal_err}")
                 return 1
+            }
+            if !staged_out.is_empty() && !final_output.is_empty() {
+                let _ = std.sys.Fs.copy_file(staged_out, final_output)?
             }
             let bin_bytes = std.sys.Fs.read(final_output)?
             let out_size = bin_bytes.len()

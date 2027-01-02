@@ -162,10 +162,19 @@ priv fn format_rtk_globals_and_ctor(
         ti += 1
     }
     out.push("  %at_diff = xor i64 ${prev_at}, ${at_exp.to_i64()}")
+    if !text_verify_sym.is_empty() {
+        let salt_b1 = derive_u64_mask(seed, "txs:b1", 1) | 1
+        let exp_b1 = text_seal_expected_token(seed, salt_b1)
+        out.push("  %tx_r = call fastcc i64 ${text_verify_sym}(i64 ${salt_b1.to_i64()})")
+        out.push("  %tx_diff = xor i64 %tx_r, ${exp_b1.to_i64()}")
+    } else {
+        out.push("  %tx_diff = add i64 0, 0")
+    }
     if !ad_check_sym.is_empty() {
         out.push("  %ad_diff = call fastcc i64 ${ad_check_sym}()")
         if ad_trap_on_detect {
-            out.push("  %ad_hit = icmp ne i64 %ad_diff, 0")
+            out.push("  %ad_hit_v = or i64 %ad_diff, %tx_diff")
+            out.push("  %ad_hit = icmp ne i64 %ad_hit_v, 0")
             out.push("  br i1 %ad_hit, label %ad_trap, label %ad_ok")
             out.push("ad_trap:")
             out.push("  call void @llvm.trap()")
@@ -176,12 +185,7 @@ priv fn format_rtk_globals_and_ctor(
     } else {
         out.push("  %poison0 = add i64 %at_diff, 0")
     }
-    if !text_verify_sym.is_empty() {
-        out.push("  %tx_diff = call fastcc i64 ${text_verify_sym}()")
-        out.push("  %poison = or i64 %poison0, %tx_diff")
-    } else {
-        out.push("  %poison = add i64 %poison0, 0")
-    }
+    out.push("  %poison = or i64 %poison0, %tx_diff")
     out.push("  store i64 0, ptr %i_p, align 8")
     out.push("  br label %at_loop")
     out.push("at_loop:")
@@ -256,7 +260,10 @@ priv fn format_rtk_globals_and_ctor(
         out.push("  %p2_val0 = add i64 %at2_diff, 0")
     }
     if !text_verify_sym.is_empty() {
-        out.push("  %tx2_diff = call fastcc i64 ${text_verify_sym}()")
+        let salt_b2 = derive_u64_mask(seed, "txs:b2", 2) | 1
+        let exp_b2 = text_seal_expected_token(seed, salt_b2)
+        out.push("  %tx2_r = call fastcc i64 ${text_verify_sym}(i64 ${salt_b2.to_i64()})")
+        out.push("  %tx2_diff = xor i64 %tx2_r, ${exp_b2.to_i64()}")
         out.push("  %p2_val = or i64 %p2_val0, %tx2_diff")
     } else {
         out.push("  %p2_val = add i64 %p2_val0, 0")

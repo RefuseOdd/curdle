@@ -115,15 +115,20 @@ priv fn find_macho64_curdle_x(buf: [u8]) -> Option<(u64, u64)> {
         return .None
     }
     let .Some(ncmds) = seal_read_u32_le(buf, 16) else { return .None }
+    let .Some(sizeofcmds) = seal_read_u32_le(buf, 20) else { return .None }
+    if 32 + sizeofcmds > buf.len() {
+        return .None
+    }
+    let cmds_end = 32 + sizeofcmds
     let off: u64 = 32
     let ci: u64 = 0
     while ci < ncmds {
-        if off + 8 > buf.len() {
+        if off + 8 > cmds_end {
             return .None
         }
         let .Some(cmd) = seal_read_u32_le(buf, off) else { return .None }
         let .Some(cmdsize) = seal_read_u32_le(buf, off + 4) else { return .None }
-        if cmdsize < 8 || off + cmdsize > buf.len() {
+        if cmdsize < 8 || off + cmdsize > cmds_end {
             return .None
         }
         if cmd == 25 && cmdsize >= 72 {
@@ -168,6 +173,13 @@ priv fn find_pe64_curdle_x(buf: [u8]) -> Option<(u64, u64)> {
     }
     let .Some(num_secs) = seal_read_u16_le(buf, pe_off + 6) else { return .None }
     let .Some(opt_sz) = seal_read_u16_le(buf, pe_off + 20) else { return .None }
+    if opt_sz < 2 {
+        return .None
+    }
+    let .Some(opt_magic) = seal_read_u16_le(buf, pe_off + 24) else { return .None }
+    if opt_magic != 0x020b {
+        return .None
+    }
     let sec_tab = pe_off + 24 + opt_sz
     let si: u64 = 0
     while si < num_secs {
@@ -234,13 +246,17 @@ priv fn find_seal_marker_positions(buf: [u8], m0: u64, m1: u64) -> Vec<u64> {
 priv fn seal_binary_bytes(mut buf: Vec<u8>, seed: str) -> (bool, str) {
     let p = make_text_seal_params(seed)
     let hits = find_seal_marker_positions(buf.view_of(), p.magic0, p.magic1)
+    let sec_opt = find_curdle_x_section(buf.view_of())
     if hits.is_empty() {
+        if sec_opt is .Some(_) {
+            return (false, "curdle_x executable section present without text seal marker")
+        }
         return (false, "")
     }
     if hits.len() > 1 {
         return (false, "ambiguous text seal markers (${hits.len()})")
     }
-    let .Some((sec_off, sec_len)) = find_curdle_x_section(buf.view_of()) else {
+    let .Some((sec_off, sec_len)) = sec_opt else {
         return (false, "curdle_x executable section not found in linked binary")
     }
     let sec_slice = buf[sec_off..(sec_off + sec_len)]
@@ -340,6 +356,7 @@ test "seal_binary_bytes locates and seals ELF64, Mach-O64, and PE32+ curdle_x se
     macho[2] = 0xed
     macho[3] = 0xfe
     macho[16] = 1
+    macho[20] = 152
     macho[32] = 25
     macho[36] = 152
     let tseg = "__TEXT"
@@ -381,6 +398,8 @@ test "seal_binary_bytes locates and seals ELF64, Mach-O64, and PE32+ curdle_x se
     pe[65] = 69
     pe[70] = 1
     pe[84] = 16
+    pe[88] = 0x0b
+    pe[89] = 0x02
     let psec = ".curdx"
     let psi: u64 = 0
     while psi < psec.len() {

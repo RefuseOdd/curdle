@@ -584,7 +584,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let ad_check_sym = ""
     let ad_trap_on_detect = cfg.preset == .Standard && cfg.vm_functions.is_empty() && cfg.protect_functions.is_empty()
     if vm_err.is_empty() && cfg.anti_debug && cfg.preset != .Noop {
-        let (ad_lines, ad_sym, ad_err) = emit_anti_debug_ir(seed, rtk_info.tag, target_os, final_lines)
+        let (ad_lines, ad_sym, ad_err) = emit_anti_debug_ir(seed, rtk_info.tag, target_os, final_lines, sec_attr)
         if !ad_err.is_empty() {
             vm_err = ad_err
         } else {

@@ -329,12 +329,20 @@ priv fn audit_find_curdle_x_section(buf: [u8]) -> Option<(u64, u64)> {
     }
     if buf.len() >= 32 && (audit_read_u32_le(buf, 0) ?? 0) == 0xfeedfacf {
         let .Some(ncmds) = audit_read_u32_le(buf, 16) else { return .None }
+        let .Some(sizeofcmds) = audit_read_u32_le(buf, 20) else { return .None }
+        if 32 + sizeofcmds > buf.len() {
+            return .None
+        }
+        let cmds_end = 32 + sizeofcmds
         let off: u64 = 32
         let ci: u64 = 0
         while ci < ncmds {
+            if off + 8 > cmds_end {
+                return .None
+            }
             let .Some(cmd) = audit_read_u32_le(buf, off) else { return .None }
             let .Some(cmdsize) = audit_read_u32_le(buf, off + 4) else { return .None }
-            if cmdsize < 8 || off + cmdsize > buf.len() {
+            if cmdsize < 8 || off + cmdsize > cmds_end {
                 return .None
             }
             if cmd == 25 && cmdsize >= 72 && audit_match_cstr(buf, off + 8, 16, "__TEXT") {
@@ -362,6 +370,9 @@ priv fn audit_find_curdle_x_section(buf: [u8]) -> Option<(u64, u64)> {
         if pe_off + 24 <= buf.len() && buf[pe_off] == 80 && buf[pe_off + 1] == 69 && buf[pe_off + 2] == 0 && buf[pe_off + 3] == 0 {
             let .Some(num_secs) = audit_read_u16_le(buf, pe_off + 6) else { return .None }
             let .Some(opt_sz) = audit_read_u16_le(buf, pe_off + 20) else { return .None }
+            if opt_sz < 2 || (audit_read_u16_le(buf, pe_off + 24) ?? 0) != 0x020b {
+                return .None
+            }
             let sec_tab = pe_off + 24 + opt_sz
             let si: u64 = 0
             while si < num_secs {
@@ -471,26 +482,38 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
         return 1
     }
     let text_seal_status = "sealed(${cx_sz}B)"
-    if is_windows() || is_file_path("/proc/self/status") {
-        let tt_bin = path_join(tmp, "sentinel_text_tamper${ext}")
-        let _ = std.sys.Fs.copy_file(hard_bin, tt_bin)?
-        let patched_bin = std.sys.Fs.read(tt_bin)?
-        let flip_pos = cx_off + (cx_sz / 2)
-        patched_bin[flip_pos] = patched_bin[flip_pos] ^ 1u8
-        std.sys.Fs.write(tt_bin, patched_bin)?
-        let r_tt = run_cmd(tt_bin, ["AUDIT-SENTINEL-KEY-8841"], "", 5)
-        if r_tt.launch_err {
-            std.sys.Stdio.eprintln("audit: failed launching native .text tamper probe")
-            rm_rf(tmp)
-            return 1
+    let tt_bin = path_join(tmp, "sentinel_text_tamper${ext}")
+    let _ = std.sys.Fs.copy_file(hard_bin, tt_bin)?
+    let patched_bin = std.sys.Fs.read(tt_bin)?
+    let flip_pos = cx_off + cx_sz - 1
+    let pad_i: u64 = 0
+    while pad_i + 3 <= cx_sz {
+        if patched_bin[cx_off + pad_i] == 0xccu8
+            && patched_bin[cx_off + pad_i + 1] == 0xccu8
+            && patched_bin[cx_off + pad_i + 2] == 0xccu8
+        {
+            flip_pos = cx_off + pad_i + 1
+            break
         }
-        if !r_tt.timed_out && r_tt.exit_code == 0 && r_tt.stdout == r_plain.stdout {
-            std.sys.Stdio.eprintln("audit: NATIVE .text TAMPER FAILED — 1-bit patch in curdle_x produced intact output")
-            rm_rf(tmp)
-            return 1
-        }
-        text_seal_status = "1bit-patched-caught(${cx_sz}B)"
+        pad_i += 1
     }
+    patched_bin[flip_pos] = patched_bin[flip_pos] ^ 1u8
+    std.sys.Fs.write(tt_bin, patched_bin)?
+    if !is_windows() && !is_file_path("/proc/self/status") && is_file_path("/usr/bin/codesign") {
+        let cs_tt = run_cmd("/usr/bin/codesign", ["--force", "--sign", "-", tt_bin.clone()], tmp, 30)
+        if cs_tt.timed_out || cs_tt.launch_err || cs_tt.exit_code != 0 {
+            std.sys.Stdio.eprintln("audit: codesign failed on native .text tamper probe")
+            rm_rf(tmp)
+            return 1
+        }
+    }
+    let r_tt = run_cmd(tt_bin, ["AUDIT-SENTINEL-KEY-8841"], "", 5)
+    if r_tt.launch_err || r_tt.timed_out || r_tt.exit_code == 0 {
+        std.sys.Stdio.eprintln("audit: NATIVE .text TAMPER FAILED — 1-bit patch in curdle_x did not fail closed (timeout=${r_tt.timed_out}, exit=${r_tt.exit_code})")
+        rm_rf(tmp)
+        return 1
+    }
+    text_seal_status = "1bit-patched-caught(${cx_sz}B)"
 
     let c64s: Vec<u64> = [0x4a5b6c7d1e2f3a4b, 0x3141592653589793, 0x5f6e7d8c9b0a1c2d]
     let c32s: Vec<u64> = [0x2b3c4d5e, 0x19283746, 0x27182818, 0x3e4d5c6b]
@@ -892,7 +915,7 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                 }
             }
             let eff_in = path_join(tmp, "vm_eff_in.ll")
-            let eff_src = "declare void @mid_patch()\ndeclare void @side_effect(i64)\ndefine i64 @blood$$audit_audit.effvm$$6(i64 %n) {\nentry:\n  call void @mid_patch()\n  %v = add i64 %n, 4200\n  call void @side_effect(i64 %v)\n  ret i64 %v\n}\n"
+            let eff_src = "declare void @mid_patch(i64)\ndeclare void @side_effect(i64)\ndefine i64 @blood$$audit_audit.effvm$$6(i64 %n, i64 %do_patch) {\nentry:\n  call void @mid_patch(i64 %do_patch)\n  %v = add i64 %n, 4200\n  call void @side_effect(i64 %v)\n  ret i64 %v\n}\n"
             std.sys.Fs.write(eff_in, std.bytes.of_str(eff_src))?
             for isa_e in isa_modes {
                 let eff_out = path_join(tmp, "vm_eff_${isa_e}_out.ll")
@@ -910,14 +933,8 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                     return 1
                 }
                 let ebc_sym = eff_txt[ebc_pos..(ebc_pos + 30)]
-                let ebc_eol = eff_txt.find_from("\n", ebc_pos) catch { NotFound => eff_txt.len() }
-                let ebc_line = eff_txt[ebc_pos..ebc_eol]
-                let elb = ebc_line.find("[") catch { NotFound => 0 }
-                let exp = ebc_line.find_from(" x i64]", elb) catch { NotFound => 0 }
-                let enw = if elb > 0 && exp > elb + 1 { std.num.parse_u64(ebc_line[(elb + 1)..exp].trim()) catch { _ => 4 } } else { 4 }
-                let emid = enw / 2
-                let eff_clean = eff_txt.replace("declare void @mid_patch()\n", "").replace("declare void @side_effect(i64)\n", "")
-                let eff_drv = "\ndeclare i32 @mprotect(ptr, i64, i32)\ndeclare i32 @puts(ptr)\n@.leaked = private unnamed_addr constant [12 x i8] c\"SIDE_EFFECT\\00\"\ndefine void @mid_patch() noinline {\nentry:\n  %p_int = ptrtoint ptr ${ebc_sym} to i64\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %fp = getelementptr inbounds i64, ptr %p_mut, i64 ${emid}\n  %fp_int = ptrtoint ptr %fp to i64\n  %p_aln = and i64 %fp_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 4096, i32 3)\n  %fv = load volatile i64, ptr %fp, align 8\n  %ff = xor i64 %fv, 1\n  store volatile i64 %ff, ptr %fp, align 8\n  ret void\n}\ndefine void @side_effect(i64 %x) noinline {\nentry:\n  %p = call i32 @puts(ptr @.leaked)\n  ret void\n}\ndefine i32 @main() {\nentry:\n  %r = call i64 @blood$$audit_audit.effvm$$6(i64 42)\n  ret i32 0\n}\n"
+                let eff_clean = eff_txt.replace("declare void @mid_patch(i64)\n", "").replace("declare void @side_effect(i64)\n", "")
+                let eff_drv = "\ndeclare i32 @mprotect(ptr, i64, i32)\ndeclare i64 @write(i32, ptr, i64)\ndeclare void @_exit(i32)\n@.leaked = private unnamed_addr constant [12 x i8] c\"SIDE_EFFECT\\0A\"\n@.mperr = private unnamed_addr constant [13 x i8] c\"MPROTECT_ERR\\0A\"\ndefine void @mid_patch(i64 %do_patch) noinline {\nentry:\n  %skip = icmp eq i64 %do_patch, 0\n  br i1 %skip, label %done, label %do_flip\ndo_flip:\n  %p_int = ptrtoint ptr ${ebc_sym} to i64\n  %p_op = call i64 asm sideeffect \"\", \"=r,0\"(i64 %p_int)\n  %p_mut = inttoptr i64 %p_op to ptr\n  %fp = getelementptr inbounds i64, ptr %p_mut, i64 0\n  %fp_int = ptrtoint ptr %fp to i64\n  %p_aln = and i64 %fp_int, -4096\n  %p_pg = inttoptr i64 %p_aln to ptr\n  %mp = call i32 @mprotect(ptr %p_pg, i64 4096, i32 3)\n  %mp_bad = icmp ne i32 %mp, 0\n  br i1 %mp_bad, label %mp_fail, label %mp_ok\nmp_fail:\n  %mw = call i64 @write(i32 1, ptr @.mperr, i64 13)\n  call void @_exit(i32 99)\n  unreachable\nmp_ok:\n  %fv = load volatile i64, ptr %fp, align 8\n  %ff = xor i64 %fv, 1\n  store volatile i64 %ff, ptr %fp, align 8\n  br label %done\ndone:\n  ret void\n}\ndefine void @side_effect(i64 %x) noinline {\nentry:\n  %w = call i64 @write(i32 1, ptr @.leaked, i64 12)\n  ret void\n}\ndefine i32 @main(i32 %argc, ptr %argv) {\nentry:\n  %gt = icmp sgt i32 %argc, 1\n  %dp = zext i1 %gt to i64\n  %r = call i64 @blood$$audit_audit.effvm$$6(i64 42, i64 %dp)\n  ret i32 0\n}\n"
                 let eff_ll = path_join(tmp, "vm_eff_${isa_e}_full.ll")
                 let eff_bin = path_join(tmp, "vm_eff_${isa_e}_bin")
                 std.sys.Fs.write(eff_ll, std.bytes.of_str("${eff_clean}${eff_drv}"))?
@@ -927,8 +944,14 @@ pub fn cmd_audit(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
                     rm_rf(tmp)
                     return 1
                 }
-                let r_eff = run_cmd(eff_bin, [], tmp, 5)
-                if r_eff.timed_out || r_eff.launch_err || r_eff.exit_code >= 0 || r_eff.stdout.contains("SIDE_EFFECT") {
+                let r_ctrl = run_cmd(eff_bin.clone(), [], tmp, 5)
+                if r_ctrl.timed_out || r_ctrl.launch_err || r_ctrl.exit_code != 0 || !r_ctrl.stdout.contains("SIDE_EFFECT") {
+                    std.sys.Stdio.eprintln("audit: PRE-CALL CONTROL FAILED (${isa_e}) at -O2 (exit=${r_ctrl.exit_code}, out='${r_ctrl.stdout}')")
+                    rm_rf(tmp)
+                    return 1
+                }
+                let r_eff = run_cmd(eff_bin, ["patch"], tmp, 5)
+                if r_eff.timed_out || r_eff.launch_err || r_eff.exit_code >= 0 || r_eff.stdout.contains("SIDE_EFFECT") || r_eff.stdout.contains("MPROTECT_ERR") {
                     std.sys.Stdio.eprintln("audit: PRE-CALL TAMPER FAILED (${isa_e}) at -O2 (exit=${r_eff.exit_code}, out='${r_eff.stdout}')")
                     rm_rf(tmp)
                     return 1
