@@ -487,12 +487,6 @@ priv fn flatten_ir_function_with_section(
         let hdr_lp = out_hdr.find_from("(", hdr_at) catch { NotFound => 0 }
         let hdr_rp = vm_find_matching_paren(out_hdr, hdr_lp) ?? 0
         out_hdr = vm_ensure_noinline_header(out_hdr, hdr_rp)
-        if !sec_attr.is_empty()
-            && !line_contains_word_outside_quotes(out_hdr, "linkonce_odr")
-            && !line_contains_word_outside_quotes(out_hdr, "weak_odr")
-        {
-            out_hdr = ir_attach_section_attr(out_hdr, sec_attr)
-        }
     }
     out.push(out_hdr)
     out.push("entry_alloca:")
@@ -975,9 +969,11 @@ test "flatten_ir_function uses 4 round-robin indirectbr relays for >12-block fun
     assert res.outcome == .Flattened
     assert res.used_indbr
     let joined = std.text.join(res.lines, "\n")
+    let extra_joined = std.text.join(res.extra_lines, "\n")
     assert joined.contains("curdle_indbr_0:")
     assert joined.contains("curdle_indbr_3:")
     assert joined.contains("indirectbr ptr ")
     assert !joined.contains("switch i32 %curdle_st")
-    assert joined.contains("section \"curdle_x\"")
+    assert !joined.contains("section \"curdle_x\"")
+    assert extra_joined.contains("section \"curdle_x\"")
 }

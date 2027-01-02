@@ -217,18 +217,12 @@ pub fn obfuscate_blood_file_with_map(
                 }
             } else if tok.text == "=>" {
                 in_is_pattern = false
-                if in_extern_service && brace_depth == extern_service_depth {
-                    in_extern_service = false
-                }
                 if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
                     match_in_pattern[match_in_pattern.len() - 1] = false
                 }
             } else if tok.text == "," {
                 if in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth <= is_pattern_brace_depth {
                     in_is_pattern = false
-                }
-                if in_extern_service && brace_depth == extern_service_depth {
-                    in_extern_service = false
                 }
                 if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
                     let top = match_depths.len() - 1
@@ -302,7 +296,7 @@ pub fn obfuscate_blood_file_with_map(
                     }
                 }
             }
-            if cfg.encrypt_strings {
+            if cfg.encrypt_strings && !in_extern_service {
                 total_skipped += 1
             }
             out.push_str(rewrite_block_interpolations(tok.text, rename_list, const_str_fns))
@@ -564,11 +558,13 @@ test "skips encrypting string literals sharing if/match branches with borrowed i
 }
 
 test "preserves C symbol literals inside extern service blocks while encrypting runtime strings" {
-    let sample = "namespace demo\nextern service Libc {\n    fn c_puts(s: ptr) -> i32 = \"puts\"\n    fn c_strlen(s: ptr) -> u64 = \"strlen\"\n}\npub fn greet() -> str {\n    \"RUNTIME-SECRET-MSG\"\n}\n"
+    let sample = "namespace demo\npub shareable extern service Libc {\n    fn c_puts(s: ptr) -> i32 = \"puts\"\n    fn c_pow(x: f64, y: f64) -> f64 = \"pow\"\n    fn c_kill(pid: i32, sig: i32) -> Result<i32, i32> = \"kill\"\n    fn c_strlen(s: ptr) -> u64 = \"strlen\"\n}\npub fn greet() -> str {\n    \"RUNTIME-SECRET-MSG\"\n}\n"
     let cfg = default_config()
     cfg.preset = .Hardened
     let res = obfuscate_blood_source(cfg, "seed-extern-svc", sample)
     assert res.source.contains("= \"puts\"")
+    assert res.source.contains("= \"pow\"")
+    assert res.source.contains("= \"kill\"")
     assert res.source.contains("= \"strlen\"")
     assert !res.source.contains("RUNTIME-SECRET-MSG")
     assert res.strings_skipped == 0

@@ -371,6 +371,42 @@ priv fn decl_matches_sig(decl_line: str, sym: str, want_ret: str, want_params: V
     true
 }
 
+priv fn decl_matches_sysctl_sig(decl_line: str) -> bool {
+    let .Some((at_pos, sym_end)) = find_global_sym_pos(decl_line, "sysctl") else { return false }
+    let ret_tok = last_ws_token(decl_line[0..at_pos])
+    if ret_tok != "i32" {
+        return false
+    }
+    let p = sym_end
+    while p < decl_line.len() && (decl_line.byte(p) == ' ' || decl_line.byte(p) == '\t') {
+        p += 1
+    }
+    if p >= decl_line.len() || decl_line.byte(p) != '(' {
+        return false
+    }
+    let .Some(rp) = vm_find_matching_paren(decl_line, p) else { return false }
+    let inside = decl_line[(p + 1)..rp].trim()
+    if inside.is_empty() || inside.contains("...") {
+        return false
+    }
+    let parts = inside.split(",")
+    if parts.len() != 6 {
+        return false
+    }
+    let t0 = first_ws_token(parts[0])
+    let t1 = first_ws_token(parts[1])
+    let t2 = first_ws_token(parts[2])
+    let t3 = first_ws_token(parts[3])
+    let t4 = first_ws_token(parts[4])
+    let t5 = first_ws_token(parts[5])
+    (t0 == "ptr" || t0 == "i64")
+        && t1 == "i32"
+        && (t2 == "ptr" || t2 == "i64")
+        && (t3 == "ptr" || t3 == "i64")
+        && (t4 == "ptr" || t4 == "i64")
+        && t5 == "i64"
+}
+
 priv fn format_xor_i8_array(raw: str, add_nul: bool, k: u8) -> (str, u64) {
     let items: Vec<str> = []
     let i: u64 = 0
@@ -496,8 +532,8 @@ priv fn emit_anti_debug_ir(
             if is_def {
                 return (out, "", "anti-debug: conflicting definition of @sysctl in LLVM IR")
             }
-            if !decl_matches_sig(ds, "sysctl", "i32", ["ptr", "i32", "ptr", "ptr", "ptr", "i64"]) {
-                return (out, "", "anti-debug: incompatible declaration of @sysctl in LLVM IR")
+            if !decl_matches_sysctl_sig(ds) {
+                return (out, "", "anti-debug: incompatible declaration of @sysctl in LLVM IR: ${ds}")
             }
         } else {
             out.push("declare i32 @sysctl(ptr, i32, ptr, ptr, ptr, i64)")

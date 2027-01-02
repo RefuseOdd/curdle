@@ -1293,6 +1293,15 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_mac_ad.ir.contains("call i32 @sysctl(")
     assert res_mac_ad.ir.contains("call i32 @ptrace(")
 
+    let ir_mac_std_sc = "target triple = \"arm64-apple-darwin23.0.0\"\ndeclare i32 @sysctl(ptr, i32, i64, ptr, i64, i64)\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let res_mac_sc = obfuscate_llvm_ir(cfg_std_ad, "mac-sc-seed", ir_mac_std_sc)
+    assert res_mac_sc.vm_error.is_empty()
+    assert !res_mac_sc.ir.contains("declare i32 @sysctl(ptr, i32, ptr, ptr, ptr, i64)")
+
+    let ir_mac_bad_sc = "target triple = \"arm64-apple-darwin23.0.0\"\ndeclare i64 @sysctl(ptr, i32, ptr, ptr, ptr, i64)\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let res_mac_bsc = obfuscate_llvm_ir(cfg_std_ad, "mac-bsc-seed", ir_mac_bad_sc)
+    assert !res_mac_bsc.vm_error.is_empty()
+
     let ir_win_ad = "target triple = \"x86_64-pc-windows-msvc\"\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
     let res_win_ad = obfuscate_llvm_ir(cfg_std_ad, "win-ad-seed", ir_win_ad)
     assert res_win_ad.vm_error.is_empty()
