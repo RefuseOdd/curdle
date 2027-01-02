@@ -224,6 +224,16 @@ priv fn cmd_ir(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
         std.sys.Stdio.eprintln("curdle ir: vm_functions matched 0 functions for: ${std.text.join(missing_vm, ", ")}")
         return 1
     }
+    let orphan_ae: Vec<str> = []
+    for sym in res.vm_ae_declared_syms {
+        if !res.vm_virtualized_syms.contains(sym) {
+            orphan_ae.push(sym.clone())
+        }
+    }
+    if !orphan_ae.is_empty() {
+        std.sys.Stdio.eprintln("curdle ir: vm_functions matched standalone available_externally function(s) with no defining body: ${std.text.join(orphan_ae, ", ")}")
+        return 1
+    }
     let missing_protect: Vec<str> = []
     for pat in cfg.protect_functions {
         if !res.protect_matched.contains(pat) {

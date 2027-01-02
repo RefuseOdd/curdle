@@ -573,8 +573,7 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
         return vm_lower_err("vm_functions '${orig_name}': function body too small")
     }
     let header = fn_lines[0]
-    let at_hdr = header.find("@") catch { NotFound => 0 }
-    if at_hdr > 0 && line_contains_word_outside_quotes(header[0..at_hdr], "available_externally") {
+    if ir_header_is_available_externally(header) {
         return vm_lower_err("vm_functions '${orig_name}': unsupported available_externally function")
     }
     let .Some(parsed_hdr) = vm_parse_header(header) else {

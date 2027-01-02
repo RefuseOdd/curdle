@@ -10,12 +10,50 @@ priv fn is_ir_ident_char(b: u8) -> bool {
         || b == '-'
 }
 
+priv fn ir_is_fn_def_header(line: str) -> bool {
+    let nc = strip_ir_line_comment(line).trim()
+    (nc.starts_with("define ") || nc.starts_with("define\t")) && nc.ends_with("{")
+}
+
+priv fn ir_is_fn_end_brace(line: str) -> bool {
+    strip_ir_line_comment(line).trim() == "}"
+}
+
+priv fn ir_header_is_available_externally(header: str) -> bool {
+    let t = strip_ir_line_comment(header).trim()
+    if !t.starts_with("define ") && !t.starts_with("define\t") {
+        return false
+    }
+    let rest = t[6..t.len()].trim()
+    if !rest.starts_with("available_externally") {
+        return false
+    }
+    rest.len() > 20 && (rest.byte(20) == 32 || rest.byte(20) == 9)
+}
+
 priv fn extract_defined_fn_name(line: str) -> Option<str> {
-    let trimmed = line.trim()
-    if !trimmed.starts_with("define ") {
+    let trimmed = strip_ir_line_comment(line).trim()
+    if !trimmed.starts_with("define ") && !trimmed.starts_with("define\t") {
         return .None
     }
-    let at_pos = trimmed.find("@") catch { NotFound => return .None }
+    let at_pos: u64 = 0
+    let found_at = false
+    let in_q = false
+    let j: u64 = 6
+    while j < trimmed.len() {
+        let b = trimmed.byte(j)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q && b == '@' {
+            at_pos = j
+            found_at = true
+            break
+        }
+        j += 1
+    }
+    if !found_at {
+        return .None
+    }
     let start = at_pos + 1
     if start >= trimmed.len() || trimmed.byte(start) == '"' {
         return .None

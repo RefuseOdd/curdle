@@ -155,15 +155,20 @@ priv fn vm_find_matching_paren(s: str, lp: u64) -> Option<u64> {
         return .None
     }
     let depth: u64 = 0
+    let in_q = false
     let i = lp
     while i < s.len() {
         let b = s.byte(i)
-        if b == '(' {
-            depth += 1
-        } else if b == ')' {
-            depth -= 1
-            if depth == 0 {
-                return .Some(i)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q {
+            if b == '(' {
+                depth += 1
+            } else if b == ')' {
+                depth -= 1
+                if depth == 0 {
+                    return .Some(i)
+                }
             }
         }
         i += 1
@@ -603,11 +608,11 @@ priv fn vm_extract_ret_type(before_at: str) -> Option<(str, Vec<str>)> {
 }
 
 priv fn vm_parse_header(header: str) -> Option<(str, Vec<str>, Vec<VmParam>)> {
-    let at_pos = header.find("@") catch { NotFound => return .None }
-    let before_at = header[0..at_pos].trim()
-    if before_at.contains("available_externally") {
+    if ir_header_is_available_externally(header) {
         return .None
     }
+    let at_pos = header.find("@") catch { NotFound => return .None }
+    let before_at = header[0..at_pos].trim()
     let .Some((ret_ty, ret_ftys)) = vm_extract_ret_type(before_at) else {
         return .None
     }

@@ -15,6 +15,8 @@ pub struct IrObfResult {
     pub constants_hidden: u64,
     pub qstr_globals_found: u64,
     pub vm_matched: Vec<str>,
+    pub vm_virtualized_syms: Vec<str>,
+    pub vm_ae_declared_syms: Vec<str>,
     pub protect_matched: Vec<str>,
     pub vm_error: str,
 }
@@ -281,17 +283,45 @@ priv fn join_multiline_attr_groups(raw_lines: Vec<str>) -> Vec<str> {
     out
 }
 
+priv fn ir_extract_addrspace_clause(after_rp: str) -> str {
+    let kw = "addrspace("
+    let kw_len = kw.len()
+    let in_q = false
+    let i: u64 = 0
+    while i + kw_len <= after_rp.len() {
+        let ch = after_rp.byte(i)
+        if ch == 34 {
+            in_q = !in_q
+            i += 1
+            continue
+        }
+        if !in_q && after_rp[i..(i + kw_len)] == kw {
+            let left_ok = i == 0 || !is_ir_ident_byte(after_rp.byte(i - 1))
+            if left_ok {
+                let lp = i + kw_len - 1
+                if vm_find_matching_paren(after_rp, lp) is .Some(cp) {
+                    return after_rp[i..(cp + 1)].clone()
+                }
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
 priv fn ir_available_externally_to_declare(header: str) -> Option<str> {
-    let t = strip_ir_line_comment(header).trim()
-    if !t.starts_with("define ") && !t.starts_with("define\t") {
+    if !ir_header_is_available_externally(header) {
         return .None
     }
+    let t = strip_ir_line_comment(header).trim()
+    let rest = t[6..t.len()].trim()
+    let after_ae = rest[20..rest.len()].trim()
     let at_pos: u64 = 0
     let found_at = false
     let in_q = false
-    let i: u64 = 7
-    while i < t.len() {
-        let b = t.byte(i)
+    let i: u64 = 0
+    while i < after_ae.len() {
+        let b = after_ae.byte(i)
         if b == 34 {
             in_q = !in_q
         } else if !in_q && b == 64 {
@@ -304,42 +334,12 @@ priv fn ir_available_externally_to_declare(header: str) -> Option<str> {
     if !found_at {
         return .None
     }
-    let before_at = t[7..at_pos]
-    if !line_contains_word_outside_quotes(before_at, "available_externally") {
-        return .None
-    }
-    let kw = "available_externally"
-    let kw_len = kw.len()
-    let clean_before = before_at.clone()
-    let bi: u64 = 0
-    let bq = false
-    while bi + kw_len <= before_at.len() {
-        let ch = before_at.byte(bi)
-        if ch == 34 {
-            bq = !bq
-            bi += 1
-            continue
-        }
-        if !bq && before_at[bi..(bi + kw_len)] == kw {
-            let left_ok = bi == 0 || !is_ir_ident_byte(before_at.byte(bi - 1))
-            let right_ok = bi + kw_len == before_at.len() || !is_ir_ident_byte(before_at.byte(bi + kw_len))
-            if left_ok && right_ok {
-                let end_i = bi + kw_len
-                while end_i < before_at.len() && (before_at.byte(end_i) == 32 || before_at.byte(end_i) == 9) {
-                    end_i += 1
-                }
-                clean_before = "${before_at[0..bi]}${before_at[end_i..before_at.len()]}"
-                break
-            }
-        }
-        bi += 1
-    }
     let lp: u64 = 0
     let found_lp = false
     let q2 = false
     let j = at_pos + 1
-    while j < t.len() {
-        let b = t.byte(j)
+    while j < after_ae.len() {
+        let b = after_ae.byte(j)
         if b == 34 {
             q2 = !q2
         } else if !q2 && b == 40 {
@@ -352,15 +352,16 @@ priv fn ir_available_externally_to_declare(header: str) -> Option<str> {
     if !found_lp {
         return .None
     }
-    let .Some(rp) = vm_find_matching_paren(t, lp) else {
+    let .Some(rp) = vm_find_matching_paren(after_ae, lp) else {
         return .None
     }
-    let prefix = clean_before.trim()
-    let sig_part = t[at_pos..(rp + 1)]
-    if prefix.is_empty() {
-        return .Some("declare ${sig_part}")
+    let after_rp = after_ae[(rp + 1)..after_ae.len()]
+    let as_clause = ir_extract_addrspace_clause(after_rp)
+    let base_decl = "declare ${after_ae[0..(rp + 1)]}"
+    if as_clause.is_empty() {
+        return .Some(base_decl)
     }
-    .Some("declare ${prefix} ${sig_part}")
+    .Some("${base_decl} ${as_clause}")
 }
 
 pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
@@ -448,6 +449,8 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let total_icalls: u64 = 0
     let total_indbr_cff: u64 = 0
     let vm_matched_list: Vec<str> = []
+    let vm_virt_syms: Vec<str> = []
+    let vm_ae_syms: Vec<str> = []
     let vm_init_syms: Vec<str> = []
     let cff_extra_lines: Vec<str> = []
     let tamper_tables: Vec<TamperTable> = []
@@ -494,7 +497,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         let i: u64 = 0
         while i < cleaned_lines.len() {
             let line = cleaned_lines[i]
-            if line.starts_with("define ") && line.trim().ends_with("{") {
+            if ir_is_fn_def_header(line) {
                 let fn_block: Vec<str> = []
                 fn_block.push(line.clone())
                 i += 1
@@ -502,7 +505,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                     let bl = cleaned_lines[i]
                     fn_block.push(bl.clone())
                     i += 1
-                    if bl.trim() == "}" {
+                    if ir_is_fn_end_brace(bl) {
                         break
                     }
                 }
@@ -518,6 +521,9 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                     let matched_pats = match_vm_targets(cfg, seed, orig_name)
                     if !matched_pats.is_empty() {
                         if ir_available_externally_to_declare(line) is .Some(ae_decl) {
+                            if !vm_ae_syms.contains(orig_name) {
+                                vm_ae_syms.push(orig_name.clone())
+                            }
                             final_lines.push(ae_decl)
                             continue
                         }
@@ -531,6 +537,9 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                             break
                         }
                         total_vm += 1
+                        if !vm_virt_syms.contains(orig_name) {
+                            vm_virt_syms.push(orig_name.clone())
+                        }
                         if !vres.init_sym.is_empty() {
                             vm_init_syms.push(vres.init_sym.clone())
                         }
@@ -769,6 +778,8 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         constants_hidden: total_const,
         qstr_globals_found: qstr_count,
         vm_matched: vm_matched_list,
+        vm_virtualized_syms: vm_virt_syms,
+        vm_ae_declared_syms: vm_ae_syms,
         protect_matched: protect_matched_list,
         vm_error: vm_err,
     }
@@ -1608,8 +1619,24 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_v10.functions_virtualized == 1
     assert res_v10.vm_matched.contains("live_vm")
     assert !res_v10.vm_matched.contains("ae_tgt")
+    assert res_v10.vm_virtualized_syms.contains("blood$$app_app.live_vm$$2")
+    assert res_v10.vm_ae_declared_syms.contains("blood$$app_app.ae_tgt$$1")
     assert res_v10.ir.contains("declare fastcc noundef i64 @blood$$app_app.ae_tgt$$1(i64 noundef %x)")
     assert !res_v10.ir.contains("define available_externally")
+
+    let ir_ae_edge = "%available_externally = type { i64 }\ndefine\tavailable_externally i32 @a.foo(i32 %\"x)\", i32 \"abc\"=\")\" %y) addrspace(1) { ; open\nentry:\n  ret i32 7\n} ; close\ndefine i32 @after() {\nentry:\n  ret i32 37\n}\ndefine %available_externally @c.bar(i64 %x) {\nentry:\n  %s = insertvalue %available_externally poison, i64 %x, 0\n  ret %available_externally %s\n}\ndefine i32 @b.foo(i32 %x) {\nentry:\n  %r = add i32 %x, 1\n  ret i32 %r\n}\n"
+    let cfg_ae = default_config()
+    cfg_ae.preset = .Standard
+    cfg_ae.vm_functions.push("foo")
+    let res_ae = obfuscate_llvm_ir(cfg_ae, "ae-edge-seed", ir_ae_edge)
+    assert res_ae.vm_error.is_empty()
+    assert res_ae.ir.contains("declare i32 @a.foo(i32 %\"x)\", i32 \"abc\"=\")\" %y) addrspace(1)")
+    assert res_ae.ir.contains("define i32 @after()")
+    assert res_ae.ir.contains("define %available_externally @c.bar(i64 %x)")
+    assert res_ae.vm_ae_declared_syms.contains("a.foo")
+    assert res_ae.vm_virtualized_syms.contains("b.foo")
+    assert !res_ae.vm_virtualized_syms.contains("a.foo")
+    assert !ir_header_is_available_externally("define %available_externally @c.bar(i64 %x) {")
     assert res_v10.ir.contains("@_curdle_sbox_")
     assert res_v10.ir.contains("@_curdle_sinv_")
     assert res_v10.ir.contains("@_curdle_sbe_")
