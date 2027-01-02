@@ -16,11 +16,18 @@ priv fn at_avalanche_fold(acc_in: u64, words: Vec<u64>, mul_k: u64) -> u64 {
     acc
 }
 
-priv fn emit_at_checksum_fn(tag: str, sec_attr: str) -> (Vec<str>, str) {
+priv fn emit_at_checksum_fn(tag: str, sec_attr: str, target_os: str) -> (Vec<str>, str) {
     let sym = "@_curdle_at_chk_${tag}"
     let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
     let out: Vec<str> = []
-    out.push("define internal fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline${sec_part} {")
+    if target_os == "windows" || target_os == "linux" {
+        out.push("$$_curdle_at_chk_${tag} = comdat any")
+        out.push("define linkonce_odr hidden fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline${sec_part} comdat {")
+    } else if target_os == "macos" {
+        out.push("define linkonce_odr hidden fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline${sec_part} {")
+    } else {
+        out.push("define internal fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline${sec_part} {")
+    }
     out.push("entry:")
     out.push("  %ip = alloca i64, align 8")
     out.push("  %ap = alloca i64, align 8")

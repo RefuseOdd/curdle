@@ -192,6 +192,50 @@ priv fn emit_vm_slot_store_rekey(
     out.push("  store i64 %${pfx}_mv, ptr %${pfx}_p, align 8")
 }
 
+priv fn emit_vm_slot_copy_rekey(
+    mut out: Vec<str>,
+    src_arr: str,
+    src_len: u64,
+    src_idx: str,
+    dst_arr: str,
+    dst_len: u64,
+    dst_idx: str,
+    pfx: str,
+) {
+    out.push("  %${pfx}_sp = getelementptr inbounds [${src_len} x i64], ptr ${src_arr}, i64 0, i64 ${src_idx}")
+    out.push("  %${pfx}_raw = load i64, ptr %${pfx}_sp, align 8")
+    out.push("  %${pfx}_mss = mul i64 ${src_idx}, %vm_rms")
+    out.push("  %${pfx}_msd = mul i64 ${dst_idx}, %vm_rms")
+    out.push("  %${pfx}_rk0 = xor i64 %${pfx}_mss, %${pfx}_msd")
+    out.push("  %${pfx}_rk = add i64 %${pfx}_rk0, %vm_zp")
+    out.push("  %${pfx}_mv = xor i64 %${pfx}_raw, %${pfx}_rk")
+    out.push("  %${pfx}_dp = getelementptr inbounds [${dst_len} x i64], ptr ${dst_arr}, i64 0, i64 ${dst_idx}")
+    out.push("  store i64 %${pfx}_mv, ptr %${pfx}_dp, align 8")
+}
+
+priv fn emit_vm_slot_eq_rekey(
+    mut out: Vec<str>,
+    arr_sym: str,
+    arr_len: u64,
+    idx_a: str,
+    idx_b: str,
+    pred: str,
+    dst: str,
+    pfx: str,
+) {
+    out.push("  %${pfx}_pa = getelementptr inbounds [${arr_len} x i64], ptr ${arr_sym}, i64 0, i64 ${idx_a}")
+    out.push("  %${pfx}_ra = load i64, ptr %${pfx}_pa, align 8")
+    out.push("  %${pfx}_pb = getelementptr inbounds [${arr_len} x i64], ptr ${arr_sym}, i64 0, i64 ${idx_b}")
+    out.push("  %${pfx}_rb = load i64, ptr %${pfx}_pb, align 8")
+    out.push("  %${pfx}_msa = mul i64 ${idx_a}, %vm_rms")
+    out.push("  %${pfx}_msb = mul i64 ${idx_b}, %vm_rms")
+    out.push("  %${pfx}_rk0 = xor i64 %${pfx}_msa, %${pfx}_msb")
+    out.push("  %${pfx}_rk = add i64 %${pfx}_rk0, %vm_zp")
+    out.push("  %${pfx}_bina = xor i64 %${pfx}_rb, %${pfx}_rk")
+    out.push("  %${pfx}_c = icmp ${pred} i64 %${pfx}_ra, %${pfx}_bina")
+    out.push("  ${dst} = zext i1 %${pfx}_c to i64")
+}
+
 priv fn emit_vm_from_i64(mut out: Vec<str>, ty: str, v64: str, pfx: str) -> str {
     if ty == "i64" {
         return v64.clone()

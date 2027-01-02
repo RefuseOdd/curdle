@@ -130,6 +130,36 @@ priv fn emit_svm_acc_store_rekey(mut out: Vec<str>, val_enc: str, src_mask: str,
     vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~M", src_mask).replace("~V", val_enc))
 }
 
+priv fn emit_svm_slot_to_stk_rekey(mut out: Vec<str>, arr_sym: str, arr_len: u64, idx_expr: str, pfx: str) {
+    let tpl = "  %T_sp = getelementptr inbounds [~N x i64], ptr ~A, i64 0, i64 ~I\n  %T_raw = load i64, ptr %T_sp, align 8\n  %T_sp0 = load i64, ptr %svm_sp, align 8\n  %T_si = and i64 %T_sp0, 7\n  %T_mss = mul i64 ~I, %svm_rms\n  %T_msd = mul i64 %T_si, %svm_rms\n  %T_rk0 = xor i64 %T_mss, %T_msd\n  %T_rk = add i64 %T_rk0, %svm_zp\n  %T_mv = xor i64 %T_raw, %T_rk\n  %T_dp = getelementptr inbounds [8 x i64], ptr %svm_stk, i64 0, i64 %T_si\n  store i64 %T_mv, ptr %T_dp, align 8\n  %T_spn = add i64 %T_sp0, 1\n  store i64 %T_spn, ptr %svm_sp, align 8"
+    vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~N", "${arr_len}").replace("~A", arr_sym).replace("~I", idx_expr))
+}
+
+priv fn emit_svm_stk_to_slot_rekey(mut out: Vec<str>, arr_sym: str, arr_len: u64, idx_expr: str, pfx: str) {
+    let tpl = "  %T_sp0 = load i64, ptr %svm_sp, align 8\n  %T_sp1 = sub i64 %T_sp0, 1\n  store i64 %T_sp1, ptr %svm_sp, align 8\n  %T_si = and i64 %T_sp1, 7\n  %T_sp = getelementptr inbounds [8 x i64], ptr %svm_stk, i64 0, i64 %T_si\n  %T_raw = load i64, ptr %T_sp, align 8\n  %T_mss = mul i64 %T_si, %svm_rms\n  %T_msd = mul i64 ~I, %svm_rms\n  %T_rk0 = xor i64 %T_mss, %T_msd\n  %T_rk = add i64 %T_rk0, %svm_zp\n  %T_mv = xor i64 %T_raw, %T_rk\n  %T_dp = getelementptr inbounds [~N x i64], ptr ~A, i64 0, i64 ~I\n  store i64 %T_mv, ptr %T_dp, align 8"
+    vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~N", "${arr_len}").replace("~A", arr_sym).replace("~I", idx_expr))
+}
+
+priv fn emit_svm_slot_to_acc_rekey(mut out: Vec<str>, arr_sym: str, arr_len: u64, idx_expr: str, pfx: str) {
+    let tpl = "  %T_sp = getelementptr inbounds [~N x i64], ptr ~A, i64 0, i64 ~I\n  %T_raw = load i64, ptr %T_sp, align 8\n  %T_ms = mul i64 ~I, %svm_rms\n  %T_mk = xor i64 %svm_rm, %T_ms\n  %T_rk0 = xor i64 %T_mk, %svm_am\n  %T_rk = add i64 %T_rk0, %svm_zp\n  %T_mv = xor i64 %T_raw, %T_rk\n  store i64 %T_mv, ptr %svm_acc, align 8"
+    vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~N", "${arr_len}").replace("~A", arr_sym).replace("~I", idx_expr))
+}
+
+priv fn emit_svm_acc_to_slot_rekey(mut out: Vec<str>, arr_sym: str, arr_len: u64, idx_expr: str, pfx: str) {
+    let tpl = "  %T_raw = load i64, ptr %svm_acc, align 8\n  %T_ms = mul i64 ~I, %svm_rms\n  %T_mk = xor i64 %svm_rm, %T_ms\n  %T_rk0 = xor i64 %svm_am, %T_mk\n  %T_rk = add i64 %T_rk0, %svm_zp\n  %T_mv = xor i64 %T_raw, %T_rk\n  %T_dp = getelementptr inbounds [~N x i64], ptr ~A, i64 0, i64 ~I\n  store i64 %T_mv, ptr %T_dp, align 8"
+    vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~N", "${arr_len}").replace("~A", arr_sym).replace("~I", idx_expr))
+}
+
+priv fn emit_svm_acc_to_stk_rekey(mut out: Vec<str>, pfx: str) {
+    let tpl = "  %T_raw = load i64, ptr %svm_acc, align 8\n  %T_sp0 = load i64, ptr %svm_sp, align 8\n  %T_si = and i64 %T_sp0, 7\n  %T_ms = mul i64 %T_si, %svm_rms\n  %T_mk = xor i64 %svm_rm, %T_ms\n  %T_rk0 = xor i64 %svm_am, %T_mk\n  %T_rk = add i64 %T_rk0, %svm_zp\n  %T_mv = xor i64 %T_raw, %T_rk\n  %T_dp = getelementptr inbounds [8 x i64], ptr %svm_stk, i64 0, i64 %T_si\n  store i64 %T_mv, ptr %T_dp, align 8\n  %T_spn = add i64 %T_sp0, 1\n  store i64 %T_spn, ptr %svm_sp, align 8"
+    vm_push_lines(mut out, tpl.replace("%T", "%${pfx}"))
+}
+
+priv fn emit_svm_stk_to_acc_rekey(mut out: Vec<str>, pfx: str) {
+    let tpl = "  %T_sp0 = load i64, ptr %svm_sp, align 8\n  %T_sp1 = sub i64 %T_sp0, 1\n  store i64 %T_sp1, ptr %svm_sp, align 8\n  %T_si = and i64 %T_sp1, 7\n  %T_sp = getelementptr inbounds [8 x i64], ptr %svm_stk, i64 0, i64 %T_si\n  %T_raw = load i64, ptr %T_sp, align 8\n  %T_ms = mul i64 %T_si, %svm_rms\n  %T_mk = xor i64 %svm_rm, %T_ms\n  %T_rk0 = xor i64 %T_mk, %svm_am\n  %T_rk = add i64 %T_rk0, %svm_zp\n  %T_mv = xor i64 %T_raw, %T_rk\n  store i64 %T_mv, ptr %svm_acc, align 8"
+    vm_push_lines(mut out, tpl.replace("%T", "%${pfx}"))
+}
+
 priv fn emit_svm_wb_direct_bin(
     mut out: Vec<str>,
     pfx: str,
@@ -140,12 +170,11 @@ priv fn emit_svm_wb_direct_bin(
     rtk: RtkTable,
 ) {
     let ev_idx = wb_ev_for_site(seed, fn_name, uid)
-    emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${pfx}_ioa", "${pfx}_ioa")
-    emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${pfx}_iob", "${pfx}_iob")
-    emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${pfx}_ior", "${pfx}_ior")
+    let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, uid, ev_idx, op_k, rtk)
+    emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, "%${pfx}_ioa", "%${pfx}_iob", "%${pfx}_ior", "${pfx}_io")
     emit_svm_stk_pop_rekey(mut out, "%${pfx}_ioa", "%${pfx}_va", "${pfx}_pa")
     emit_svm_acc_load_rekey(mut out, "%${pfx}_iob", "%${pfx}_vb", "${pfx}_lb")
-    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_k, ev_idx, uid, seed, fn_name, rtk)
+    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_enc, ev_idx, uid, "%${pfx}_io_k2", rtk)
     emit_svm_acc_store_rekey(mut out, "%${pfx}_r", "%${pfx}_ior", "${pfx}_sa")
 }
 
@@ -1240,15 +1269,13 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
 
     out.push("svm_push_frm:")
     emit_svm_load_op(mut out, "%spf_i", 1)
-    emit_svm_slot_load(mut out, "%svm_frm", n_regs, "%spf_i", "%spf_v", "spf_l")
-    emit_svm_stk_push(mut out, "%spf_v", "spf_p")
+    emit_svm_slot_to_stk_rekey(mut out, "%svm_frm", n_regs, "%spf_i", "spf_rk")
     emit_svm_threaded_dispatch(mut out, "sdt_pf", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     out.push("svm_pop_frm:")
     emit_svm_load_op(mut out, "%spof_i", 1)
-    emit_svm_stk_pop(mut out, "%spof_v", "spof_p")
-    emit_svm_slot_store(mut out, "%svm_frm", n_regs, "%spof_i", "%spof_v", "spof_s")
+    emit_svm_stk_to_slot_rekey(mut out, "%svm_frm", n_regs, "%spof_i", "spof_rk")
     emit_svm_threaded_dispatch(mut out, "sdt_pof", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
@@ -1260,41 +1287,35 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
 
     out.push("svm_acc_frm:")
     emit_svm_load_op(mut out, "%saf_i", 1)
-    emit_svm_slot_load(mut out, "%svm_frm", n_regs, "%saf_i", "%saf_v", "saf_l")
-    emit_svm_acc_store(mut out, "%saf_v", "saf_s")
+    emit_svm_slot_to_acc_rekey(mut out, "%svm_frm", n_regs, "%saf_i", "saf_rk")
     emit_svm_threaded_dispatch(mut out, "sdt_af", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     out.push("svm_acc_to_frm:")
     emit_svm_load_op(mut out, "%satf_i", 1)
-    emit_svm_acc_load(mut out, "%satf_v", "satf_l")
-    emit_svm_slot_store(mut out, "%svm_frm", n_regs, "%satf_i", "%satf_v", "satf_s")
+    emit_svm_acc_to_slot_rekey(mut out, "%svm_frm", n_regs, "%satf_i", "satf_rk")
     emit_svm_threaded_dispatch(mut out, "sdt_atf", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     out.push("svm_push_acc:")
-    emit_svm_acc_load(mut out, "%spa_v", "spa_l")
-    emit_svm_stk_push(mut out, "%spa_v", "spa_p")
+    emit_svm_acc_to_stk_rekey(mut out, "spa_rk")
     emit_svm_threaded_dispatch(mut out, "sdt_pa", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     out.push("svm_pop_acc:")
-    emit_svm_stk_pop(mut out, "%spoa_v", "spoa_p")
-    emit_svm_acc_store(mut out, "%spoa_v", "spoa_s")
+    emit_svm_stk_to_acc_rekey(mut out, "spoa_rk")
     emit_svm_threaded_dispatch(mut out, "sdt_poa", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     out.push("svm_acc_ldloc:")
     emit_svm_load_op(mut out, "%sall_i", 1)
-    emit_svm_slot_load(mut out, "%svm_locs", n_locs, "%sall_i", "%sall_v", "sall_l")
-    emit_svm_acc_store(mut out, "%sall_v", "sall_s")
+    emit_svm_slot_to_acc_rekey(mut out, "%svm_locs", n_locs, "%sall_i", "sall_rk")
     emit_svm_threaded_dispatch(mut out, "sdt_all", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
     out.push("svm_acc_stloc:")
     emit_svm_load_op(mut out, "%sasl_i", 1)
-    emit_svm_acc_load(mut out, "%sasl_v", "sasl_l")
-    emit_svm_slot_store(mut out, "%svm_locs", n_locs, "%sasl_i", "%sasl_v", "sasl_s")
+    emit_svm_acc_to_slot_rekey(mut out, "%svm_locs", n_locs, "%sasl_i", "sasl_rk")
     emit_svm_threaded_dispatch(mut out, "sdt_asl", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
@@ -1389,8 +1410,8 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
 
     out.push("svm_cmp:")
     emit_svm_load_op(mut out, "%scmp_p", 1)
-    emit_svm_stk_pop(mut out, "%scmp_va", "scmp_pa")
-    emit_svm_acc_load(mut out, "%scmp_vb", "scmp_lb")
+    let scmp_pre = "  %scmp_sp0 = load i64, ptr %svm_sp, align 8\n  %scmp_sp1 = sub i64 %scmp_sp0, 1\n  store i64 %scmp_sp1, ptr %svm_sp, align 8\n  %scmp_si = and i64 %scmp_sp1, 7\n  %scmp_pa = getelementptr inbounds [8 x i64], ptr %svm_stk, i64 0, i64 %scmp_si\n  %scmp_ra = load i64, ptr %scmp_pa, align 8\n  %scmp_msa = mul i64 %scmp_si, %svm_rms\n  %scmp_ma = xor i64 %svm_rm, %scmp_msa\n  %scmp_rb = load i64, ptr %svm_acc, align 8"
+    vm_push_lines(mut out, scmp_pre)
     let scmp_preds: Vec<str> = ["eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge"]
     out.push("  switch i64 %scmp_p, label %svm_unreach [")
     let scp: u64 = 0
@@ -1403,7 +1424,16 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
     scp = 0
     while scp < 10 {
         out.push("svm_cmp_${scp}:")
-        out.push("  %scmp_c_${scp} = icmp ${scmp_preds[scp]} i64 %scmp_va, %scmp_vb")
+        if scp < 2 {
+            out.push("  %scmp_rk0_${scp} = xor i64 %svm_am, %scmp_ma")
+            out.push("  %scmp_rk_${scp} = add i64 %scmp_rk0_${scp}, %svm_zp")
+            out.push("  %scmp_bina_${scp} = xor i64 %scmp_rb, %scmp_rk_${scp}")
+            out.push("  %scmp_c_${scp} = icmp ${scmp_preds[scp]} i64 %scmp_ra, %scmp_bina_${scp}")
+        } else {
+            out.push("  %scmp_va_${scp} = xor i64 %scmp_ra, %scmp_ma")
+            out.push("  %scmp_vb_${scp} = xor i64 %scmp_rb, %svm_am")
+            out.push("  %scmp_c_${scp} = icmp ${scmp_preds[scp]} i64 %scmp_va_${scp}, %scmp_vb_${scp}")
+        }
         out.push("  %scmp_r_${scp} = zext i1 %scmp_c_${scp} to i64")
         out.push("  br label %svm_cmp_done")
         phi_scmp.push("[ %scmp_r_${scp}, %svm_cmp_${scp} ]")

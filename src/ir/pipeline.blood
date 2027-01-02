@@ -692,14 +692,21 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         for tsl in ts_lines {
             final_lines.push(tsl.clone())
         }
-        let need_wb = false
+        let need_ev0 = false
+        let need_ev1 = false
+        let need_ev2 = false
         for fl_wb in final_lines {
-            if fl_wb.contains("@_curdle_wb_eval") {
-                need_wb = true
-                break
+            if fl_wb.contains("@_curdle_wb_eval0_") {
+                need_ev0 = true
+            }
+            if fl_wb.contains("@_curdle_wb_eval1_") {
+                need_ev1 = true
+            }
+            if fl_wb.contains("@_curdle_wb_eval2_") {
+                need_ev2 = true
             }
         }
-        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, rtk_info, vm_init_syms, tamper_tables, ad_check_sym, ad_trap_on_detect, ts_sym, sec_attr, need_wb)
+        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, rtk_info, vm_init_syms, tamper_tables, ad_check_sym, ad_trap_on_detect, ts_sym, sec_attr, target_os, need_ev0, need_ev1, need_ev2)
         for rl in rtk_lines {
             final_lines.push(rl.clone())
         }
@@ -1659,14 +1666,15 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_lb.ir.contains("noinline {")
     assert res_v10.ir.contains("@_curdle_wbt_")
     assert res_v10.ir.contains("@_curdle_wbe_")
-    assert res_v10.ir.contains("[4016 x i8]")
-    assert res_v10.ir.contains("[502 x i64]")
-    assert res_v10.ir.contains("define internal fastcc i64 @_curdle_wb_eval0_")
-    assert res_v10.ir.contains("define internal fastcc i64 @_curdle_wb_eval1_")
-    assert res_v10.ir.contains("define internal fastcc i64 @_curdle_wb_eval2_")
+    assert res_v10.ir.contains("[3936 x i8]")
+    assert res_v10.ir.contains("[492 x i64]")
+    assert res_v10.ir.contains("fastcc i64 @_curdle_wb_eval0_")
+    assert res_v10.ir.contains("fastcc i64 @_curdle_wb_eval1_")
+    assert res_v10.ir.contains("fastcc i64 @_curdle_wb_eval2_")
     assert res_v10.ir.contains("ev1_done:")
-    assert res_v10.ir.contains("i64 3936")
-    assert res_v10.ir.contains("%a_u = lshr i64 %a_enc, 8")
+    assert res_v10.ir.contains("%a_u = lshr i64 %a_enc, 16")
+    assert res_v10.ir.contains("%sa0 = xor i64 %c_mix, %kv")
+    assert res_v10.ir.contains("%ok_raw = xor i64 %ok_m, %kv1")
     assert !res_v10.ir.contains("%a_raw =")
     assert res_v10.ir.contains("call fastcc i64 @_curdle_wb_eval")
     assert res_v10.ir.contains("%om = xor i64 %kv, %ok")
