@@ -52,6 +52,7 @@ jobs:
   build-linux:
     needs: [preflight]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -90,6 +91,7 @@ jobs:
   bench-linux:
     needs: [preflight]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -113,6 +115,7 @@ jobs:
   build-windows:
     needs: [preflight]
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -158,6 +161,7 @@ jobs:
   bench-windows:
     needs: [preflight]
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -178,7 +182,8 @@ jobs:
 
   build-macos:
     needs: [preflight]
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -209,7 +214,8 @@ jobs:
 
   bench-macos:
     needs: [preflight]
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

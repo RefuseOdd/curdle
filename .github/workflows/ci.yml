@@ -12,6 +12,7 @@ concurrency:
 jobs:
   linux-verify-core:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -37,6 +38,7 @@ jobs:
 
   linux-verify-rename:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -58,6 +60,7 @@ jobs:
 
   linux-build-inspect:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +83,7 @@ jobs:
 
   linux-bench:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -102,6 +106,7 @@ jobs:
 
   linux-suites:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -142,6 +147,7 @@ jobs:
 
   windows-verify:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -164,6 +170,7 @@ jobs:
 
   windows-bench:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -184,6 +191,7 @@ jobs:
 
   windows-suites:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -220,51 +228,24 @@ jobs:
           path: fuzz-failures-windows
           if-no-files-found: ignore
 
-  macos-verify:
-    runs-on: macos-latest
+  macos-verify-suites:
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - name: Install pinned Blood
         uses: ./.github/actions/install-blood
 
-      - name: Check, test, build, and verify hardened (macOS)
+      - name: Check, test, verify hardened, compat, fuzz, and 3-seed audit (macOS)
         run: |
           set -euo pipefail
           blood --version
           blood check
           blood test
           blood build --release -o curdle
-          ./curdle verify --preset hardened -- --help
-
-  macos-bench:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install pinned Blood
-        uses: ./.github/actions/install-blood
-
-      - name: Build and run benchmark budgets (macOS)
-        run: |
-          set -euo pipefail
-          blood build --release -o curdle
-          (cd tests/harness && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
-          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
-
-  macos-suites:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install pinned Blood
-        uses: ./.github/actions/install-blood
-
-      - name: Run compat, differential fuzzer, and 3-seed audit (macOS)
-        run: |
-          set -euo pipefail
-          blood build --release -o curdle
           (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
+          ./curdle verify --preset hardened -- --help
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-macos"
           BLOOD_JOBS=1 ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed a1b2c3d4e5f60718 &
@@ -284,3 +265,19 @@ jobs:
           name: fuzz-failures-macos
           path: fuzz-failures-macos
           if-no-files-found: ignore
+
+  macos-bench:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build and run benchmark budgets (macOS)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle
+          (cd tests/harness && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
