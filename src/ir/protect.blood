@@ -212,6 +212,22 @@ priv fn detect_ir_target_os(lines: Vec<str>) -> str {
     ""
 }
 
+priv fn detect_ir_target_arch(lines: Vec<str>) -> str {
+    for line in lines {
+        let t = strip_ir_line_comment(line).trim()
+        if t.starts_with("target triple = ") {
+            if t.contains("\"x86_64") || t.contains("\"amd64") {
+                return "x86_64"
+            }
+            if t.contains("\"aarch64") || t.contains("\"arm64") {
+                return "aarch64"
+            }
+            return ""
+        }
+    }
+    ""
+}
+
 priv fn find_global_sym_pos(code: str, sym: str) -> Option<(u64, u64)> {
     let unq = "@${sym}"
     let qut = "@\"${sym}\""
@@ -373,6 +389,7 @@ priv fn emit_anti_debug_ir(
     seed: str,
     tag: str,
     target_os: str,
+    target_arch: str,
     existing_lines: Vec<str>,
     sec_attr: str,
 ) -> (Vec<str>, str, str) {
@@ -387,6 +404,8 @@ priv fn emit_anti_debug_ir(
 
     if target_os == "windows" {
         let has_idp = ir_find_sym_line(existing_lines, "IsDebuggerPresent")
+        let has_gcp = ir_find_sym_line(existing_lines, "GetCurrentProcess")
+        let has_crd = ir_find_sym_line(existing_lines, "CheckRemoteDebuggerPresent")
         if has_idp is .Some((is_def, dw)) {
             if is_def {
                 return (out, "", "anti-debug: conflicting definition of @IsDebuggerPresent in LLVM IR")
@@ -396,6 +415,26 @@ priv fn emit_anti_debug_ir(
             }
         } else {
             out.push("declare dllimport i32 @IsDebuggerPresent()")
+        }
+        if has_gcp is .Some((is_def, dg)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @GetCurrentProcess in LLVM IR")
+            }
+            if !decl_matches_sig(dg, "GetCurrentProcess", "ptr", []) {
+                return (out, "", "anti-debug: incompatible declaration of @GetCurrentProcess in LLVM IR")
+            }
+        } else {
+            out.push("declare dllimport ptr @GetCurrentProcess()")
+        }
+        if has_crd is .Some((is_def, dc)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @CheckRemoteDebuggerPresent in LLVM IR")
+            }
+            if !decl_matches_sig(dc, "CheckRemoteDebuggerPresent", "i32", ["ptr", "ptr"]) {
+                return (out, "", "anti-debug: incompatible declaration of @CheckRemoteDebuggerPresent in LLVM IR")
+            }
+        } else {
+            out.push("declare dllimport i32 @CheckRemoteDebuggerPresent(ptr, ptr)")
         }
         out.push("${st_sym} = common global i64 0, align 8")
         out.push("define internal fastcc i64 ${fn_sym}() optnone noinline${sec_part} {")
@@ -407,8 +446,17 @@ priv fn emit_anti_debug_ir(
         out.push("  %is_traced = icmp eq i64 %st, 2")
         out.push("  br i1 %is_traced, label %ret_traced, label %do_probe")
         out.push("do_probe:")
-        out.push("  %d = call i32 @IsDebuggerPresent()")
-        out.push("  %nz = icmp ne i32 %d, 0")
+        out.push("  %rem = alloca i32, align 4")
+        out.push("  store i32 0, ptr %rem, align 4")
+        out.push("  %d1 = call i32 @IsDebuggerPresent()")
+        out.push("  %hp = call ptr @GetCurrentProcess()")
+        out.push("  %cr = call i32 @CheckRemoteDebuggerPresent(ptr %hp, ptr %rem)")
+        out.push("  %rv = load i32, ptr %rem, align 4")
+        out.push("  %cr_ok = icmp ne i32 %cr, 0")
+        out.push("  %rv_nz = icmp ne i32 %rv, 0")
+        out.push("  %d2_b = and i1 %cr_ok, %rv_nz")
+        out.push("  %d1_b = icmp ne i32 %d1, 0")
+        out.push("  %nz = or i1 %d1_b, %d2_b")
         out.push("  %ns = select i1 %nz, i64 2, i64 1")
         out.push("  store i64 %ns, ptr ${st_sym}, align 8")
         out.push("  br i1 %nz, label %ret_traced, label %ret_clean")
@@ -422,6 +470,8 @@ priv fn emit_anti_debug_ir(
 
     if target_os == "macos" {
         let has_pt = ir_find_sym_line(existing_lines, "ptrace")
+        let has_gp = ir_find_sym_line(existing_lines, "getpid")
+        let has_sc = ir_find_sym_line(existing_lines, "sysctl")
         if has_pt is .Some((is_def, dp)) {
             if is_def {
                 return (out, "", "anti-debug: conflicting definition of @ptrace in LLVM IR")
@@ -432,16 +482,63 @@ priv fn emit_anti_debug_ir(
         } else {
             out.push("declare i32 @ptrace(i32, i32, ptr, i32)")
         }
+        if has_gp is .Some((is_def, dg)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @getpid in LLVM IR")
+            }
+            if !decl_matches_sig(dg, "getpid", "i32", []) {
+                return (out, "", "anti-debug: incompatible declaration of @getpid in LLVM IR")
+            }
+        } else {
+            out.push("declare i32 @getpid()")
+        }
+        if has_sc is .Some((is_def, ds)) {
+            if is_def {
+                return (out, "", "anti-debug: conflicting definition of @sysctl in LLVM IR")
+            }
+            if !decl_matches_sig(ds, "sysctl", "i32", ["ptr", "i32", "ptr", "ptr", "ptr", "i64"]) {
+                return (out, "", "anti-debug: incompatible declaration of @sysctl in LLVM IR")
+            }
+        } else {
+            out.push("declare i32 @sysctl(ptr, i32, ptr, ptr, ptr, i64)")
+        }
         out.push("${st_sym} = common global i64 0, align 8")
         out.push("define internal fastcc i64 ${fn_sym}() optnone noinline${sec_part} {")
         out.push("entry:")
         out.push("  %st = load i64, ptr ${st_sym}, align 8")
-        out.push("  %done = icmp ne i64 %st, 0")
-        out.push("  br i1 %done, label %ret_clean, label %do_probe")
+        out.push("  %is_clean = icmp eq i64 %st, 1")
+        out.push("  br i1 %is_clean, label %ret_clean, label %chk_traced")
+        out.push("chk_traced:")
+        out.push("  %is_traced = icmp eq i64 %st, 2")
+        out.push("  br i1 %is_traced, label %ret_traced, label %do_probe")
         out.push("do_probe:")
-        out.push("  store i64 1, ptr ${st_sym}, align 8")
-        out.push("  %r = call i32 @ptrace(i32 31, i32 0, ptr null, i32 0)")
-        out.push("  br label %ret_clean")
+        out.push("  %mib = alloca [4 x i32], align 4")
+        out.push("  %kp = alloca [648 x i8], align 8")
+        out.push("  %ksz = alloca i64, align 8")
+        out.push("  %pid = call i32 @getpid()")
+        out.push("  %m0 = getelementptr inbounds [4 x i32], ptr %mib, i64 0, i64 0")
+        out.push("  %m1 = getelementptr inbounds [4 x i32], ptr %mib, i64 0, i64 1")
+        out.push("  %m2 = getelementptr inbounds [4 x i32], ptr %mib, i64 0, i64 2")
+        out.push("  %m3 = getelementptr inbounds [4 x i32], ptr %mib, i64 0, i64 3")
+        out.push("  store i32 1, ptr %m0, align 4")
+        out.push("  store i32 14, ptr %m1, align 4")
+        out.push("  store i32 1, ptr %m2, align 4")
+        out.push("  store i32 %pid, ptr %m3, align 4")
+        out.push("  %pf_p = getelementptr inbounds [648 x i8], ptr %kp, i64 0, i64 32")
+        out.push("  store i32 0, ptr %pf_p, align 4")
+        out.push("  store i64 648, ptr %ksz, align 8")
+        out.push("  %sr = call i32 @sysctl(ptr %mib, i32 4, ptr %kp, ptr %ksz, ptr null, i64 0)")
+        out.push("  %pf = load i32, ptr %pf_p, align 4")
+        out.push("  %sr_ok = icmp eq i32 %sr, 0")
+        out.push("  %tr_bit = and i32 %pf, 2048")
+        out.push("  %tr_nz = icmp ne i32 %tr_bit, 0")
+        out.push("  %traced = and i1 %sr_ok, %tr_nz")
+        out.push("  %pr = call i32 @ptrace(i32 31, i32 0, ptr null, i32 0)")
+        out.push("  %ns = select i1 %traced, i64 2, i64 1")
+        out.push("  store i64 %ns, ptr ${st_sym}, align 8")
+        out.push("  br i1 %traced, label %ret_traced, label %ret_clean")
+        out.push("ret_traced:")
+        out.push("  ret i64 ${poison.to_i64()}")
         out.push("ret_clean:")
         out.push("  ret i64 0")
         out.push("}")
@@ -449,41 +546,44 @@ priv fn emit_anti_debug_ir(
     }
 
     if target_os == "linux" {
-        let has_fopen = ir_find_sym_line(existing_lines, "fopen")
-        let has_fread = ir_find_sym_line(existing_lines, "fread")
-        let has_fclose = ir_find_sym_line(existing_lines, "fclose")
-        if has_fopen is .Some((is_def, df)) {
-            if is_def {
-                return (out, "", "anti-debug: conflicting definition of @fopen in LLVM IR")
+        let use_raw_sys = target_arch == "x86_64" || target_arch == "aarch64"
+        if !use_raw_sys {
+            let has_fopen = ir_find_sym_line(existing_lines, "fopen")
+            let has_fread = ir_find_sym_line(existing_lines, "fread")
+            let has_fclose = ir_find_sym_line(existing_lines, "fclose")
+            if has_fopen is .Some((is_def, df)) {
+                if is_def {
+                    return (out, "", "anti-debug: conflicting definition of @fopen in LLVM IR")
+                }
+                if !decl_matches_sig(df, "fopen", "ptr", ["ptr", "ptr"]) {
+                    return (out, "", "anti-debug: incompatible declaration of @fopen in LLVM IR")
+                }
             }
-            if !decl_matches_sig(df, "fopen", "ptr", ["ptr", "ptr"]) {
-                return (out, "", "anti-debug: incompatible declaration of @fopen in LLVM IR")
+            if has_fread is .Some((is_def, dr)) {
+                if is_def {
+                    return (out, "", "anti-debug: conflicting definition of @fread in LLVM IR")
+                }
+                if !decl_matches_sig(dr, "fread", "i64", ["ptr", "i64", "i64", "ptr"]) {
+                    return (out, "", "anti-debug: incompatible declaration of @fread in LLVM IR")
+                }
             }
-        }
-        if has_fread is .Some((is_def, dr)) {
-            if is_def {
-                return (out, "", "anti-debug: conflicting definition of @fread in LLVM IR")
+            if has_fclose is .Some((is_def, dc)) {
+                if is_def {
+                    return (out, "", "anti-debug: conflicting definition of @fclose in LLVM IR")
+                }
+                if !decl_matches_sig(dc, "fclose", "i32", ["ptr"]) {
+                    return (out, "", "anti-debug: incompatible declaration of @fclose in LLVM IR")
+                }
             }
-            if !decl_matches_sig(dr, "fread", "i64", ["ptr", "i64", "i64", "ptr"]) {
-                return (out, "", "anti-debug: incompatible declaration of @fread in LLVM IR")
+            if has_fopen is .None {
+                out.push("declare ptr @fopen(ptr, ptr)")
             }
-        }
-        if has_fclose is .Some((is_def, dc)) {
-            if is_def {
-                return (out, "", "anti-debug: conflicting definition of @fclose in LLVM IR")
+            if has_fread is .None {
+                out.push("declare i64 @fread(ptr, i64, i64, ptr)")
             }
-            if !decl_matches_sig(dc, "fclose", "i32", ["ptr"]) {
-                return (out, "", "anti-debug: incompatible declaration of @fclose in LLVM IR")
+            if has_fclose is .None {
+                out.push("declare i32 @fclose(ptr)")
             }
-        }
-        if has_fopen is .None {
-            out.push("declare ptr @fopen(ptr, ptr)")
-        }
-        if has_fread is .None {
-            out.push("declare i64 @fread(ptr, i64, i64, ptr)")
-        }
-        if has_fclose is .None {
-            out.push("declare i32 @fclose(ptr)")
         }
         let k0 = ((derive_u64_mask(seed, "ad:k0", 1) & 0x7f) | 0x21).to_u8()
         let k1 = ((derive_u64_mask(seed, "ad:k1", 2) & 0x7f) | 0x21).to_u8()
@@ -496,7 +596,9 @@ priv fn emit_anti_debug_ir(
         let s2_sym = "@_curdle_ads2_${tag}"
         out.push("${st_sym} = common global i64 0, align 8")
         out.push("${s0_sym} = private unnamed_addr constant [${p_len} x i8] [ ${p_arr} ], align 1")
-        out.push("${s1_sym} = private unnamed_addr constant [${m_len} x i8] [ ${m_arr} ], align 1")
+        if !use_raw_sys {
+            out.push("${s1_sym} = private unnamed_addr constant [${m_len} x i8] [ ${m_arr} ], align 1")
+        }
         out.push("${s2_sym} = private unnamed_addr constant [${n_len} x i8] [ ${n_arr} ], align 1")
         out.push("define internal fastcc i64 ${fn_sym}() optnone noinline${sec_part} {")
         out.push("entry:")
@@ -508,7 +610,9 @@ priv fn emit_anti_debug_ir(
         out.push("  br i1 %is_traced, label %ret_traced, label %do_probe")
         out.push("do_probe:")
         out.push("  %path = alloca [${p_len} x i8], align 1")
-        out.push("  %mode = alloca [${m_len} x i8], align 1")
+        if !use_raw_sys {
+            out.push("  %mode = alloca [${m_len} x i8], align 1")
+        }
         out.push("  %ndl = alloca [${n_len} x i8], align 1")
         out.push("  %buf = alloca [1024 x i8], align 1")
         out.push("  %i_p = alloca i64, align 8")
@@ -519,7 +623,11 @@ priv fn emit_anti_debug_ir(
         out.push("dec0:")
         out.push("  %d0i = load i64, ptr %i_p, align 8")
         out.push("  %d0ok = icmp ult i64 %d0i, ${p_len}")
-        out.push("  br i1 %d0ok, label %dec0_b, label %dec1_init")
+        if use_raw_sys {
+            out.push("  br i1 %d0ok, label %dec0_b, label %dec2_init")
+        } else {
+            out.push("  br i1 %d0ok, label %dec0_b, label %dec1_init")
+        }
         out.push("dec0_b:")
         out.push("  %d0sp = getelementptr inbounds [${p_len} x i8], ptr ${s0_sym}, i64 0, i64 %d0i")
         out.push("  %d0v = load i8, ptr %d0sp, align 1")
@@ -529,22 +637,24 @@ priv fn emit_anti_debug_ir(
         out.push("  %d0n = add i64 %d0i, 1")
         out.push("  store i64 %d0n, ptr %i_p, align 8")
         out.push("  br label %dec0")
-        out.push("dec1_init:")
-        out.push("  store i64 0, ptr %i_p, align 8")
-        out.push("  br label %dec1")
-        out.push("dec1:")
-        out.push("  %d1i = load i64, ptr %i_p, align 8")
-        out.push("  %d1ok = icmp ult i64 %d1i, ${m_len}")
-        out.push("  br i1 %d1ok, label %dec1_b, label %dec2_init")
-        out.push("dec1_b:")
-        out.push("  %d1sp = getelementptr inbounds [${m_len} x i8], ptr ${s1_sym}, i64 0, i64 %d1i")
-        out.push("  %d1v = load i8, ptr %d1sp, align 1")
-        out.push("  %d1x = xor i8 %d1v, ${k1.to_i8()}")
-        out.push("  %d1dp = getelementptr inbounds [${m_len} x i8], ptr %mode, i64 0, i64 %d1i")
-        out.push("  store i8 %d1x, ptr %d1dp, align 1")
-        out.push("  %d1n = add i64 %d1i, 1")
-        out.push("  store i64 %d1n, ptr %i_p, align 8")
-        out.push("  br label %dec1")
+        if !use_raw_sys {
+            out.push("dec1_init:")
+            out.push("  store i64 0, ptr %i_p, align 8")
+            out.push("  br label %dec1")
+            out.push("dec1:")
+            out.push("  %d1i = load i64, ptr %i_p, align 8")
+            out.push("  %d1ok = icmp ult i64 %d1i, ${m_len}")
+            out.push("  br i1 %d1ok, label %dec1_b, label %dec2_init")
+            out.push("dec1_b:")
+            out.push("  %d1sp = getelementptr inbounds [${m_len} x i8], ptr ${s1_sym}, i64 0, i64 %d1i")
+            out.push("  %d1v = load i8, ptr %d1sp, align 1")
+            out.push("  %d1x = xor i8 %d1v, ${k1.to_i8()}")
+            out.push("  %d1dp = getelementptr inbounds [${m_len} x i8], ptr %mode, i64 0, i64 %d1i")
+            out.push("  store i8 %d1x, ptr %d1dp, align 1")
+            out.push("  %d1n = add i64 %d1i, 1")
+            out.push("  store i64 %d1n, ptr %i_p, align 8")
+            out.push("  br label %dec1")
+        }
         out.push("dec2_init:")
         out.push("  store i64 0, ptr %i_p, align 8")
         out.push("  br label %dec2")
@@ -562,14 +672,34 @@ priv fn emit_anti_debug_ir(
         out.push("  store i64 %d2n, ptr %i_p, align 8")
         out.push("  br label %dec2")
         out.push("open_f:")
-        out.push("  %fp = call ptr @fopen(ptr %path, ptr %mode)")
-        out.push("  %fp_null = icmp eq ptr %fp, null")
-        out.push("  br i1 %fp_null, label %mark_clean, label %do_read")
-        out.push("do_read:")
-        out.push("  %nread = call i64 @fread(ptr %buf, i64 1, i64 1023, ptr %fp)")
-        out.push("  %cl = call i32 @fclose(ptr %fp)")
-        out.push("  %has_bytes = icmp ugt i64 %nread, 12")
-        out.push("  br i1 %has_bytes, label %scan_init, label %mark_clean")
+        if target_arch == "x86_64" {
+            out.push("  %fd = call i64 asm sideeffect \"syscall\", \"={rax},{rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}\"(i64 257, i64 -100, ptr %path, i64 0, i64 0)")
+            out.push("  %fd_bad = icmp slt i64 %fd, 0")
+            out.push("  br i1 %fd_bad, label %mark_clean, label %do_read")
+            out.push("do_read:")
+            out.push("  %nread = call i64 asm sideeffect \"syscall\", \"={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}\"(i64 0, i64 %fd, ptr %buf, i64 1023)")
+            out.push("  %cl = call i64 asm sideeffect \"syscall\", \"={rax},{rax},{rdi},~{rcx},~{r11},~{memory}\"(i64 3, i64 %fd)")
+            out.push("  %has_bytes = icmp sgt i64 %nread, 12")
+            out.push("  br i1 %has_bytes, label %scan_init, label %mark_clean")
+        } else if target_arch == "aarch64" {
+            out.push("  %fd = call i64 asm sideeffect \"svc #0\", \"={x0},{x8},{x0},{x1},{x2},{x3},~{memory}\"(i64 56, i64 -100, ptr %path, i64 0, i64 0)")
+            out.push("  %fd_bad = icmp slt i64 %fd, 0")
+            out.push("  br i1 %fd_bad, label %mark_clean, label %do_read")
+            out.push("do_read:")
+            out.push("  %nread = call i64 asm sideeffect \"svc #0\", \"={x0},{x8},{x0},{x1},{x2},~{memory}\"(i64 63, i64 %fd, ptr %buf, i64 1023)")
+            out.push("  %cl = call i64 asm sideeffect \"svc #0\", \"={x0},{x8},{x0},~{memory}\"(i64 57, i64 %fd)")
+            out.push("  %has_bytes = icmp sgt i64 %nread, 12")
+            out.push("  br i1 %has_bytes, label %scan_init, label %mark_clean")
+        } else {
+            out.push("  %fp = call ptr @fopen(ptr %path, ptr %mode)")
+            out.push("  %fp_null = icmp eq ptr %fp, null")
+            out.push("  br i1 %fp_null, label %mark_clean, label %do_read")
+            out.push("do_read:")
+            out.push("  %nread = call i64 @fread(ptr %buf, i64 1, i64 1023, ptr %fp)")
+            out.push("  %cl = call i32 @fclose(ptr %fp)")
+            out.push("  %has_bytes = icmp ugt i64 %nread, 12")
+            out.push("  br i1 %has_bytes, label %scan_init, label %mark_clean")
+        }
         out.push("scan_init:")
         out.push("  %limit = sub i64 %nread, 11")
         out.push("  store i64 0, ptr %i_p, align 8")

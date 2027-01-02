@@ -109,10 +109,15 @@ priv fn emit_cff_indbr_jump(
     indbr_targets_csv: str,
     seed: str,
     fn_name: str,
+    use_relays: bool,
 ) {
-    let site_salt = (derive_u64_mask(seed, fn_name, 0x637300 + site_id) | 1).to_i64()
     out.push("  store i32 ${st_a_reg}, ptr %curdle_st_a, align 4")
     out.push("  store i32 ${st_b_reg}, ptr %curdle_st_b, align 4")
+    if use_relays {
+        out.push("  br label %curdle_indbr_${site_id % 4}")
+        return
+    }
+    let site_salt = (derive_u64_mask(seed, fn_name, 0x637300 + site_id) | 1).to_i64()
     out.push("  %curdle_d_xr_${tag} = xor i32 ${st_a_reg}, ${st_b_reg}")
     out.push("  %curdle_d_st_${tag} = add i32 %curdle_d_xr_${tag}, %curdle_drz")
     out.push("  %curdle_d_su_${tag} = xor i32 %curdle_d_st_${tag}, %curdle_stx")
@@ -147,6 +152,15 @@ priv fn flatten_ir_function(
     fn_name: str,
     move fn_lines: Vec<str>,
     seed: str,
+) -> FlattenResult {
+    flatten_ir_function_with_section(fn_name, move fn_lines, seed, "")
+}
+
+priv fn flatten_ir_function_with_section(
+    fn_name: str,
+    move fn_lines: Vec<str>,
+    seed: str,
+    sec_attr: str,
 ) -> FlattenResult {
     if fn_lines.len() < 8 {
         return make_skip_flatten(move fn_lines, .SkippedSmall)
@@ -337,10 +351,12 @@ priv fn flatten_ir_function(
         u += 1
     }
 
-    let can_indbr = bb_labels.len() <= 12
+    let can_indbr = bb_labels.len() <= 64
         && !fn_name.contains("\"")
         && !line_contains_word_outside_quotes(header, "comdat")
         && !line_contains_word_outside_quotes(header, "available_externally")
+    let use_indbr_relays = can_indbr && bb_labels.len() > 12
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
 
     let rtk = make_rtk_table(seed)
     let state_ids: Vec<u64> = []
@@ -400,7 +416,7 @@ priv fn flatten_ir_function(
         cffht_sym = "@_curdle_cffht_${cff_tag}"
         init_sym = "@_curdle_cff_init_${cff_tag}"
         extra_lines.push("${cffht_sym} = internal global [${tbl_len} x i64] zeroinitializer, align 8")
-        extra_lines.push("define internal void ${init_sym}() noinline cold {")
+        extra_lines.push("define internal void ${init_sym}() noinline cold${sec_part} {")
         extra_lines.push("entry:")
         emit_cff_hidden_i64_b1(mut extra_lines, "%cht_k", cht_k, seed, fn_name, 2, "ci_k", rtk)
         emit_cff_hidden_i64_b1(mut extra_lines, "%cht_s", cht_s, seed, fn_name, 3, "ci_s", rtk)
@@ -471,6 +487,12 @@ priv fn flatten_ir_function(
         let hdr_lp = out_hdr.find_from("(", hdr_at) catch { NotFound => 0 }
         let hdr_rp = vm_find_matching_paren(out_hdr, hdr_lp) ?? 0
         out_hdr = vm_ensure_noinline_header(out_hdr, hdr_rp)
+        if !sec_attr.is_empty()
+            && !line_contains_word_outside_quotes(out_hdr, "linkonce_odr")
+            && !line_contains_word_outside_quotes(out_hdr, "weak_odr")
+        {
+            out_hdr = ir_attach_section_attr(out_hdr, sec_attr)
+        }
     }
     out.push(out_hdr)
     out.push("entry_alloca:")
@@ -556,7 +578,7 @@ priv fn flatten_ir_function(
         out.push("  %curdle_ekr = xor i32 %curdle_edk, %curdle_rte")
         out.push("  %curdle_ia = xor i32 %curdle_ekr, ${init_a}")
         out.push("  %curdle_ib = xor i32 %curdle_rtz, ${init_b}")
-        emit_cff_indbr_jump(mut out, "ent", cff_site, "%curdle_ia", "%curdle_ib", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+        emit_cff_indbr_jump(mut out, "ent", cff_site, "%curdle_ia", "%curdle_ib", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, use_indbr_relays)
         cff_site += 1
     } else {
         out.push("  store i32 ${bb0_id}, ptr %curdle_st_slot, align 4")
@@ -596,7 +618,7 @@ priv fn flatten_ir_function(
     if can_indbr {
         out.push("  %curdle_dr0b = xor i32 %curdle_dr0, %curdle_ekr")
         out.push("  %curdle_db0 = xor i32 %curdle_rtz, ${d0_mask}")
-        emit_cff_indbr_jump(mut out, "d0", cff_site, "%curdle_dr0b", "%curdle_db0", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+        emit_cff_indbr_jump(mut out, "d0", cff_site, "%curdle_dr0b", "%curdle_db0", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, use_indbr_relays)
         cff_site += 1
     } else {
         out.push("  store i32 %curdle_dr0, ptr %curdle_st_slot, align 4")
@@ -614,7 +636,7 @@ priv fn flatten_ir_function(
     if can_indbr {
         out.push("  %curdle_dr1b = xor i32 %curdle_dr1, %curdle_ekr")
         out.push("  %curdle_db1 = xor i32 %curdle_rtz, ${d1_mask}")
-        emit_cff_indbr_jump(mut out, "d1", cff_site, "%curdle_dr1b", "%curdle_db1", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+        emit_cff_indbr_jump(mut out, "d1", cff_site, "%curdle_dr1b", "%curdle_db1", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, use_indbr_relays)
         cff_site += 1
     } else {
         out.push("  store i32 %curdle_dr1, ptr %curdle_st_slot, align 4")
@@ -626,6 +648,16 @@ priv fn flatten_ir_function(
         out.push("  call void @llvm.trap()")
     }
     out.push("  unreachable")
+    if use_indbr_relays {
+        let ri: u64 = 0
+        while ri < 4 {
+            out.push("curdle_indbr_${ri}:")
+            out.push("  %curdle_ra_${ri} = load i32, ptr %curdle_st_a, align 4")
+            out.push("  %curdle_rb_${ri} = load i32, ptr %curdle_st_b, align 4")
+            emit_cff_indbr_jump(mut out, "rel_${ri}", 0x9000 + ri, "%curdle_ra_${ri}", "%curdle_rb_${ri}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, false)
+            ri += 1
+        }
+    }
 
     let sel_id: u64 = 0
     let sw_id: u64 = 0
@@ -717,7 +749,7 @@ priv fn flatten_ir_function(
                         out.push("  %curdle_nx0_${sel_id} = xor i32 ${cs_reg}, %curdle_dl_${sel_id}")
                         out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_nx0_${sel_id}, %curdle_rte")
                         out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "u_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        emit_cff_indbr_jump(mut out, "u_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, use_indbr_relays)
                         cff_site += 1
                     } else {
                         out.push("  %curdle_dl_${sel_id} = select i1 %curdle_opc_${sel_id}, i32 ${delta}, i32 ${decoy_delta}")
@@ -752,7 +784,7 @@ priv fn flatten_ir_function(
                         out.push("  %curdle_nx0_${sel_id} = xor i32 ${cs_reg}, %curdle_dl_${sel_id}")
                         out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_nx0_${sel_id}, %curdle_rte")
                         out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "c_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        emit_cff_indbr_jump(mut out, "c_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, use_indbr_relays)
                         cff_site += 1
                     } else {
                         out.push("  %curdle_dl_${sel_id} = select i1 ${cond}, i32 ${td}, i32 ${fd}")
@@ -775,7 +807,7 @@ priv fn flatten_ir_function(
                         out.push("  %curdle_nx0_${sel_id} = xor i32 ${cs_reg}, ${td}")
                         out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_nx0_${sel_id}, %curdle_ekr")
                         out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "t_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        emit_cff_indbr_jump(mut out, "t_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, use_indbr_relays)
                         cff_site += 1
                     } else {
                         out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, ${td}")
@@ -797,7 +829,7 @@ priv fn flatten_ir_function(
                         out.push("  %curdle_nx0_${sel_id} = xor i32 ${cs_reg}, ${fd}")
                         out.push("  %curdle_nx_${sel_id} = xor i32 %curdle_nx0_${sel_id}, %curdle_ekr")
                         out.push("  %curdle_nb_${sel_id} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "f_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        emit_cff_indbr_jump(mut out, "f_${sel_id}", cff_site, "%curdle_nx_${sel_id}", "%curdle_nb_${sel_id}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, use_indbr_relays)
                         cff_site += 1
                     } else {
                         out.push("  %curdle_nx_${sel_id} = xor i32 ${cs_reg}, ${fd}")
@@ -876,7 +908,7 @@ priv fn flatten_ir_function(
                         out.push("  %curdle_swn0_${this_sw}_${ti} = xor i32 ${cs_reg}, %curdle_swdl_${this_sw}_${ti}")
                         out.push("  %curdle_swn_${this_sw}_${ti} = xor i32 %curdle_swn0_${this_sw}_${ti}, %curdle_rte")
                         out.push("  %curdle_swb_${this_sw}_${ti} = xor i32 %curdle_rtz, ${b_mask.to_i32()}")
-                        emit_cff_indbr_jump(mut out, "sw_${this_sw}_${ti}", cff_site, "%curdle_swn_${this_sw}_${ti}", "%curdle_swb_${this_sw}_${ti}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name)
+                        emit_cff_indbr_jump(mut out, "sw_${this_sw}_${ti}", cff_site, "%curdle_swn_${this_sw}_${ti}", "%curdle_swb_${this_sw}_${ti}", live_count, tbl_len, cffht_sym, indbr_targets_csv, seed, fn_name, use_indbr_relays)
                         cff_site += 1
                     } else {
                         out.push("  %curdle_swn_${this_sw}_${ti} = xor i32 ${cs_reg}, ${td}")
@@ -915,4 +947,37 @@ priv fn flatten_ir_function(
         init_sym: init_sym,
         extra_lines: extra_lines,
     }
+}
+
+test "flatten_ir_function uses 4 round-robin indirectbr relays for >12-block functions" {
+    let lines: Vec<str> = [
+        "define internal i64 @blood$$big_big.run$$1(i64 %x) {",
+        "entry_alloca:",
+        "  %acc = alloca i64, align 8",
+        "  store i64 %x, ptr %acc, align 8",
+        "  br label %bb_0",
+    ]
+    let bi: u64 = 0
+    while bi < 16 {
+        lines.push("bb_${bi}:")
+        lines.push("  %v_${bi} = load i64, ptr %acc, align 8")
+        lines.push("  %n_${bi} = add i64 %v_${bi}, ${bi + 1}")
+        lines.push("  store i64 %n_${bi}, ptr %acc, align 8")
+        if bi + 1 < 16 {
+            lines.push("  br label %bb_${bi + 1}")
+        } else {
+            lines.push("  ret i64 %n_${bi}")
+        }
+        bi += 1
+    }
+    lines.push("}")
+    let res = flatten_ir_function_with_section("blood$$big_big.run$$1", move lines, "big-seed", "section \"curdle_x\"")
+    assert res.outcome == .Flattened
+    assert res.used_indbr
+    let joined = std.text.join(res.lines, "\n")
+    assert joined.contains("curdle_indbr_0:")
+    assert joined.contains("curdle_indbr_3:")
+    assert joined.contains("indirectbr ptr ")
+    assert !joined.contains("switch i32 %curdle_st")
+    assert joined.contains("section \"curdle_x\"")
 }

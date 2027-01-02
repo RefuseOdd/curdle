@@ -22,6 +22,9 @@ pub fn obfuscate_blood_file_with_map(
     let in_test_header = false
     let in_attr = false
     let attr_paren_depth: u64 = 0
+    let pending_extern_service = false
+    let in_extern_service = false
+    let extern_service_depth: u64 = 0
 
     let pending_match = false
     let match_depths: Vec<u64> = []
@@ -112,6 +115,12 @@ pub fn obfuscate_blood_file_with_map(
                 in_const_stmt = true
             } else if tok.text == "test" {
                 in_test_header = true
+            } else if tok.text == "extern" {
+                if next_code_tok(toks, i + 1) is .Some(ns_idx) {
+                    if toks[ns_idx].kind == .Ident && toks[ns_idx].text == "service" {
+                        pending_extern_service = true
+                    }
+                }
             } else if tok.text == "match" {
                 pending_match = true
             } else if tok.text == "is" {
@@ -173,6 +182,11 @@ pub fn obfuscate_blood_file_with_map(
                 if in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth - 1 <= is_pattern_brace_depth && !is_struct_pat_open {
                     in_is_pattern = false
                 }
+                if pending_extern_service {
+                    pending_extern_service = false
+                    in_extern_service = true
+                    extern_service_depth = brace_depth
+                }
                 if pending_match {
                     pending_match = false
                     match_depths.push(brace_depth)
@@ -181,6 +195,9 @@ pub fn obfuscate_blood_file_with_map(
                     match_in_pattern.push(true)
                 }
             } else if tok.text == "}" {
+                if in_extern_service && brace_depth == extern_service_depth {
+                    in_extern_service = false
+                }
                 if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
                     let _ = match_depths.pop() catch { NotFound => 0 }
                     let _ = match_paren_depths.pop() catch { NotFound => 0 }
@@ -200,12 +217,18 @@ pub fn obfuscate_blood_file_with_map(
                 }
             } else if tok.text == "=>" {
                 in_is_pattern = false
+                if in_extern_service && brace_depth == extern_service_depth {
+                    in_extern_service = false
+                }
                 if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
                     match_in_pattern[match_in_pattern.len() - 1] = false
                 }
             } else if tok.text == "," {
                 if in_is_pattern && paren_depth <= is_pattern_paren_depth && brace_depth <= is_pattern_brace_depth {
                     in_is_pattern = false
+                }
+                if in_extern_service && brace_depth == extern_service_depth {
+                    in_extern_service = false
                 }
                 if match_depths.len() > 0 && match_depths[match_depths.len() - 1] == brace_depth {
                     let top = match_depths.len() - 1
@@ -236,7 +259,7 @@ pub fn obfuscate_blood_file_with_map(
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
             let branch_unsafe = unsafe_branch_strs.contains(i)
-            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern || branch_unsafe
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_extern_service || in_match_pat || in_is_pattern || branch_unsafe
             if cfg.encrypt_strings && cfg.preset == .Hardened && !protected_pos {
                 if decode_raw_string_lit(tok.text) is .Some(bytes) {
                     if !bytes.is_empty() {
@@ -264,7 +287,7 @@ pub fn obfuscate_blood_file_with_map(
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
             let branch_unsafe = unsafe_branch_strs.contains(i)
-            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern || branch_unsafe
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_extern_service || in_match_pat || in_is_pattern || branch_unsafe
             if cfg.encrypt_strings && cfg.preset == .Hardened && !protected_pos {
                 if decode_block_string_lit(tok.text) is .Some(bytes) {
                     if !bytes.is_empty() {
@@ -292,7 +315,7 @@ pub fn obfuscate_blood_file_with_map(
             let in_match_pat = match_depths.len() > 0
                 && match_in_pattern[match_in_pattern.len() - 1]
             let branch_unsafe = unsafe_branch_strs.contains(i)
-            let protected_pos = in_const_stmt || in_test_header || in_attr || in_match_pat || in_is_pattern || branch_unsafe
+            let protected_pos = in_const_stmt || in_test_header || in_attr || in_extern_service || in_match_pat || in_is_pattern || branch_unsafe
             if cfg.encrypt_strings && (in_const_stmt || in_match_pat || in_is_pattern || branch_unsafe) && tok.text.len() > 2 {
                 total_skipped += 1
             }
@@ -538,4 +561,15 @@ test "skips encrypting string literals sharing if/match branches with borrowed i
     assert res.source.contains("\"newline-arm-fb\"")
     assert !res.source.contains("cloned-fallback")
     assert res.strings_skipped == 10
+}
+
+test "preserves C symbol literals inside extern service blocks while encrypting runtime strings" {
+    let sample = "namespace demo\nextern service Libc {\n    fn c_puts(s: ptr) -> i32 = \"puts\"\n    fn c_strlen(s: ptr) -> u64 = \"strlen\"\n}\npub fn greet() -> str {\n    \"RUNTIME-SECRET-MSG\"\n}\n"
+    let cfg = default_config()
+    cfg.preset = .Hardened
+    let res = obfuscate_blood_source(cfg, "seed-extern-svc", sample)
+    assert res.source.contains("= \"puts\"")
+    assert res.source.contains("= \"strlen\"")
+    assert !res.source.contains("RUNTIME-SECRET-MSG")
+    assert res.strings_skipped == 0
 }
