@@ -210,7 +210,7 @@ priv fn emit_wb_site_io_masks(
     let base = 10824 + ev_idx * 24
     let dk_off = 10920 + ev_idx * 8
     let w_odd = weyl_step | 1
-    let tpl = "  %T_d0 = load i64, ptr ~DYNP, align 8\n  %T_dyn = add i64 %T_d0, ~WEYL\n  store i64 %T_dyn, ptr ~DYNP, align 8\n  %T_k2p = getelementptr inbounds [8 x i64], ptr ~RTK, i64 0, i64 ~S2\n  %T_k2 = load i64, ptr %T_k2p, align 8\n  %T_k2o = or i64 %T_k2, 1\n  %T_dkp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~ODK\n  %T_dkm = load i64, ptr %T_dkp, align 8\n  %T_dk = xor i64 %T_dkm, %T_k2\n  %T_dko = or i64 %T_dk, 1\n  %T_dm0 = xor i64 %T_dyn, %T_dk\n  %T_dm1 = mul i64 %T_dm0, %T_dko\n  %T_dm2 = lshr i64 %T_dm1, 31\n  %T_dm3 = xor i64 %T_dm1, %T_dm2\n  %T_dm4 = xor i64 %T_dm3, %T_k2\n  %T_dm5 = mul i64 %T_dm4, %T_k2o\n  %T_dm6 = lshr i64 %T_dm5, 29\n  %T_dm = xor i64 %T_dm5, %T_dm6\n  %T_dmbl = shl i64 %T_dm, 23\n  %T_dmbr = lshr i64 %T_dm, 41\n  %T_dmb = or i64 %T_dmbl, %T_dmbr\n  %T_dmrl = shl i64 %T_dm, 41\n  %T_dmrr = lshr i64 %T_dm, 23\n  %T_dmr = or i64 %T_dmrl, %T_dmrr\n  %T_ap = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OA\n  %T_am = load i64, ptr %T_ap, align 8\n  %T_ka = xor i64 %T_k2, ~DA\n  %T_sa0 = xor i64 %T_am, %T_ka\n  ~DSTA = xor i64 %T_sa0, %T_dm\n  %T_bp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OB\n  %T_bm = load i64, ptr %T_bp, align 8\n  %T_kb = xor i64 %T_k2, ~DB\n  %T_sb0 = xor i64 %T_bm, %T_kb\n  ~DSTB = xor i64 %T_sb0, %T_dmb\n  %T_rp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OR\n  %T_rm = load i64, ptr %T_rp, align 8\n  %T_kr = xor i64 %T_k2, ~DR\n  %T_sr0 = xor i64 %T_rm, %T_kr\n  ~DSTR = xor i64 %T_sr0, %T_dmr"
+    let tpl = "  %T_d0 = load i64, ptr ~DYNP, align 8\n  %T_dyn = add i64 %T_d0, ~WEYL\n  store i64 %T_dyn, ptr ~DYNP, align 8\n  %T_k2p = getelementptr inbounds [8 x i64], ptr ~RTK, i64 0, i64 ~S2\n  %T_k2 = load i64, ptr %T_k2p, align 8\n  %T_k2o = or i64 %T_k2, 1\n  %T_dkp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~ODK\n  %T_dkm = load i64, ptr %T_dkp, align 8\n  %T_dk = xor i64 %T_dkm, %T_k2\n  %T_dko = or i64 %T_dk, 1\n  %T_dm0 = xor i64 %T_dyn, %T_dk\n  %T_dm1 = mul i64 %T_dm0, %T_dko\n  %T_dm2 = lshr i64 %T_dm1, 32\n  %T_dm3 = xor i64 %T_dm1, %T_dm2\n  %T_dm4 = xor i64 %T_dm3, %T_k2\n  %T_dm5 = mul i64 %T_dm4, %T_k2o\n  %T_dm6 = lshr i64 %T_dm5, 31\n  %T_dm = xor i64 %T_dm5, %T_dm6\n  %T_dmbl = shl i64 %T_dm, 23\n  %T_dmbr = lshr i64 %T_dm, 41\n  %T_dmb = or i64 %T_dmbl, %T_dmbr\n  %T_dmrl = shl i64 %T_dm, 41\n  %T_dmrr = lshr i64 %T_dm, 23\n  %T_dmr = or i64 %T_dmrl, %T_dmrr\n  %T_ap = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OA\n  %T_am = load i64, ptr %T_ap, align 8\n  %T_ka = xor i64 %T_k2, ~DA\n  %T_sa0 = xor i64 %T_am, %T_ka\n  ~DSTA = xor i64 %T_sa0, %T_dm\n  %T_bp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OB\n  %T_bm = load i64, ptr %T_bp, align 8\n  %T_kb = xor i64 %T_k2, ~DB\n  %T_sb0 = xor i64 %T_bm, %T_kb\n  ~DSTB = xor i64 %T_sb0, %T_dmb\n  %T_rp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OR\n  %T_rm = load i64, ptr %T_rp, align 8\n  %T_kr = xor i64 %T_k2, ~DR\n  %T_sr0 = xor i64 %T_rm, %T_kr\n  ~DSTR = xor i64 %T_sr0, %T_dmr"
     mba_push_lines(mut out, tpl
         .replace("%T", "%${pfx}")
         .replace("~DYNP", dyn_p_reg)
@@ -586,7 +586,7 @@ priv fn emit_wb_eval_fn(
         "define internal fastcc i64 ${wb_eval_sym}(i64 %a_enc, i64 %b_enc, i64 %op_enc, i64 %dyn, ptr %rtk, ptr %wbt) noinline nounwind memory(read)${sec_part} {"
     }
     out.push(def_hdr)
-    let ent_tpl = "entry:\n  %kp = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS0\n  %kv = load i64, ptr %kp, align 8\n  %k1p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS1\n  %kv1 = load i64, ptr %k1p, align 8\n  %k2p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS2\n  %kv2 = load i64, ptr %k2p, align 8\n  %okp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OKOFF\n  %ok_m = load i64, ptr %okp, align 8\n  %zmp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~ZPOFF\n  %zm = load i64, ptr %zmp, align 8\n  %dkp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~DKOFF\n  %dk_m = load i64, ptr %dkp, align 8\n  %zp0 = xor i64 %zm, %kv1\n  %wb_zp = xor i64 %zp0, %kv2\n  %ok_raw = xor i64 %ok_m, %kv1\n  %ok = or i64 %ok_raw, 1\n  %k2o = or i64 %kv2, 1\n  %dk = xor i64 %dk_m, %kv2\n  %dko = or i64 %dk, 1\n  %dm0 = xor i64 %dyn, %dk\n  %dm1 = mul i64 %dm0, %dko\n  %dm2 = lshr i64 %dm1, 31\n  %dm3 = xor i64 %dm1, %dm2\n  %dm4 = xor i64 %dm3, %kv2\n  %dm5 = mul i64 %dm4, %k2o\n  %dm6 = lshr i64 %dm5, 29\n  %dm = xor i64 %dm5, %dm6\n  %dmbl = shl i64 %dm, 23\n  %dmbr = lshr i64 %dm, 41\n  %dmb = or i64 %dmbl, %dmbr\n  %dmrl = shl i64 %dm, 41\n  %dmrr = lshr i64 %dm, 23\n  %dmr = or i64 %dmrl, %dmrr\n  %om = xor i64 %kv, %ok\n  %ope_u = xor i64 %op_enc, %dm\n  %ctrl = xor i64 %ope_u, %om\n  %c_hi = lshr i64 %ctrl, 8\n  %c_mix = mul i64 %c_hi, %ok\n  %c_top = lshr i64 %c_mix, 48\n  %c_op = xor i64 %ctrl, %c_top\n  %op = and i64 %c_op, 7\n  %sa_st = xor i64 %c_mix, %kv\n  %sa0 = xor i64 %sa_st, %dm\n  %sbl = shl i64 %c_mix, 47\n  %sbr = lshr i64 %c_mix, 17\n  %sbo = or i64 %sbl, %sbr\n  %sb_st = xor i64 %sbo, %kv1\n  %sb0 = xor i64 %sb_st, %dmb\n  %srl = shl i64 %c_mix, 29\n  %srr = lshr i64 %c_mix, 35\n  %sro = or i64 %srl, %srr\n  %sr_st = xor i64 %sro, %ok\n  %sr0 = xor i64 %sr_st, %dmr\n  %ae_hi = and i64 %a_enc, -65536\n  %be_hi = and i64 %b_enc, -65536\n  %sa_hi = and i64 %sa0, -65536\n  %sb_hi = and i64 %sb0, -65536\n  %sr_hi = and i64 %sr0, -65536"
+    let ent_tpl = "entry:\n  %kp = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS0\n  %kv = load i64, ptr %kp, align 8\n  %k1p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS1\n  %kv1 = load i64, ptr %k1p, align 8\n  %k2p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS2\n  %kv2 = load i64, ptr %k2p, align 8\n  %okp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OKOFF\n  %ok_m = load i64, ptr %okp, align 8\n  %zmp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~ZPOFF\n  %zm = load i64, ptr %zmp, align 8\n  %dkp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~DKOFF\n  %dk_m = load i64, ptr %dkp, align 8\n  %zp0 = xor i64 %zm, %kv1\n  %wb_zp = xor i64 %zp0, %kv2\n  %ok_raw = xor i64 %ok_m, %kv1\n  %ok = or i64 %ok_raw, 1\n  %k2o = or i64 %kv2, 1\n  %dk = xor i64 %dk_m, %kv2\n  %dko = or i64 %dk, 1\n  %dm0 = xor i64 %dyn, %dk\n  %dm1 = mul i64 %dm0, %dko\n  %dm2 = lshr i64 %dm1, 32\n  %dm3 = xor i64 %dm1, %dm2\n  %dm4 = xor i64 %dm3, %kv2\n  %dm5 = mul i64 %dm4, %k2o\n  %dm6 = lshr i64 %dm5, 31\n  %dm = xor i64 %dm5, %dm6\n  %dmbl = shl i64 %dm, 23\n  %dmbr = lshr i64 %dm, 41\n  %dmb = or i64 %dmbl, %dmbr\n  %dmrl = shl i64 %dm, 41\n  %dmrr = lshr i64 %dm, 23\n  %dmr = or i64 %dmrl, %dmrr\n  %om = xor i64 %kv, %ok\n  %ope_u = xor i64 %op_enc, %dm\n  %ctrl = xor i64 %ope_u, %om\n  %c_hi = lshr i64 %ctrl, 8\n  %c_mix = mul i64 %c_hi, %ok\n  %c_top = lshr i64 %c_mix, 48\n  %c_op = xor i64 %ctrl, %c_top\n  %op = and i64 %c_op, 7\n  %sa_st = xor i64 %c_mix, %kv\n  %sa0 = xor i64 %sa_st, %dm\n  %sbl = shl i64 %c_mix, 47\n  %sbr = lshr i64 %c_mix, 17\n  %sbo = or i64 %sbl, %sbr\n  %sb_st = xor i64 %sbo, %kv1\n  %sb0 = xor i64 %sb_st, %dmb\n  %srl = shl i64 %c_mix, 29\n  %srr = lshr i64 %c_mix, 35\n  %sro = or i64 %srl, %srr\n  %sr_st = xor i64 %sro, %ok\n  %sr0 = xor i64 %sr_st, %dmr\n  %ae_hi = and i64 %a_enc, -65536\n  %be_hi = and i64 %b_enc, -65536\n  %sa_hi = and i64 %sa0, -65536\n  %sb_hi = and i64 %sb0, -65536\n  %sr_hi = and i64 %sr0, -65536"
     mba_push_lines(mut out, ent_tpl
         .replace("~KS0", "${rtk_slot}")
         .replace("~KS1", "${rtk_slot1}")
@@ -2294,10 +2294,10 @@ priv fn apply_mba_and_const_hiding(
                                     used_chain = true
                                 }
                                 let (new_enc, new_msk, new_uidx) = emit_wb_eval_call_chained(mut out, dst, bop.ty, ha, hb, la_enc, la_msk, rb_enc, rb_msk, op_kind, uid, wb_seq_cur, dyn_p_reg, wbzp_reg, seed, fn_name, rtk)
-                                if su_a {
+                                if su_a && !mba_is_unnamed_ssa(chain_dsts[ci_a.to_u64()]) {
                                     out[chain_uidxs[ci_a.to_u64()]] = ""
                                 }
-                                if su_b && ci_b != ci_a {
+                                if su_b && ci_b != ci_a && !mba_is_unnamed_ssa(chain_dsts[ci_b.to_u64()]) {
                                     out[chain_uidxs[ci_b.to_u64()]] = ""
                                 }
                                 if !new_enc.is_empty() {
@@ -2482,12 +2482,65 @@ priv fn apply_mba_and_const_hiding(
     guarded
 }
 
+priv fn mba_is_unnamed_ssa(reg: str) -> bool {
+    reg.starts_with("%") && mba_is_all_digits(reg[1..reg.len()].clone())
+}
+
+priv fn mba_hex_nibble(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { 'a' + (v - 10) }
+}
+
+priv fn mba_hex_encode_bytes(bs: Vec<u8>) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        out.push_byte(mba_hex_nibble((b >> 4) & 15))
+        out.push_byte(mba_hex_nibble(b & 15))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn mba_unescape_ir_quoted_hex(inner: str) -> str {
+    let raw: Vec<u8> = []
+    let i: u64 = 0
+    let n = inner.len()
+    while i < n {
+        if inner.byte(i) == '\\' && i + 1 < n && inner.byte(i + 1) == '\\' {
+            raw.push('\\')
+            i += 2
+            continue
+        }
+        if inner.byte(i) == '\\' && i + 2 < n {
+            if mba_hex_val(inner.byte(i + 1)) is .Some(hi) {
+                if mba_hex_val(inner.byte(i + 2)) is .Some(lo) {
+                    raw.push((hi << 4) | lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        raw.push(inner.byte(i))
+        i += 1
+    }
+    mba_hex_encode_bytes(raw)
+}
+
 priv fn mba_canon_ssa_name(reg: str) -> str {
     let bare = if reg.starts_with("%") { reg[1..reg.len()] } else { reg }
-    if bare.len() >= 2 && bare.starts_with("\"") && bare.ends_with("\"") {
-        return mba_unescape_ir_quoted(bare[1..(bare.len() - 1)].clone())
+    if bare.is_empty() {
+        return ""
     }
-    bare.clone()
+    if bare.len() >= 2 && bare.starts_with("\"") && bare.ends_with("\"") {
+        let h = mba_unescape_ir_quoted_hex(bare[1..(bare.len() - 1)].clone())
+        return "N:${h}"
+    }
+    if mba_is_all_digits(bare.clone()) {
+        return "U:${bare}"
+    }
+    let h = mba_hex_encode_bytes(std.bytes.of_str(bare))
+    "N:${h}"
 }
 
 priv fn mba_find_chain_idx(dsts: Vec<str>, name: str) -> i64 {
@@ -2506,8 +2559,8 @@ priv fn mba_find_chain_idx(dsts: Vec<str>, name: str) -> i64 {
 }
 
 priv fn mba_line_uses_ssa_reg(ln: str, reg: str) -> bool {
-    let bare = mba_canon_ssa_name(reg)
-    if bare.is_empty() {
+    let target = mba_canon_ssa_name(reg)
+    if target.is_empty() {
         return false
     }
     let in_q = false
@@ -2524,8 +2577,11 @@ priv fn mba_line_uses_ssa_reg(ln: str, reg: str) -> bool {
                 while j < n && ln.byte(j) != '"' {
                     j += 1
                 }
-                if j < n && mba_unescape_ir_quoted(ln[(i + 2)..j].clone()) == bare {
-                    return true
+                if j < n {
+                    let h = mba_unescape_ir_quoted_hex(ln[(i + 2)..j].clone())
+                    if "N:${h}" == target {
+                        return true
+                    }
                 }
                 i = if j < n { j + 1 } else { n }
                 continue
@@ -2534,8 +2590,17 @@ priv fn mba_line_uses_ssa_reg(ln: str, reg: str) -> bool {
             while j < n && mba_is_ssa_ident_byte(ln.byte(j)) {
                 j += 1
             }
-            if j > i + 1 && ln[(i + 1)..j] == bare {
-                return true
+            if j > i + 1 {
+                let tok = ln[(i + 1)..j]
+                let cand = if mba_is_all_digits(tok.clone()) {
+                    "U:${tok}"
+                } else {
+                    let h = mba_hex_encode_bytes(std.bytes.of_str(tok))
+                    "N:${h}"
+                }
+                if cand == target {
+                    return true
+                }
             }
             i = j
             continue
