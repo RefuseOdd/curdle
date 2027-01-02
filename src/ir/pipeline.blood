@@ -1643,6 +1643,13 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_aec.vm_ae_declared_syms.contains("o.foo")
     assert res_aec.vm_virtualized_syms.contains("b.foo")
     assert !res_aec.vm_virtualized_syms.contains("o.foo")
+
+    let ir_live_br = "define i32 @a.foo(i32 %x) { entry:\n  %c = icmp sgt i32 %x, 3\n  br i1 %c, label %p, label %q\np:\n  %r = add i32 %x, 100\n  ret i32 %r\nq:\n  %s = mul i32 %x, 3\n  ret i32 %s } ; close\n"
+    let res_lb = obfuscate_llvm_ir(cfg_ae, "live-brace-seed", ir_live_br)
+    assert res_lb.vm_error.is_empty()
+    assert res_lb.functions_virtualized == 1
+    assert !res_lb.ir.contains("{ entry:")
+    assert res_lb.ir.contains("noinline {")
     assert res_v10.ir.contains("@_curdle_sbox_")
     assert res_v10.ir.contains("@_curdle_sinv_")
     assert res_v10.ir.contains("@_curdle_sbe_")
