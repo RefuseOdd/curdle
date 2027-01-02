@@ -36,6 +36,52 @@ priv fn extract_ir_fn_body(ir: str, fn_marker: str) -> str {
     std.text.join(out, "\n")
 }
 
+priv fn stub_wb_eval_ir(ir: str) -> str {
+    let out: Vec<str> = []
+    let skipping = false
+    for line in ir.lines() {
+        let t = line.trim()
+        if !skipping {
+            if t.starts_with("define internal fastcc i64 @_curdle_wb_eval_") && t.ends_with("{") {
+                out.push(line.clone())
+                out.push("entry:")
+                out.push("  ret i64 %a")
+                out.push("}")
+                skipping = true
+            } else {
+                out.push(line.clone())
+            }
+        } else if t == "}" {
+            skipping = false
+        }
+    }
+    let joined = std.text.join(out, "\n")
+    "${joined}\n"
+}
+
+priv fn flip_wbe_first_word_ir(ir: str) -> str {
+    let out: Vec<str> = []
+    let flipped = false
+    for line in ir.lines() {
+        if !flipped && line.starts_with("@_curdle_wbe_") && line.contains("[ i64 ") {
+            let p = line.find("[ i64 ") catch { NotFound => 0 }
+            let ns = p + 6
+            let ne = line.find_from(",", ns) catch { NotFound => ns }
+            if ne > ns {
+                let num_s = line[ns..ne].trim()
+                let v = std.text.parse_i64(num_s) catch { _ => 0 }
+                let fv = v ^ 1
+                out.push("${line[0..ns]}${fv}${line[ne..line.len()]}")
+                flipped = true
+                continue
+            }
+        }
+        out.push(line.clone())
+    }
+    let joined = std.text.join(out, "\n")
+    "${joined}\n"
+}
+
 pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let curdle = ""
     let seed = "a1b2c3d4e5f60718"
@@ -247,10 +293,13 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         return 1
     }
     let wb_fn_o3_body = extract_ir_fn_body(reg_o3_txt, "wb_fn")
-    let wb_sbox_o3 = count_substr_occ(wb_fn_o3_body, "@_curdle_sbox_")
-    let wb_sinv_o3 = count_substr_occ(wb_fn_o3_body, "@_curdle_sinv_")
-    if wb_sbox_o3 < 2 || wb_sinv_o3 < 2 {
-        std.sys.Stdio.eprintln("redteam: white-box S-box MBA did not survive -O3 barrier-stripped attack inside wb_fn (sbox=${wb_sbox_o3}, sinv=${wb_sinv_o3})")
+    let wb_eval_o3 = count_substr_occ(wb_fn_o3_body, "@_curdle_wb_eval_")
+    let vm_reg_o3_body = extract_ir_fn_body(reg_o3_txt, "vm_reg")
+    let vm_stk_o3_body = extract_ir_fn_body(stk_o3_txt, "vm_stk")
+    let vm_reg_wb = count_substr_occ(vm_reg_o3_body, "@_curdle_wb_eval_")
+    let vm_stk_wb = count_substr_occ(vm_stk_o3_body, "@_curdle_wb_eval_")
+    if wb_eval_o3 < 2 || vm_reg_wb < 1 || vm_stk_wb < 1 {
+        std.sys.Stdio.eprintln("redteam: white-box encoded-domain eval did not survive -O3 barrier-stripped attack (wb_fn=${wb_eval_o3}, vm_reg=${vm_reg_wb}, vm_stk=${vm_stk_wb})")
         rm_rf(tmp)
         return 1
     }
@@ -293,6 +342,38 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         return 1
     }
     let vm_2000_ms = r_obf.elapsed_ns / 1000000
+
+    let stub_ll = path_join(tmp, "rt_wbstub.ll")
+    let stub_bin = path_join(tmp, "rt_wbstub_bin${ext}")
+    std.sys.Fs.write(stub_ll.clone(), std.bytes.of_str("${stub_wb_eval_ir(both_txt)}${drv_ir}"))?
+    let c_stub = run_cmd(clang_bin.clone(), ["-x", "ir", "-O3", stub_ll, "-o", stub_bin.clone()], tmp, 60)
+    if c_stub.timed_out || c_stub.launch_err || c_stub.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: failed compiling white-box stub attack binary\n${c_stub.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let r_stub = run_cmd(stub_bin, [], tmp, 10)
+    if !r_stub.timed_out && r_stub.exit_code == 0 && r_stub.stdout == r_nat.stdout {
+        std.sys.Stdio.eprintln("redteam: WHITE-BOX NON-STRIPPABILITY FAILED — stubbing @_curdle_wb_eval_ to ret %a preserved intact output")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let wbt_ll = path_join(tmp, "rt_wbtamper.ll")
+    let wbt_bin = path_join(tmp, "rt_wbtamper_bin${ext}")
+    std.sys.Fs.write(wbt_ll.clone(), std.bytes.of_str("${flip_wbe_first_word_ir(both_txt)}${drv_ir}"))?
+    let c_wbt = run_cmd(clang_bin.clone(), ["-x", "ir", "-O3", wbt_ll, "-o", wbt_bin.clone()], tmp, 60)
+    if c_wbt.timed_out || c_wbt.launch_err || c_wbt.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: failed compiling @_curdle_wbe_ tamper binary\n${c_wbt.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let r_wbt = run_cmd(wbt_bin, [], tmp, 10)
+    if !r_wbt.timed_out && r_wbt.exit_code == 0 && r_wbt.stdout == r_nat.stdout {
+        std.sys.Stdio.eprintln("redteam: @_curdle_wbe_ 1-BIT TAMPER FAILED — flipping encrypted white-box table preserved intact output")
+        rm_rf(tmp)
+        return 1
+    }
 
     let late_ad_status = "skipped-non-linux"
     if !is_windows() && is_file_path("/proc/self/status") {
@@ -364,6 +445,6 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("redteam: PASS (multishard_vm=ok(ae=${ae_copies_found}+explain), curdle_x_5pt_tamper=${flips_caught}/5(${cx_sz}B), o3_novol_leaks=0/5, wb_sbox_o3=${wb_sbox_o3}/${wb_sinv_o3}, indbr_o3=reg:${reg_indbr_o3}+stk:${stk_indbr_o3}, vm_2000calls_ms=${vm_2000_ms}, late_attach_ad=${late_ad_status})\n")?
+    std.sys.Stdio.write_out("redteam: PASS (multishard_vm=ok(ae=${ae_copies_found}+explain), curdle_x_5pt_tamper=${flips_caught}/5(${cx_sz}B), o3_novol_leaks=0/5, wb_eval_o3=fn:${wb_eval_o3}+reg:${vm_reg_wb}+stk:${vm_stk_wb}+nonstrip+1bit, indbr_o3=reg:${reg_indbr_o3}+stk:${stk_indbr_o3}, vm_2000calls_ms=${vm_2000_ms}, late_attach_ad=${late_ad_status})\n")?
     0
 }

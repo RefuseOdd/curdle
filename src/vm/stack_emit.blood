@@ -1282,6 +1282,12 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
         } else if op == "sub" {
             let v = vm_derive_u64(seed, fn_name, "sh_sub") % 4
             emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9503, seed, fn_name, rtk)
+        } else if op == "and" {
+            let v = vm_derive_u64(seed, fn_name, "sh_and") % 3
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 3, v, 9504, seed, fn_name, rtk)
+        } else if op == "or" {
+            let v = vm_derive_u64(seed, fn_name, "sh_or") % 3
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 4, v, 9505, seed, fn_name, rtk)
         } else {
             out.push("  %${lbl}_r = ${op} i64 %${lbl}_va, %${lbl}_vb")
         }
@@ -1302,13 +1308,18 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
     let alt_base: Vec<u64> = [5, 5, 5, 1]
     let alt_dt: Vec<str> = ["sdt_adda", "sdt_suba", "sdt_xora", "sdt_mula"]
     let alt_keys: Vec<str> = ["sha_add", "sha_sub", "sha_xor", "sha_mul"]
+    let swb_pick = vm_derive_u64(seed, fn_name, "sha_wb") % 4
     let al_i: u64 = 0
     while al_i < 4 {
         let px = alt_pfx[al_i]
         out.push("${alt_lbls[al_i]}:")
         emit_svm_stk_pop(mut out, "%${px}_va", "${px}_pa")
         emit_svm_acc_load(mut out, "%${px}_vb", "${px}_lb")
-        let sv = alt_base[al_i] + (vm_derive_u64(seed, fn_name, alt_keys[al_i]) & 1)
+        let sv = if al_i == swb_pick {
+            alt_base[al_i] + 2
+        } else {
+            alt_base[al_i] + (vm_derive_u64(seed, fn_name, alt_keys[al_i]) % 3)
+        }
         emit_mba_op(mut out, "%${px}_r", "i64", "%${px}_va", "%${px}_vb", alt_mba[al_i], sv, 9511 + al_i, seed, fn_name, rtk)
         emit_svm_acc_store(mut out, "%${px}_r", "${px}_sa")
         emit_svm_threaded_dispatch(mut out, alt_dt[al_i], site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -1390,7 +1401,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
 
     let sim_lbls: Vec<str> = ["svm_sup_add_imm", "svm_sup_sub_imm", "svm_sup_xor_imm", "svm_sup_mul_imm", "svm_sup_and_imm"]
     let sim_mba: Vec<u64> = [1, 2, 0, 5, 3]
-    let sim_mod: Vec<u64> = [7, 7, 7, 3, 2]
+    let sim_mod: Vec<u64> = [8, 8, 8, 4, 3]
     let sim_i: u64 = 0
     while sim_i < 5 {
         let oid = 44 + sim_i

@@ -961,6 +961,12 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         } else if op == "sub" {
             let v = vm_derive_u64(seed, fn_name, "h_sub") % 4
             emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9003, seed, fn_name, rtk)
+        } else if op == "and" {
+            let v = vm_derive_u64(seed, fn_name, "h_and") % 3
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 3, v, 9004, seed, fn_name, rtk)
+        } else if op == "or" {
+            let v = vm_derive_u64(seed, fn_name, "h_or") % 3
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 4, v, 9005, seed, fn_name, rtk)
         } else {
             out.push("  %${lbl}_r = ${op} i64 %${lbl}_va, %${lbl}_vb")
         }
@@ -981,6 +987,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
     let valt_base: Vec<u64> = [5, 5, 5, 1]
     let valt_dt: Vec<str> = ["dt_adda", "dt_suba", "dt_xora", "dt_mula"]
     let valt_keys: Vec<str> = ["ha_add", "ha_sub", "ha_xor", "ha_mul"]
+    let wb_pick = vm_derive_u64(seed, fn_name, "ha_wb") % 4
     let vai: u64 = 0
     while vai < 4 {
         let px = valt_pfx[vai]
@@ -988,7 +995,11 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         emit_vm_load_ops(mut out, "${px}", 7)
         emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w2", "%${px}_va", "${px}_la")
         emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w3", "%${px}_vb", "${px}_lb")
-        let vv = valt_base[vai] + (vm_derive_u64(seed, fn_name, valt_keys[vai]) & 1)
+        let vv = if vai == wb_pick {
+            valt_base[vai] + 2
+        } else {
+            valt_base[vai] + (vm_derive_u64(seed, fn_name, valt_keys[vai]) % 3)
+        }
         emit_mba_op(mut out, "%${px}_r", "i64", "%${px}_va", "%${px}_vb", valt_mba[vai], vv, 9011 + vai, seed, fn_name, rtk)
         emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%${px}_w1", "%${px}_r", "${px}_sd")
         emit_vm_threaded_dispatch(mut out, valt_dt[vai], site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
