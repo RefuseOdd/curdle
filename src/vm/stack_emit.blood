@@ -116,18 +116,37 @@ priv fn emit_svm_stk_pop(mut out: Vec<str>, dst: str, pfx: str) {
 }
 
 priv fn emit_svm_stk_pop_rekey(mut out: Vec<str>, target_mask: str, dst: str, pfx: str) {
-    let tpl = "  %T_sp0 = load i64, ptr %svm_sp, align 8\n  %T_sp1 = sub i64 %T_sp0, 1\n  store i64 %T_sp1, ptr %svm_sp, align 8\n  %T_sp = and i64 %T_sp1, 7\n  %T_p = getelementptr inbounds [8 x i64], ptr %svm_stk, i64 0, i64 %T_sp\n  %T_raw = load i64, ptr %T_p, align 8\n  %T_ms = mul i64 %T_sp, %svm_rms\n  %T_mk = xor i64 %svm_rm, %T_ms\n  %T_rk = xor i64 %T_mk, ~M\n  ~D = xor i64 %T_raw, %T_rk"
+    let tpl = "  %T_sp0 = load i64, ptr %svm_sp, align 8\n  %T_sp1 = sub i64 %T_sp0, 1\n  store i64 %T_sp1, ptr %svm_sp, align 8\n  %T_sp = and i64 %T_sp1, 7\n  %T_p = getelementptr inbounds [8 x i64], ptr %svm_stk, i64 0, i64 %T_sp\n  %T_raw = load i64, ptr %T_p, align 8\n  %T_ms = mul i64 %T_sp, %svm_rms\n  %T_mk = xor i64 %svm_rm, %T_ms\n  %T_rk0 = xor i64 %T_mk, ~M\n  %T_rk = add i64 %T_rk0, %svm_zp\n  ~D = xor i64 %T_raw, %T_rk"
     vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~M", target_mask).replace("~D", dst))
 }
 
 priv fn emit_svm_acc_load_rekey(mut out: Vec<str>, target_mask: str, dst: str, pfx: str) {
-    let tpl = "  %T_ar = load i64, ptr %svm_acc, align 8\n  %T_rk = xor i64 %svm_am, ~M\n  ~D = xor i64 %T_ar, %T_rk"
+    let tpl = "  %T_ar = load i64, ptr %svm_acc, align 8\n  %T_rk0 = xor i64 %svm_am, ~M\n  %T_rk = add i64 %T_rk0, %svm_zp\n  ~D = xor i64 %T_ar, %T_rk"
     vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~M", target_mask).replace("~D", dst))
 }
 
 priv fn emit_svm_acc_store_rekey(mut out: Vec<str>, val_enc: str, src_mask: str, pfx: str) {
-    let tpl = "  %T_rk = xor i64 %svm_am, ~M\n  %T_am = xor i64 ~V, %T_rk\n  store i64 %T_am, ptr %svm_acc, align 8"
+    let tpl = "  %T_rk0 = xor i64 %svm_am, ~M\n  %T_rk = add i64 %T_rk0, %svm_zp\n  %T_am = xor i64 ~V, %T_rk\n  store i64 %T_am, ptr %svm_acc, align 8"
     vm_push_lines(mut out, tpl.replace("%T", "%${pfx}").replace("~M", src_mask).replace("~V", val_enc))
+}
+
+priv fn emit_svm_wb_direct_bin(
+    mut out: Vec<str>,
+    pfx: str,
+    op_k: u64,
+    uid: u64,
+    seed: str,
+    fn_name: str,
+    rtk: RtkTable,
+) {
+    let ev_idx = wb_ev_for_site(seed, fn_name, uid)
+    emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${pfx}_ioa", "${pfx}_ioa")
+    emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${pfx}_iob", "${pfx}_iob")
+    emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${pfx}_ior", "${pfx}_ior")
+    emit_svm_stk_pop_rekey(mut out, "%${pfx}_ioa", "%${pfx}_va", "${pfx}_pa")
+    emit_svm_acc_load_rekey(mut out, "%${pfx}_iob", "%${pfx}_vb", "${pfx}_lb")
+    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_k, ev_idx, uid, seed, fn_name, rtk)
+    emit_svm_acc_store_rekey(mut out, "%${pfx}_r", "%${pfx}_ior", "${pfx}_sa")
 }
 
 priv fn emit_svm_threaded_dispatch(
@@ -1318,14 +1337,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
             swb_uid = 9505
         }
         if is_swb_direct {
-            let ev_idx = wb_ev_for_site(seed, fn_name, swb_uid)
-            emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${lbl}_ioa", "${lbl}_ioa")
-            emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${lbl}_iob", "${lbl}_iob")
-            emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${lbl}_ior", "${lbl}_ior")
-            emit_svm_stk_pop_rekey(mut out, "%${lbl}_ioa", "%${lbl}_va", "${lbl}_pa")
-            emit_svm_acc_load_rekey(mut out, "%${lbl}_iob", "%${lbl}_vb", "${lbl}_lb")
-            emit_wb_eval_vm_encoded(mut out, "%${lbl}_r", "%${lbl}_va", "%${lbl}_vb", swb_op_k, ev_idx, swb_uid, seed, fn_name, rtk)
-            emit_svm_acc_store_rekey(mut out, "%${lbl}_r", "%${lbl}_ior", "${lbl}_sa")
+            emit_svm_wb_direct_bin(mut out, lbl, swb_op_k, swb_uid, seed, fn_name, rtk)
         } else {
             emit_svm_stk_pop(mut out, "%${lbl}_va", "${lbl}_pa")
             emit_svm_acc_load(mut out, "%${lbl}_vb", "${lbl}_lb")
@@ -1363,14 +1375,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
             alt_base[al_i] + (vm_derive_u64(seed, fn_name, alt_keys[al_i]) % 3)
         }
         if alt_mba[al_i] <= 2 && sv == 7 {
-            let ev_idx = wb_ev_for_site(seed, fn_name, 9511 + al_i)
-            emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${px}_ioa", "${px}_ioa")
-            emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${px}_iob", "${px}_iob")
-            emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${px}_ior", "${px}_ior")
-            emit_svm_stk_pop_rekey(mut out, "%${px}_ioa", "%${px}_va", "${px}_pa")
-            emit_svm_acc_load_rekey(mut out, "%${px}_iob", "%${px}_vb", "${px}_lb")
-            emit_wb_eval_vm_encoded(mut out, "%${px}_r", "%${px}_va", "%${px}_vb", alt_mba[al_i], ev_idx, 9511 + al_i, seed, fn_name, rtk)
-            emit_svm_acc_store_rekey(mut out, "%${px}_r", "%${px}_ior", "${px}_sa")
+            emit_svm_wb_direct_bin(mut out, px, alt_mba[al_i], 9511 + al_i, seed, fn_name, rtk)
         } else {
             emit_svm_stk_pop(mut out, "%${px}_va", "${px}_pa")
             emit_svm_acc_load(mut out, "%${px}_vb", "${px}_lb")

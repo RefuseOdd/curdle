@@ -692,7 +692,14 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         for tsl in ts_lines {
             final_lines.push(tsl.clone())
         }
-        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, rtk_info, vm_init_syms, tamper_tables, ad_check_sym, ad_trap_on_detect, ts_sym, sec_attr)
+        let need_wb = false
+        for fl_wb in final_lines {
+            if fl_wb.contains("@_curdle_wb_eval") {
+                need_wb = true
+                break
+            }
+        }
+        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, rtk_info, vm_init_syms, tamper_tables, ad_check_sym, ad_trap_on_detect, ts_sym, sec_attr, need_wb)
         for rl in rtk_lines {
             final_lines.push(rl.clone())
         }
@@ -1657,6 +1664,9 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_v10.ir.contains("define internal fastcc i64 @_curdle_wb_eval0_")
     assert res_v10.ir.contains("define internal fastcc i64 @_curdle_wb_eval1_")
     assert res_v10.ir.contains("define internal fastcc i64 @_curdle_wb_eval2_")
+    assert res_v10.ir.contains("ev1_done:")
+    assert res_v10.ir.contains("%a_u = lshr i64 %a_enc, 8")
+    assert !res_v10.ir.contains("%a_raw =")
     assert res_v10.ir.contains("call fastcc i64 @_curdle_wb_eval")
     assert res_v10.ir.contains("%om = xor i64 %kv, %ok")
     assert res_v10.ir.contains("%curdle_mrka_")

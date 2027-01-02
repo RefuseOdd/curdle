@@ -1,5 +1,25 @@
 namespace curdle
 
+priv fn emit_vm_wb_direct_bin(
+    mut out: Vec<str>,
+    n_regs: u64,
+    pfx: str,
+    op_k: u64,
+    uid: u64,
+    seed: str,
+    fn_name: str,
+    rtk: RtkTable,
+) {
+    let ev_idx = wb_ev_for_site(seed, fn_name, uid)
+    emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${pfx}_ioa", "${pfx}_ioa")
+    emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${pfx}_iob", "${pfx}_iob")
+    emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${pfx}_ior", "${pfx}_ior")
+    emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w2", "%${pfx}_ioa", "%${pfx}_va", "${pfx}_la")
+    emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w3", "%${pfx}_iob", "%${pfx}_vb", "${pfx}_lb")
+    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_k, ev_idx, uid, seed, fn_name, rtk)
+    emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w1", "%${pfx}_r", "%${pfx}_ior", "${pfx}_sd")
+}
+
 priv fn emit_vm_cold_handlers(
     mut out: Vec<str>,
     mut relay_seq: u64,
@@ -982,14 +1002,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
             wb_uid = 9005
         }
         if is_wb_direct {
-            let ev_idx = wb_ev_for_site(seed, fn_name, wb_uid)
-            emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${lbl}_ioa", "${lbl}_ioa")
-            emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${lbl}_iob", "${lbl}_iob")
-            emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${lbl}_ior", "${lbl}_ior")
-            emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_ioa", "%${lbl}_va", "${lbl}_la")
-            emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_iob", "%${lbl}_vb", "${lbl}_lb")
-            emit_wb_eval_vm_encoded(mut out, "%${lbl}_r", "%${lbl}_va", "%${lbl}_vb", wb_op_k, ev_idx, wb_uid, seed, fn_name, rtk)
-            emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%${lbl}_w1", "%${lbl}_r", "%${lbl}_ior", "${lbl}_sd")
+            emit_vm_wb_direct_bin(mut out, n_regs, lbl, wb_op_k, wb_uid, seed, fn_name, rtk)
         } else {
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_va", "${lbl}_la")
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_vb", "${lbl}_lb")
@@ -1028,14 +1041,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
             valt_base[vai] + (vm_derive_u64(seed, fn_name, valt_keys[vai]) % 3)
         }
         if valt_mba[vai] <= 2 && vv == 7 {
-            let ev_idx = wb_ev_for_site(seed, fn_name, 9011 + vai)
-            emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${px}_ioa", "${px}_ioa")
-            emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${px}_iob", "${px}_iob")
-            emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${px}_ior", "${px}_ior")
-            emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${px}_w2", "%${px}_ioa", "%${px}_va", "${px}_la")
-            emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${px}_w3", "%${px}_iob", "%${px}_vb", "${px}_lb")
-            emit_wb_eval_vm_encoded(mut out, "%${px}_r", "%${px}_va", "%${px}_vb", valt_mba[vai], ev_idx, 9011 + vai, seed, fn_name, rtk)
-            emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%${px}_w1", "%${px}_r", "%${px}_ior", "${px}_sd")
+            emit_vm_wb_direct_bin(mut out, n_regs, px, valt_mba[vai], 9011 + vai, seed, fn_name, rtk)
         } else {
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w2", "%${px}_va", "${px}_la")
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w3", "%${px}_vb", "${px}_lb")
@@ -1647,8 +1653,10 @@ test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helpe
     assert btxt.contains("%curdle_mh_9002") || btxt.contains("%curdle_wvmz_9002")
     assert btxt.contains("%curdle_mh_9003") || btxt.contains("%curdle_wvmz_9003")
     assert btxt.contains("%curdle_wvmz_900")
-    assert btxt.contains("_la_rk = xor i64")
-    assert btxt.contains("_sd_rk = xor i64")
+    assert btxt.contains("_la_rk0 = xor i64")
+    assert btxt.contains("_la_rk = add i64")
+    assert btxt.contains("_sd_rk0 = xor i64")
+    assert btxt.contains("_sd_rk = add i64")
     let raw_kmul = (vm_derive_u64("vm-v2-bounds", "blood$$vmp_vmp.vat$$1", "kmul") | 1).to_i64()
     let raw_kmix = (vm_derive_u64("vm-v2-bounds", "blood$$vmp_vmp.vat$$1", "kmix") | 1).to_i64()
     assert !btxt.contains("${raw_kmul}")
