@@ -349,13 +349,11 @@ priv fn format_rtk_globals_and_ctor(
     out.push("  %ok = load i64, ptr %okp, align 8")
     out.push("  %om = xor i64 %k6, %ok")
     out.push("  %ctrl = xor i64 %op_enc, %om")
-    out.push("  %c_16 = lshr i64 %ctrl, 16")
-    out.push("  %c_32 = lshr i64 %ctrl, 32")
-    out.push("  %c_48 = lshr i64 %ctrl, 48")
-    out.push("  %c_m0 = xor i64 %ctrl, %c_16")
-    out.push("  %c_m1 = xor i64 %c_m0, %c_32")
-    out.push("  %c_m2 = xor i64 %c_m1, %c_48")
-    out.push("  %op = and i64 %c_m2, 7")
+    out.push("  %c_hi = lshr i64 %ctrl, 8")
+    out.push("  %c_mix = mul i64 %c_hi, %ok")
+    out.push("  %c_top = lshr i64 %c_mix, 48")
+    out.push("  %c_op = xor i64 %ctrl, %c_top")
+    out.push("  %op = and i64 %c_op, 7")
     out.push("  %mp = getelementptr inbounds [1296 x i8], ptr ${wbt_sym}, i64 0, i64 1280")
     out.push("  %m32 = load i32, ptr %mp, align 16")
     out.push("  %m64 = zext i32 %m32 to i64")
@@ -694,7 +692,7 @@ priv fn emit_wb_eval_call(
 ) {
     let wb_op_key = derive_u64_mask(seed, "wb:opk", 4)
     let site_nonce = derive_u64_mask(seed, "wb:site:${fn_name}", uid)
-    let fold = ((site_nonce >> 16) ^ (site_nonce >> 32) ^ (site_nonce >> 48)) & 7
+    let fold = ((site_nonce >> 8).wrapping_mul(wb_op_key) >> 48) & 7
     let plain_ctrl = (site_nonce & 0xfffffffffffffff8) | ((op_code ^ fold) & 7)
     let op_enc_val = plain_ctrl ^ (rtk.vals[6] ^ wb_op_key)
     let wb_sym = "@_curdle_wb_eval_${rtk.tag}"
