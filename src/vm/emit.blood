@@ -1,5 +1,25 @@
 namespace curdle
 
+priv fn emit_vm_wb_direct_bin(
+    mut out: Vec<str>,
+    n_regs: u64,
+    pfx: str,
+    op_k: u64,
+    uid: u64,
+    seed: str,
+    fn_name: str,
+    rtk: RtkTable,
+) {
+    let ev_idx = wb_ev_for_site(seed, fn_name, uid)
+    emit_wb_io_load(mut out, rtk, ev_idx, 0, "%${pfx}_ioa", "${pfx}_ioa")
+    emit_wb_io_load(mut out, rtk, ev_idx, 8, "%${pfx}_iob", "${pfx}_iob")
+    emit_wb_io_load(mut out, rtk, ev_idx, 16, "%${pfx}_ior", "${pfx}_ior")
+    emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w2", "%${pfx}_ioa", "%${pfx}_va", "${pfx}_la")
+    emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w3", "%${pfx}_iob", "%${pfx}_vb", "${pfx}_lb")
+    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_k, ev_idx, uid, seed, fn_name, rtk)
+    emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w1", "%${pfx}_r", "%${pfx}_ior", "${pfx}_sd")
+}
+
 priv fn emit_vm_cold_handlers(
     mut out: Vec<str>,
     mut relay_seq: u64,
@@ -951,27 +971,48 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         let op = bin_ops[bi]
         out.push("${lbl}:")
         emit_vm_load_ops(mut out, "${lbl}", 7)
-        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_va", "${lbl}_la")
-        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_vb", "${lbl}_lb")
+        let is_wb_direct = false
+        let wb_op_k: u64 = 0
+        let wb_uid: u64 = 9001
+        let prim_v: u64 = 0
         if op == "xor" {
-            let v = if wb_prim == 0 { 7 } else { vm_derive_u64(seed, fn_name, "h_xor") % 4 }
-            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 0, v, 9001, seed, fn_name, rtk)
+            prim_v = if wb_prim == 0 { 7 } else { vm_derive_u64(seed, fn_name, "h_xor") % 4 }
+            is_wb_direct = prim_v == 7
+            wb_op_k = 0
+            wb_uid = 9001
         } else if op == "add" {
-            let v = if wb_prim == 1 { 7 } else { vm_derive_u64(seed, fn_name, "h_add") % 4 }
-            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 1, v, 9002, seed, fn_name, rtk)
+            prim_v = if wb_prim == 1 { 7 } else { vm_derive_u64(seed, fn_name, "h_add") % 4 }
+            is_wb_direct = prim_v == 7
+            wb_op_k = 1
+            wb_uid = 9002
         } else if op == "sub" {
-            let v = if wb_prim == 2 { 7 } else { vm_derive_u64(seed, fn_name, "h_sub") % 4 }
-            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9003, seed, fn_name, rtk)
+            prim_v = if wb_prim == 2 { 7 } else { vm_derive_u64(seed, fn_name, "h_sub") % 4 }
+            is_wb_direct = prim_v == 7
+            wb_op_k = 2
+            wb_uid = 9003
         } else if op == "and" {
-            let v = vm_derive_u64(seed, fn_name, "h_and") % 3
-            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 3, v, 9004, seed, fn_name, rtk)
+            prim_v = vm_derive_u64(seed, fn_name, "h_and") % 3
+            is_wb_direct = prim_v >= 2
+            wb_op_k = 3
+            wb_uid = 9004
         } else if op == "or" {
-            let v = vm_derive_u64(seed, fn_name, "h_or") % 3
-            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 4, v, 9005, seed, fn_name, rtk)
-        } else {
-            out.push("  %${lbl}_r = ${op} i64 %${lbl}_va, %${lbl}_vb")
+            prim_v = vm_derive_u64(seed, fn_name, "h_or") % 3
+            is_wb_direct = prim_v >= 2
+            wb_op_k = 4
+            wb_uid = 9005
         }
-        emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%${lbl}_w1", "%${lbl}_r", "${lbl}_sd")
+        if is_wb_direct {
+            emit_vm_wb_direct_bin(mut out, n_regs, lbl, wb_op_k, wb_uid, seed, fn_name, rtk)
+        } else {
+            emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_va", "${lbl}_la")
+            emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_vb", "${lbl}_lb")
+            if op == "xor" || op == "add" || op == "sub" || op == "and" || op == "or" {
+                emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", wb_op_k, prim_v, wb_uid, seed, fn_name, rtk)
+            } else {
+                out.push("  %${lbl}_r = ${op} i64 %${lbl}_va, %${lbl}_vb")
+            }
+            emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%${lbl}_w1", "%${lbl}_r", "${lbl}_sd")
+        }
         if op == "udiv" || op == "sdiv" || op == "urem" || op == "srem" {
             out.push("  br label %vm_disp_${relay_seq % 4}")
             relay_seq += 1
@@ -994,15 +1035,19 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         let px = valt_pfx[vai]
         out.push("${valt_lbls[vai]}:")
         emit_vm_load_ops(mut out, "${px}", 7)
-        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w2", "%${px}_va", "${px}_la")
-        emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w3", "%${px}_vb", "${px}_lb")
         let vv = if vai == wb_pick {
             valt_base[vai] + 2
         } else {
             valt_base[vai] + (vm_derive_u64(seed, fn_name, valt_keys[vai]) % 3)
         }
-        emit_mba_op(mut out, "%${px}_r", "i64", "%${px}_va", "%${px}_vb", valt_mba[vai], vv, 9011 + vai, seed, fn_name, rtk)
-        emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%${px}_w1", "%${px}_r", "${px}_sd")
+        if valt_mba[vai] <= 2 && vv == 7 {
+            emit_vm_wb_direct_bin(mut out, n_regs, px, valt_mba[vai], 9011 + vai, seed, fn_name, rtk)
+        } else {
+            emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w2", "%${px}_va", "${px}_la")
+            emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w3", "%${px}_vb", "${px}_lb")
+            emit_mba_op(mut out, "%${px}_r", "i64", "%${px}_va", "%${px}_vb", valt_mba[vai], vv, 9011 + vai, seed, fn_name, rtk)
+            emit_vm_slot_store(mut out, "%vm_regs", n_regs, "%${px}_w1", "%${px}_r", "${px}_sd")
+        }
         emit_vm_threaded_dispatch(mut out, valt_dt[vai], site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
         site_id += 1
         vai += 1
@@ -1604,9 +1649,14 @@ test "vm v2 supports i8/i16 overflow, phi nodes, str ptr loads, and direct helpe
     assert btxt.contains("vm_decoy_1:")
     assert btxt.contains("vm_decoy_2:")
     assert btxt.contains("vm_decoy_3:")
-    assert btxt.contains("%curdle_mh_9001")
-    assert btxt.contains("%curdle_mh_9002")
-    assert btxt.contains("%curdle_mh_9003")
+    assert btxt.contains("%curdle_mh_9001") || btxt.contains("%curdle_wvmz_9001")
+    assert btxt.contains("%curdle_mh_9002") || btxt.contains("%curdle_wvmz_9002")
+    assert btxt.contains("%curdle_mh_9003") || btxt.contains("%curdle_wvmz_9003")
+    assert btxt.contains("%curdle_wvmz_900")
+    assert btxt.contains("_la_rk0 = xor i64")
+    assert btxt.contains("_la_rk = add i64")
+    assert btxt.contains("_sd_rk0 = xor i64")
+    assert btxt.contains("_sd_rk = add i64")
     let raw_kmul = (vm_derive_u64("vm-v2-bounds", "blood$$vmp_vmp.vat$$1", "kmul") | 1).to_i64()
     let raw_kmix = (vm_derive_u64("vm-v2-bounds", "blood$$vmp_vmp.vat$$1", "kmix") | 1).to_i64()
     assert !btxt.contains("${raw_kmul}")

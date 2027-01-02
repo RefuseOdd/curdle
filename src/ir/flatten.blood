@@ -531,7 +531,7 @@ priv fn flatten_ir_function(
         let b1_s1 = (b1_s0 + 3) % 8
         let b2_s0 = derive_u64_mask(seed, fn_name, 0x6b32) % 4
         let st_packed = ((st_inv & 0xffffffff) << 32) | (st_xor & 0xffffffff)
-        let disp_b1_exp = rtk.vals[b1_s1].wrapping_mul(disp_salt) ^ rtk.vals2[b2_s0].wrapping_mul(disp_salt2)
+        let disp_b1_exp = (rtk.vals[b1_s1] ^ rtk.vals[b1_s0]).wrapping_mul(rtk.vals2[b2_s0])
         emit_rtk_load(mut out, rtk, b1_s0, "%curdle_kb1a", "curdle_kb1a")
         emit_rtk_load(mut out, rtk, b1_s1, "%curdle_kb1b", "curdle_kb1b")
         emit_rtk2_load(mut out, rtk, b2_s0, "%curdle_kb2", "curdle_kb2")
@@ -544,9 +544,8 @@ priv fn flatten_ir_function(
         out.push("  %curdle_stih = lshr i64 %curdle_stxi, 32")
         out.push("  %curdle_sti = trunc i64 %curdle_stih to i32")
         out.push("  %curdle_edk = trunc i64 %curdle_edk64 to i32")
-        out.push("  %curdle_drkm1 = mul i64 %curdle_kb1b, ${disp_salt.to_i64()}")
-        out.push("  %curdle_drkm2 = mul i64 %curdle_kb2, ${disp_salt2.to_i64()}")
-        out.push("  %curdle_drkm = xor i64 %curdle_drkm1, %curdle_drkm2")
+        out.push("  %curdle_drkx = xor i64 %curdle_kb1b, %curdle_kb1a")
+        out.push("  %curdle_drkm = mul i64 %curdle_drkx, %curdle_kb2")
         out.push("  %curdle_drz0 = sub i64 %curdle_drkm, ${disp_b1_exp.to_i64()}")
         out.push("  %curdle_if_i0 = add i64 %curdle_drz0, ${rta_idx}")
         out.push("  %curdle_if_idx = and i64 %curdle_if_i0, 7")
@@ -968,5 +967,5 @@ test "flatten_ir_function uses 4 round-robin indirectbr relays for >12-block fun
     assert !joined.contains("switch i32 %curdle_st")
     assert !joined.contains("section \"curdle_x\"")
     assert !extra_joined.contains("section \"curdle_x\"")
-    assert joined.contains("%curdle_drkm2 = mul i64 %curdle_kb2,")
+    assert joined.contains("%curdle_drkm = mul i64 %curdle_drkx, %curdle_kb2")
 }

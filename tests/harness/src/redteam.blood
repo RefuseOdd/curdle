@@ -58,19 +58,67 @@ priv fn extract_kv_token(s: str, key: str) -> str {
     s[start..end].clone()
 }
 
+priv fn count_ir_basic_blocks(fn_body: str) -> u64 {
+    let cnt: u64 = 0
+    for line in fn_body.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("define ") || t.starts_with(";") || line.starts_with("  ") || t == "}" {
+            continue
+        }
+        let colon = t.find(":") catch { NotFound => continue }
+        if colon > 0 && !t[0..colon].contains(" ") {
+            cnt += 1
+        }
+    }
+    cnt
+}
+
+priv fn check_wb_o3_no_lowbyte_unmask(o3_ir: str) -> bool {
+    let ev: u64 = 0
+    while ev < 3 {
+        let body = extract_ir_fn_body(o3_ir, "@_curdle_wb_eval${ev}_")
+        if !body.is_empty() {
+            let io_base = 3840 + ev * 32
+            let bad_off0 = "i64 ${io_base}"
+            let bad_off1 = "i64 ${io_base + 8}"
+            let bad_off2 = "i64 ${io_base + 16}"
+            if body.contains(bad_off0) || body.contains(bad_off1) || body.contains(bad_off2) {
+                return false
+            }
+            for ln in body.lines() {
+                let lt = ln.trim()
+                if lt.contains(" = xor i64 ") {
+                    if lt.contains("%a_enc") {
+                        return false
+                    }
+                    if (lt.contains("%b_enc") || lt.contains("%b_eff")) && (lt.contains("%ia_u") || lt.contains("%ib_u") || lt.contains("%io_")) {
+                        return false
+                    }
+                }
+            }
+        }
+        ev += 1
+    }
+    true
+}
+
 priv fn check_wb_no_static_prefix_leak(ir: str) -> bool {
-    let wb_body = extract_ir_fn_body(ir, "@_curdle_wb_eval_")
-    if wb_body.is_empty() {
-        return false
-    }
-    if !wb_body.contains("%om = xor i64 %k6, %ok") {
-        return false
-    }
-    for ln in wb_body.lines() {
-        let lt = ln.trim()
-        if lt.contains("xor i64 %k6,") && !lt.contains("xor i64 %k6, %") {
+    let ev: u64 = 0
+    while ev < 3 {
+        let wb_body = extract_ir_fn_body(ir, "@_curdle_wb_eval${ev}_")
+        if wb_body.is_empty() {
             return false
         }
+        if !wb_body.contains("%om = xor i64 %kv, %ok") {
+            return false
+        }
+        for ln in wb_body.lines() {
+            let lt = ln.trim()
+            if lt.contains("xor i64 %kv,") && !lt.contains("xor i64 %kv, %") {
+                return false
+            }
+        }
+        ev += 1
     }
     let prefixes: Vec<u64> = []
     for line in ir.lines() {
@@ -97,10 +145,10 @@ priv fn stub_wb_eval_ir(ir: str) -> str {
     for line in ir.lines() {
         let t = line.trim()
         if !skipping {
-            if t.starts_with("define internal fastcc i64 @_curdle_wb_eval_") && t.ends_with("{") {
+            if t.starts_with("define internal fastcc i64 @_curdle_wb_eval") && t.ends_with("{") {
                 out.push(line.clone())
                 out.push("entry:")
-                out.push("  ret i64 %a")
+                out.push("  ret i64 %a_enc")
                 out.push("}")
                 skipping = true
             } else {
@@ -108,6 +156,61 @@ priv fn stub_wb_eval_ir(ir: str) -> str {
             }
         } else if t == "}" {
             skipping = false
+        }
+    }
+    let joined = std.text.join(out, "\n")
+    "${joined}\n"
+}
+
+priv fn replace_wb_eval_with_plain_switch_ir(ir: str) -> str {
+    let out: Vec<str> = []
+    let mode: u64 = 0
+    let cur_ev: u64 = 0
+    for line in ir.lines() {
+        let t = line.trim()
+        if mode == 0 {
+            if t.starts_with("define internal fastcc i64 @_curdle_wb_eval") && t.ends_with("{") {
+                cur_ev = if t.contains("@_curdle_wb_eval1_") { 1 } else if t.contains("@_curdle_wb_eval2_") { 2 } else { 0 }
+                out.push(line.clone())
+                mode = 1
+            } else {
+                out.push(line.clone())
+            }
+        } else if mode == 1 {
+            out.push(line.clone())
+            if t == "%op = and i64 %c_op, 7" {
+                let op_xor: u64 = if cur_ev == 1 { 2 } else if cur_ev == 2 { 1 } else { 0 }
+                let op_add: u64 = if cur_ev == 1 { 3 } else if cur_ev == 2 { 4 } else { 1 }
+                let op_sub: u64 = if cur_ev == 1 { 0 } else if cur_ev == 2 { 3 } else { 2 }
+                let op_and: u64 = if cur_ev == 1 { 4 } else if cur_ev == 2 { 0 } else { 3 }
+                let op_or: u64 = if cur_ev == 1 { 1 } else if cur_ev == 2 { 2 } else { 4 }
+                out.push("  switch i64 %op, label %sw_x [")
+                out.push("    i64 ${op_xor}, label %sw_x")
+                out.push("    i64 ${op_add}, label %sw_a")
+                out.push("    i64 ${op_sub}, label %sw_s")
+                out.push("    i64 ${op_and}, label %sw_n")
+                out.push("    i64 ${op_or}, label %sw_o")
+                out.push("  ]")
+                out.push("sw_x:")
+                out.push("  %rx = xor i64 %a_enc, %b_enc")
+                out.push("  ret i64 %rx")
+                out.push("sw_a:")
+                out.push("  %ra = add i64 %a_enc, %b_enc")
+                out.push("  ret i64 %ra")
+                out.push("sw_s:")
+                out.push("  %rs = sub i64 %a_enc, %b_enc")
+                out.push("  ret i64 %rs")
+                out.push("sw_n:")
+                out.push("  %rn = and i64 %a_enc, %b_enc")
+                out.push("  ret i64 %rn")
+                out.push("sw_o:")
+                out.push("  %ro = or i64 %a_enc, %b_enc")
+                out.push("  ret i64 %ro")
+                out.push("}")
+                mode = 2
+            }
+        } else if t == "}" {
+            mode = 0
         }
     }
     let joined = std.text.join(out, "\n")
@@ -298,7 +401,7 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     }
 
     let ir_in = path_join(tmp, "rt_target.ll")
-    let ir_target = "define i64 @blood$$rt_rt.wb_fn$$1(i64 %a, i64 %b) {\nentry_alloca:\n  %s = alloca i64, align 8\n  %x0 = add i64 %a, %b\n  %x1 = xor i64 %x0, 918273645\n  store i64 %x1, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v0 = load i64, ptr %s, align 8\n  %x2 = sub i64 %v0, %b\n  %c0 = icmp sgt i64 %x2, 0\n  br i1 %c0, label %bb_1, label %bb_2\nbb_1:\n  %x3 = mul i64 %x2, %a\n  %x4 = add i64 %x3, 135792468\n  store i64 %x4, ptr %s, align 8\n  br label %bb_3\nbb_2:\n  %x5 = xor i64 %x2, 424242424\n  %x6 = mul i64 %x5, %b\n  store i64 %x6, ptr %s, align 8\n  br label %bb_3\nbb_3:\n  %v3 = load i64, ptr %s, align 8\n  %x7 = add i64 %v3, 777123456\n  store i64 %x7, ptr %s, align 8\n  br label %bb_4\nbb_4:\n  %v4 = load i64, ptr %s, align 8\n  %x8 = xor i64 %v4, 555999111\n  store i64 %x8, ptr %s, align 8\n  br label %bb_5\nbb_5:\n  %v5 = load i64, ptr %s, align 8\n  %x9 = add i64 %v5, %x0\n  store i64 %x9, ptr %s, align 8\n  br label %bb_6\nbb_6:\n  %v6 = load i64, ptr %s, align 8\n  %x10 = sub i64 %v6, %a\n  store i64 %x10, ptr %s, align 8\n  br label %bb_7\nbb_7:\n  %v7 = load i64, ptr %s, align 8\n  %x11 = xor i64 %v7, %b\n  store i64 %x11, ptr %s, align 8\n  br label %bb_8\nbb_8:\n  %v8 = load i64, ptr %s, align 8\n  %x12 = mul i64 %v8, 17\n  store i64 %x12, ptr %s, align 8\n  br label %bb_9\nbb_9:\n  %v9 = load i64, ptr %s, align 8\n  %x13 = add i64 %v9, %x1\n  store i64 %x13, ptr %s, align 8\n  br label %bb_10\nbb_10:\n  %v10 = load i64, ptr %s, align 8\n  %x14 = sub i64 %v10, %b\n  store i64 %x14, ptr %s, align 8\n  br label %bb_11\nbb_11:\n  %v11 = load i64, ptr %s, align 8\n  %x15 = xor i64 %v11, %a\n  store i64 %x15, ptr %s, align 8\n  br label %bb_12\nbb_12:\n  %v12 = load i64, ptr %s, align 8\n  %x16 = add i64 %v12, 31\n  ret i64 %x16\n}\n\ndefine i64 @blood$$rt_rt.vm_reg$$2(i64 %x, i64 %y) {\nentry:\n  %a = xor i64 %x, 12345\n  %b = add i64 %a, %y\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 3\n  %p2 = add i64 %p1, 77\n  %p3 = sub i64 %p2, 19\n  %p4 = xor i64 %p3, %y\n  %p5 = sub i64 %p4, %x\n  %p6 = add i64 %p5, %a\n  ret i64 %p6\nneg:\n  %n1 = sub i64 99, %b\n  %n2 = xor i64 %n1, %x\n  ret i64 %n2\n}\n\ndefine i64 @blood$$rt_rt.vm_stk$$3(i64 %x, i64 %y) {\nentry:\n  %a = add i64 %x, 6789\n  %b = xor i64 %a, %y\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 5\n  %p2 = sub i64 %p1, 41\n  %p3 = xor i64 %p2, 23\n  %p4 = add i64 %p3, %y\n  %p5 = sub i64 %p4, %x\n  %p6 = xor i64 %p5, %a\n  ret i64 %p6\nneg:\n  %n1 = add i64 %b, 131\n  %n2 = xor i64 %n1, %y\n  ret i64 %n2\n}\n"
+    let ir_target = "define i64 @blood$$rt_rt.wb_fn$$1(i64 %a, i64 %b) {\nentry_alloca:\n  %s = alloca i64, align 8\n  %x0 = add i64 %a, %b\n  %x1 = xor i64 %x0, 918273645\n  store i64 %x1, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v0 = load i64, ptr %s, align 8\n  %x2 = sub i64 %v0, %b\n  %c0 = icmp sgt i64 %x2, 0\n  br i1 %c0, label %bb_1, label %bb_2\nbb_1:\n  %x3 = mul i64 %x2, %a\n  %x4 = add i64 %x3, 135792468\n  store i64 %x4, ptr %s, align 8\n  br label %bb_3\nbb_2:\n  %x5 = xor i64 %x2, 424242424\n  %x6 = mul i64 %x5, %b\n  store i64 %x6, ptr %s, align 8\n  br label %bb_3\nbb_3:\n  %v3 = load i64, ptr %s, align 8\n  %x7 = add i64 %v3, 777123456\n  store i64 %x7, ptr %s, align 8\n  br label %bb_4\nbb_4:\n  %v4 = load i64, ptr %s, align 8\n  %x8 = xor i64 %v4, 555999111\n  store i64 %x8, ptr %s, align 8\n  br label %bb_5\nbb_5:\n  %v5 = load i64, ptr %s, align 8\n  %x9 = add i64 %v5, %x0\n  store i64 %x9, ptr %s, align 8\n  br label %bb_6\nbb_6:\n  %v6 = load i64, ptr %s, align 8\n  %x10 = sub i64 %v6, %a\n  store i64 %x10, ptr %s, align 8\n  br label %bb_7\nbb_7:\n  %v7 = load i64, ptr %s, align 8\n  %x11 = xor i64 %v7, %b\n  store i64 %x11, ptr %s, align 8\n  br label %bb_8\nbb_8:\n  %v8 = load i64, ptr %s, align 8\n  %x12 = mul i64 %v8, 17\n  store i64 %x12, ptr %s, align 8\n  br label %bb_9\nbb_9:\n  %v9 = load i64, ptr %s, align 8\n  %x13 = add i64 %v9, %x1\n  store i64 %x13, ptr %s, align 8\n  br label %bb_10\nbb_10:\n  %v10 = load i64, ptr %s, align 8\n  %x14 = sub i64 %v10, %b\n  store i64 %x14, ptr %s, align 8\n  br label %bb_11\nbb_11:\n  %v11 = load i64, ptr %s, align 8\n  %x15 = xor i64 %v11, %a\n  store i64 %x15, ptr %s, align 8\n  br label %bb_12\nbb_12:\n  %v12 = load i64, ptr %s, align 8\n  %x16 = add i64 %v12, 31\n  ret i64 %x16\n}\n\ndefine i64 @blood$$rt_rt.vm_reg$$2(i64 %x, i64 %y) {\nentry:\n  %a = xor i64 %x, 12345\n  %b = add i64 %a, %y\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 3\n  %p2 = add i64 %p1, 77\n  %p3 = sub i64 %p2, 19\n  %p4 = xor i64 %p3, %y\n  %p5 = sub i64 %p4, %x\n  %p6 = add i64 %p5, %a\n  %p7 = xor i64 %p6, %b\n  %p8 = sub i64 %p7, %y\n  %p9 = add i64 %p8, %x\n  %p10 = xor i64 %p9, %a\n  %p11 = sub i64 %p10, %b\n  %p12 = add i64 %p11, %p4\n  ret i64 %p12\nneg:\n  %n1 = sub i64 99, %b\n  %n2 = xor i64 %n1, %x\n  %n3 = add i64 %n2, %y\n  %n4 = sub i64 %n3, %a\n  ret i64 %n4\n}\n\ndefine i64 @blood$$rt_rt.vm_stk$$3(i64 %x, i64 %y) {\nentry:\n  %a = add i64 %x, 6789\n  %b = xor i64 %a, %y\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 5\n  %p2 = sub i64 %p1, 41\n  %p3 = xor i64 %p2, 23\n  %p4 = add i64 %p3, %y\n  %p5 = sub i64 %p4, %x\n  %p6 = xor i64 %p5, %a\n  %p7 = add i64 %p6, %b\n  %p8 = sub i64 %p7, %y\n  %p9 = xor i64 %p8, %x\n  %p10 = add i64 %p9, %a\n  %p11 = sub i64 %p10, %b\n  %p12 = xor i64 %p11, %p4\n  ret i64 %p12\nneg:\n  %n1 = add i64 %b, 131\n  %n2 = xor i64 %n1, %y\n  %n3 = sub i64 %n2, %x\n  %n4 = add i64 %n3, %a\n  ret i64 %n4\n}\n"
     std.sys.Fs.write(ir_in.clone(), std.bytes.of_str(ir_target))?
 
     let ir_reg = path_join(tmp, "rt_reg.ll")
@@ -348,15 +451,40 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         return 1
     }
     let wb_fn_o3_body = extract_ir_fn_body(reg_o3_txt, "wb_fn")
-    let wb_eval_o3 = count_substr_occ(wb_fn_o3_body, "@_curdle_wb_eval_")
+    let wb_eval_o3 = count_substr_occ(wb_fn_o3_body, "@_curdle_wb_eval")
     let vm_reg_o3_body = extract_ir_fn_body(reg_o3_txt, "vm_reg")
     let vm_stk_o3_body = extract_ir_fn_body(stk_o3_txt, "vm_stk")
-    let vm_reg_wb = count_substr_occ(vm_reg_o3_body, "@_curdle_wb_eval_")
-    let vm_stk_wb = count_substr_occ(vm_stk_o3_body, "@_curdle_wb_eval_")
-    if wb_eval_o3 < 1 || vm_reg_wb < 1 || vm_stk_wb < 1 {
-        std.sys.Stdio.eprintln("redteam: white-box encoded-domain eval did not survive -O3 barrier-stripped attack (wb_fn=${wb_eval_o3}, vm_reg=${vm_reg_wb}, vm_stk=${vm_stk_wb})")
+    let vm_reg_wb = count_substr_occ(vm_reg_o3_body, "@_curdle_wb_eval")
+    let vm_stk_wb = count_substr_occ(vm_stk_o3_body, "@_curdle_wb_eval")
+    let ev_defs_o3: u64 = 0
+    if reg_o3_txt.contains("@_curdle_wb_eval0_") {
+        ev_defs_o3 += 1
+    }
+    if reg_o3_txt.contains("@_curdle_wb_eval1_") {
+        ev_defs_o3 += 1
+    }
+    if reg_o3_txt.contains("@_curdle_wb_eval2_") {
+        ev_defs_o3 += 1
+    }
+    if wb_eval_o3 < 1 || vm_reg_wb < 1 || vm_stk_wb < 1 || ev_defs_o3 < 2 {
+        std.sys.Stdio.eprintln("redteam: white-box encoded-domain eval did not survive -O3 barrier-stripped attack (wb_fn=${wb_eval_o3}, vm_reg=${vm_reg_wb}, vm_stk=${vm_stk_wb}, ev_defs=${ev_defs_o3})")
         rm_rf(tmp)
         return 1
+    }
+    if !check_wb_o3_no_lowbyte_unmask(reg_o3_txt) || !check_wb_o3_no_lowbyte_unmask(stk_o3_txt) {
+        std.sys.Stdio.eprintln("redteam: POST-O3 LOW-BYTE UNMASK DETECTED inside @_curdle_wb_eval*")
+        rm_rf(tmp)
+        return 1
+    }
+    if ev_defs_o3 == 3 {
+        let bb0 = count_ir_basic_blocks(extract_ir_fn_body(reg_o3_txt, "@_curdle_wb_eval0_"))
+        let bb1 = count_ir_basic_blocks(extract_ir_fn_body(reg_o3_txt, "@_curdle_wb_eval1_"))
+        let bb2 = count_ir_basic_blocks(extract_ir_fn_body(reg_o3_txt, "@_curdle_wb_eval2_"))
+        if bb0 == bb1 || bb1 == bb2 || bb0 == bb2 {
+            std.sys.Stdio.eprintln("redteam: POST-O3 EVALUATOR CFG COLLAPSED (bb0=${bb0}, bb1=${bb1}, bb2=${bb2})")
+            rm_rf(tmp)
+            return 1
+        }
     }
     let reg_indbr_o3 = count_substr_occ(reg_o3_txt, "indirectbr ptr")
     let stk_indbr_o3 = count_substr_occ(stk_o3_txt, "indirectbr ptr")
@@ -366,7 +494,7 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         return 1
     }
 
-    let drv_ir = "\ndeclare i32 @printf(ptr, ...)\n@.fmt = private unnamed_addr constant [27 x i8] c\"wb=%lld reg=%lld stk=%lld\\0A\\00\"\ndefine i32 @main() {\nentry:\n  %w = call i64 @blood$$rt_rt.wb_fn$$1(i64 12345, i64 67890)\n  %acc_r = alloca i64, align 8\n  %acc_s = alloca i64, align 8\n  %i_p = alloca i64, align 8\n  store i64 0, ptr %acc_r, align 8\n  store i64 0, ptr %acc_s, align 8\n  store i64 0, ptr %i_p, align 8\n  br label %loop\nloop:\n  %i = load i64, ptr %i_p, align 8\n  %done = icmp uge i64 %i, 1000\n  br i1 %done, label %fin, label %body\nbody:\n  %vr = call i64 @blood$$rt_rt.vm_reg$$2(i64 %i, i64 7)\n  %ar0 = load i64, ptr %acc_r, align 8\n  %ar1 = xor i64 %ar0, %vr\n  store i64 %ar1, ptr %acc_r, align 8\n  %vs = call i64 @blood$$rt_rt.vm_stk$$3(i64 %i, i64 11)\n  %as0 = load i64, ptr %acc_s, align 8\n  %as1 = xor i64 %as0, %vs\n  store i64 %as1, ptr %acc_s, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %i_p, align 8\n  br label %loop\nfin:\n  %fr = load i64, ptr %acc_r, align 8\n  %fs = load i64, ptr %acc_s, align 8\n  %pr = call i32 (ptr, ...) @printf(ptr @.fmt, i64 %w, i64 %fr, i64 %fs)\n  ret i32 0\n}\n"
+    let drv_ir = "\ndeclare i32 @printf(ptr, ...)\n@.fmt = private unnamed_addr constant [27 x i8] c\"wb=%lld reg=%lld stk=%lld\\0A\\00\"\ndefine i32 @main() {\nentry:\n  %w0 = call i64 @blood$$rt_rt.wb_fn$$1(i64 12345, i64 67890)\n  %w1 = call i64 @blood$$rt_rt.wb_fn$$1(i64 12345, i64 920000000)\n  %wm = mul i64 %w0, 31\n  %w = add i64 %wm, %w1\n  %acc_r = alloca i64, align 8\n  %acc_s = alloca i64, align 8\n  %i_p = alloca i64, align 8\n  store i64 0, ptr %acc_r, align 8\n  store i64 0, ptr %acc_s, align 8\n  store i64 0, ptr %i_p, align 8\n  br label %loop\nloop:\n  %i = load i64, ptr %i_p, align 8\n  %done = icmp uge i64 %i, 1000\n  br i1 %done, label %fin, label %body\nbody:\n  %vr = call i64 @blood$$rt_rt.vm_reg$$2(i64 %i, i64 7)\n  %ar0 = load i64, ptr %acc_r, align 8\n  %arm = mul i64 %ar0, 31\n  %ar1 = add i64 %arm, %vr\n  store i64 %ar1, ptr %acc_r, align 8\n  %vs = call i64 @blood$$rt_rt.vm_stk$$3(i64 %i, i64 11)\n  %as0 = load i64, ptr %acc_s, align 8\n  %asm = mul i64 %as0, 31\n  %as1 = add i64 %asm, %vs\n  store i64 %as1, ptr %acc_s, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %i_p, align 8\n  br label %loop\nfin:\n  %fr = load i64, ptr %acc_r, align 8\n  %fs = load i64, ptr %acc_s, align 8\n  %pr = call i32 (ptr, ...) @printf(ptr @.fmt, i64 %w, i64 %fr, i64 %fs)\n  ret i32 0\n}\n"
 
     let ir_both = path_join(tmp, "rt_both.ll")
     let r_ir_both = run_cmd(curdle, ["ir", ir_in.clone(), "--preset", "hardened", "--vm", "vm_reg", "--vm", "vm_stk", "--seed", seed.clone(), "-o", ir_both.clone()], tmp, 60)
@@ -426,6 +554,30 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     let stk_stub = extract_kv_token(r_stub.stdout, "stk=")
     if !is_valid_i64_token(wb_nat) || !is_valid_i64_token(reg_nat) || !is_valid_i64_token(stk_nat) || !is_valid_i64_token(wb_stub) || !is_valid_i64_token(reg_stub) || !is_valid_i64_token(stk_stub) || wb_stub == wb_nat || reg_stub == reg_nat || stk_stub == stk_nat {
         std.sys.Stdio.eprintln("redteam: WHITE-BOX OUTPUT DEPENDENCE FAILED — nat='${r_nat.stdout.trim()}' stub='${r_stub.stdout.trim()}'")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let psw_ll = path_join(tmp, "rt_wbpsw.ll")
+    let psw_bin = path_join(tmp, "rt_wbpsw_bin${ext}")
+    std.sys.Fs.write(psw_ll.clone(), std.bytes.of_str("${replace_wb_eval_with_plain_switch_ir(both_txt)}${drv_ir}"))?
+    let c_psw = run_cmd(clang_bin.clone(), ["-x", "ir", "-O3", psw_ll, "-o", psw_bin.clone()], tmp, 60)
+    if c_psw.timed_out || c_psw.launch_err || c_psw.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: failed compiling plain-switch replacement attack binary\n${c_psw.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let r_psw = run_cmd(psw_bin, [], tmp, 10)
+    if r_psw.timed_out || r_psw.launch_err || r_psw.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: plain-switch replacement binary failed to run cleanly (exit=${r_psw.exit_code}, launch_err=${r_psw.launch_err}, timed_out=${r_psw.timed_out})")
+        rm_rf(tmp)
+        return 1
+    }
+    let wb_psw = extract_kv_token(r_psw.stdout, "wb=")
+    let reg_psw = extract_kv_token(r_psw.stdout, "reg=")
+    let stk_psw = extract_kv_token(r_psw.stdout, "stk=")
+    if !is_valid_i64_token(wb_psw) || !is_valid_i64_token(reg_psw) || !is_valid_i64_token(stk_psw) || wb_psw == wb_nat || reg_psw == reg_nat || stk_psw == stk_nat {
+        std.sys.Stdio.eprintln("redteam: ENCODED-I/O PLAIN-SWITCH ATTACK SUCCEEDED — nat='${r_nat.stdout.trim()}' plain_sw='${r_psw.stdout.trim()}'")
         rm_rf(tmp)
         return 1
     }
@@ -521,6 +673,6 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     }
 
     rm_rf(tmp)
-    std.sys.Stdio.write_out("redteam: PASS (multishard_vm=ok(ae=${ae_copies_found}+explain), curdle_x_5pt_tamper=${flips_caught}/5(${cx_sz}B), o3_novol_leaks=0/5, wb_eval_o3=fn:${wb_eval_o3}+reg:${vm_reg_wb}+stk:${vm_stk_wb}+dep(fn+reg+stk)+noleak+1bit, indbr_o3=reg:${reg_indbr_o3}+stk:${stk_indbr_o3}, vm_2000calls_ms=${vm_2000_ms}, late_attach_ad=${late_ad_status})\n")?
+    std.sys.Stdio.write_out("redteam: PASS (multishard_vm=ok(ae=${ae_copies_found}+explain), curdle_x_5pt_tamper=${flips_caught}/5(${cx_sz}B), o3_novol_leaks=0/5, wb_eval_o3=ev:${ev_defs_o3}+fn:${wb_eval_o3}+reg:${vm_reg_wb}+stk:${vm_stk_wb}+dep(fn+reg+stk)+plainsw+noleak+1bit, indbr_o3=reg:${reg_indbr_o3}+stk:${stk_indbr_o3}, vm_2000calls_ms=${vm_2000_ms}, late_attach_ad=${late_ad_status})\n")?
     0
 }

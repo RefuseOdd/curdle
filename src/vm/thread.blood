@@ -156,6 +156,42 @@ priv fn emit_vm_slot_store(
     out.push("  store i64 %${pfx}_mv, ptr %${pfx}_p, align 8")
 }
 
+priv fn emit_vm_slot_load_rekey(
+    mut out: Vec<str>,
+    arr_sym: str,
+    arr_len: u64,
+    idx_expr: str,
+    target_mask: str,
+    dst: str,
+    pfx: str,
+) {
+    out.push("  %${pfx}_p = getelementptr inbounds [${arr_len} x i64], ptr ${arr_sym}, i64 0, i64 ${idx_expr}")
+    out.push("  %${pfx}_raw = load i64, ptr %${pfx}_p, align 8")
+    out.push("  %${pfx}_ms = mul i64 ${idx_expr}, %vm_rms")
+    out.push("  %${pfx}_mk = xor i64 %vm_rm, %${pfx}_ms")
+    out.push("  %${pfx}_rk0 = xor i64 %${pfx}_mk, ${target_mask}")
+    out.push("  %${pfx}_rk = add i64 %${pfx}_rk0, %vm_zp")
+    out.push("  ${dst} = xor i64 %${pfx}_raw, %${pfx}_rk")
+}
+
+priv fn emit_vm_slot_store_rekey(
+    mut out: Vec<str>,
+    arr_sym: str,
+    arr_len: u64,
+    idx_expr: str,
+    val_enc: str,
+    src_mask: str,
+    pfx: str,
+) {
+    out.push("  %${pfx}_ms = mul i64 ${idx_expr}, %vm_rms")
+    out.push("  %${pfx}_mk = xor i64 %vm_rm, %${pfx}_ms")
+    out.push("  %${pfx}_rk0 = xor i64 %${pfx}_mk, ${src_mask}")
+    out.push("  %${pfx}_rk = add i64 %${pfx}_rk0, %vm_zp")
+    out.push("  %${pfx}_mv = xor i64 ${val_enc}, %${pfx}_rk")
+    out.push("  %${pfx}_p = getelementptr inbounds [${arr_len} x i64], ptr ${arr_sym}, i64 0, i64 ${idx_expr}")
+    out.push("  store i64 %${pfx}_mv, ptr %${pfx}_p, align 8")
+}
+
 priv fn emit_vm_from_i64(mut out: Vec<str>, ty: str, v64: str, pfx: str) -> str {
     if ty == "i64" {
         return v64.clone()
