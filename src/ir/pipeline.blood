@@ -376,6 +376,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
 
     let rtk_info = make_rtk_table(seed)
     let target_os = detect_ir_target_os(cleaned_lines)
+    let target_arch = detect_ir_target_arch(cleaned_lines)
     let sec_attr = text_section_attr(target_os, cfg.seal_text)
     let text_verify_sym = if !sec_attr.is_empty() { "@_curdle_text_verify_${rtk_info.tag}" } else { "" }
     let rt_group_ids = collect_attr_groups_with_token(cleaned_lines, "returns_twice")
@@ -501,7 +502,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                     let f_res = if is_rt {
                         make_skip_flatten(move fn_block, .SkippedOther)
                     } else {
-                        flatten_ir_function(fn_name, move fn_block, seed)
+                        flatten_ir_function_with_section(fn_name, move fn_block, seed, sec_attr)
                     }
                     let outcome = f_res.outcome
                     let f_lines = f_res.lines
@@ -584,7 +585,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let ad_check_sym = ""
     let ad_trap_on_detect = cfg.preset == .Standard && cfg.vm_functions.is_empty() && cfg.protect_functions.is_empty()
     if vm_err.is_empty() && cfg.anti_debug && cfg.preset != .Noop {
-        let (ad_lines, ad_sym, ad_err) = emit_anti_debug_ir(seed, rtk_info.tag, target_os, final_lines, sec_attr)
+        let (ad_lines, ad_sym, ad_err) = emit_anti_debug_ir(seed, rtk_info.tag, target_os, target_arch, final_lines, sec_attr)
         if !ad_err.is_empty() {
             vm_err = ad_err
         } else {
@@ -1277,6 +1278,35 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_std_ad.vm_error.is_empty()
     assert res_std_ad.ir.contains("ad_trap:")
     assert res_std_ad.ir.contains("declare void @llvm.trap()")
+    assert res_std_ad.ir.contains("asm sideeffect \"syscall\"")
+    assert !res_std_ad.ir.contains("declare ptr @fopen")
+
+    let ir_arm_ad = "target triple = \"aarch64-unknown-linux-gnu\"\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let res_arm_ad = obfuscate_llvm_ir(cfg_std_ad, "arm-ad-seed", ir_arm_ad)
+    assert res_arm_ad.vm_error.is_empty()
+    assert res_arm_ad.ir.contains("asm sideeffect \"svc #0\"")
+    assert !res_arm_ad.ir.contains("declare ptr @fopen")
+
+    let ir_mac_ad = "target triple = \"arm64-apple-darwin23.0.0\"\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let res_mac_ad = obfuscate_llvm_ir(cfg_std_ad, "mac-ad-seed", ir_mac_ad)
+    assert res_mac_ad.vm_error.is_empty()
+    assert res_mac_ad.ir.contains("call i32 @sysctl(")
+    assert res_mac_ad.ir.contains("call i32 @ptrace(")
+
+    let ir_mac_std_sc = "target triple = \"arm64-apple-darwin23.0.0\"\ndeclare i32 @sysctl(ptr, i32, i64, ptr, i64, i64)\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let res_mac_sc = obfuscate_llvm_ir(cfg_std_ad, "mac-sc-seed", ir_mac_std_sc)
+    assert res_mac_sc.vm_error.is_empty()
+    assert !res_mac_sc.ir.contains("declare i32 @sysctl(ptr, i32, ptr, ptr, ptr, i64)")
+
+    let ir_mac_bad_sc = "target triple = \"arm64-apple-darwin23.0.0\"\ndeclare i64 @sysctl(ptr, i32, ptr, ptr, ptr, i64)\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let res_mac_bsc = obfuscate_llvm_ir(cfg_std_ad, "mac-bsc-seed", ir_mac_bad_sc)
+    assert !res_mac_bsc.vm_error.is_empty()
+
+    let ir_win_ad = "target triple = \"x86_64-pc-windows-msvc\"\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let res_win_ad = obfuscate_llvm_ir(cfg_std_ad, "win-ad-seed", ir_win_ad)
+    assert res_win_ad.vm_error.is_empty()
+    assert res_win_ad.ir.contains("call i32 @IsDebuggerPresent()")
+    assert res_win_ad.ir.contains("call i32 @CheckRemoteDebuggerPresent(")
 
     let ir_no_triple = "define i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
     let res_nt = obfuscate_llvm_ir(cfg_std_ad, "nt-seed", ir_no_triple)
@@ -1286,26 +1316,26 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     let res_fb = obfuscate_llvm_ir(cfg_std_ad, "fb-seed", ir_fbsd)
     assert !res_fb.vm_error.is_empty()
 
-    let ir_def_fopen = "target triple = \"x86_64-unknown-linux-gnu\"\ndefine ptr @fopen(ptr %a, ptr %b) {\nentry:\n  ret ptr null\n}\n"
+    let ir_def_fopen = "target triple = \"riscv64-unknown-linux-gnu\"\ndefine ptr @fopen(ptr %a, ptr %b) {\nentry:\n  ret ptr null\n}\n"
     let res_df = obfuscate_llvm_ir(cfg_std_ad, "df-seed", ir_def_fopen)
     assert !res_df.vm_error.is_empty()
 
-    let ir_bad_fopen = "target triple = \"x86_64-unknown-linux-gnu\"\ndeclare ptr @fopen (i64, ptr)\n"
+    let ir_bad_fopen = "target triple = \"riscv64-unknown-linux-gnu\"\ndeclare ptr @fopen (i64, ptr)\n"
     let res_bf = obfuscate_llvm_ir(cfg_std_ad, "bf-seed", ir_bad_fopen)
     assert !res_bf.vm_error.is_empty()
 
-    let ir_ws_fopen = "target triple = \"x86_64-unknown-linux-gnu\"\ndeclare ptr @fopen (ptr, ptr)\ndeclare void @llvm.trap ()\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let ir_ws_fopen = "target triple = \"riscv64-unknown-linux-gnu\"\ndeclare ptr @fopen (ptr, ptr)\ndeclare void @llvm.trap ()\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
     let res_wf = obfuscate_llvm_ir(cfg_std_ad, "wf-seed", ir_ws_fopen)
     assert res_wf.vm_error.is_empty()
     assert !res_wf.ir.contains("declare ptr @fopen(ptr, ptr)")
     assert !res_wf.ir.contains("declare void @llvm.trap()")
 
-    let ir_qfopen = "target triple = \"x86_64-unknown-linux-gnu\"\ndeclare ptr @\"fopen\"(ptr, ptr)\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let ir_qfopen = "target triple = \"riscv64-unknown-linux-gnu\"\ndeclare ptr @\"fopen\"(ptr, ptr)\ndefine i64 @blood$$app_app.f$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
     let res_qf = obfuscate_llvm_ir(cfg_std_ad, "qf-seed", ir_qfopen)
     assert res_qf.vm_error.is_empty()
     assert !res_qf.ir.contains("declare ptr @fopen(ptr, ptr)")
 
-    let ir_gfopen = "target triple = \"x86_64-unknown-linux-gnu\"\n@fopen = global i64 0\n"
+    let ir_gfopen = "target triple = \"riscv64-unknown-linux-gnu\"\n@fopen = global i64 0\n"
     let res_gf = obfuscate_llvm_ir(cfg_std_ad, "gf-seed", ir_gfopen)
     assert !res_gf.vm_error.is_empty()
 
@@ -1427,9 +1457,9 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     let res_b13 = obfuscate_llvm_ir(cfg_ma, "big13-seed", b13)
     assert res_b13.vm_error.is_empty()
     assert res_b13.functions_flattened == 1
-    assert res_b13.ir.contains("curdle_disp:")
-    assert res_b13.ir.contains("switch i32 %curdle_st")
-    assert !res_b13.ir.contains("indirectbr ptr")
+    assert res_b13.ir.contains("curdle_indbr_0:")
+    assert res_b13.ir.contains("indirectbr ptr")
+    assert !res_b13.ir.contains("switch i32 %curdle_st")
 
     let ir_multi_isa = "define i64 @blood$$app_app.va$$1(i64 %x) {\nentry:\n  %r = add i64 %x, 11\n  ret i64 %r\n}\ndefine i64 @blood$$app_app.vb$$2(i64 %x) {\nentry:\n  %r = xor i64 %x, 22\n  ret i64 %r\n}\ndefine i64 @blood$$app_app.smallc$$3(i64 %x) {\nentry:\n  %c = icmp sgt i64 %x, 0\n  br i1 %c, label %t, label %f\nt:\n  %a = add i64 %x, 123456\n  br label %m\nf:\n  br label %m\nm:\n  %p = phi i64 [ %a, %t ], [ %x, %f ]\n  ret i64 %p\n}\n"
     let cfg_mi = default_config()
