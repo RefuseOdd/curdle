@@ -1,0 +1,389 @@
+namespace curdle
+
+priv struct TextSealParams {
+    pub tag: str,
+    pub magic0: u64,
+    pub magic1: u64,
+    pub seal_k0: u64,
+    pub seal_k1: u64,
+    pub seal_k2: u64,
+    pub text_iv: u64,
+    pub text_mul: u64,
+    pub ret_mul: u64,
+}
+
+priv fn make_text_seal_params(seed: str) -> TextSealParams {
+    let rtk = make_rtk_table(seed)
+    TextSealParams {
+        tag: rtk.tag,
+        magic0: derive_u64_mask(seed, "textseal:m0", 0) | 1,
+        magic1: derive_u64_mask(seed, "textseal:m1", 1) | 1,
+        seal_k0: derive_u64_mask(seed, "textseal:k0", 2) | 1,
+        seal_k1: derive_u64_mask(seed, "textseal:k1", 3) | 1,
+        seal_k2: derive_u64_mask(seed, "textseal:k2", 4) | 1,
+        text_iv: derive_u64_mask(seed, "textseal:iv", 5) | 1,
+        text_mul: derive_u64_mask(seed, "textseal:mul", 6) | 1,
+        ret_mul: derive_u64_mask(seed, "textseal:rmul", 7) | 1,
+    }
+}
+
+priv fn text_seal_expected_token(seed: str, salt: u64) -> u64 {
+    let p = make_text_seal_params(seed)
+    let sealed_m0 = p.magic0 ^ p.seal_k0
+    let sealed_m1 = p.magic1 ^ p.seal_k2
+    (salt ^ sealed_m0).wrapping_mul(p.ret_mul) ^ sealed_m1
+}
+
+priv fn text_seal_avalanche(data: [u8], iv: u64, mul_k: u64) -> u64 {
+    let acc = iv
+    let n = data.len()
+    let i: u64 = 0
+    while i + 8 <= n {
+        let w: u64 = data[i].to_u64()
+            | (data[i + 1].to_u64() << 8)
+            | (data[i + 2].to_u64() << 16)
+            | (data[i + 3].to_u64() << 24)
+            | (data[i + 4].to_u64() << 32)
+            | (data[i + 5].to_u64() << 40)
+            | (data[i + 6].to_u64() << 48)
+            | (data[i + 7].to_u64() << 56)
+        let x0 = acc ^ w
+        let x1 = x0 ^ (x0 >> 29)
+        let a1 = x1.wrapping_mul(mul_k)
+        acc = a1 ^ (a1 >> 33)
+        i += 8
+    }
+    while i < n {
+        let b = data[i].to_u64()
+        let x0 = acc ^ b
+        let x1 = x0 ^ (x0 >> 29)
+        let a1 = x1.wrapping_mul(mul_k)
+        acc = a1 ^ (a1 >> 33)
+        i += 1
+    }
+    acc
+}
+
+priv fn text_section_attr(target_os: str, seal_text: bool) -> str {
+    if !seal_text {
+        return ""
+    }
+    if target_os == "linux" {
+        return "section \"curdle_x\""
+    }
+    if target_os == "macos" {
+        return "section \"__TEXT,__curdle_x,regular,pure_instructions\""
+    }
+    if target_os == "windows" {
+        return "section \".curdx$$m\""
+    }
+    ""
+}
+
+priv fn ts_is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t'
+}
+
+priv fn ts_split_ir_comment(s: str) -> (str, str) {
+    let n = s.len()
+    let in_q = false
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q && b == ';' {
+            return (s[0..i].clone(), s[i..n].clone())
+        }
+        i += 1
+    }
+    (s.clone(), "")
+}
+
+priv fn ts_find_byte_outside_quotes(s: str, from: u64, target: u8) -> Option<u64> {
+    let n = s.len()
+    let in_q = false
+    let i = from
+    while i < n {
+        let b = s.byte(i)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q && b == target {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn ts_find_matching_paren(s: str, lp: u64) -> Option<u64> {
+    let n = s.len()
+    let depth: u64 = 0
+    let in_q = false
+    let i = lp
+    while i < n {
+        let b = s.byte(i)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q {
+            if b == '(' {
+                depth += 1
+            } else if b == ')' {
+                if depth == 0 {
+                    return .None
+                }
+                depth -= 1
+                if depth == 0 {
+                    return .Some(i)
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn ts_find_last_brace_outside_quotes(s: str, from: u64) -> Option<u64> {
+    let n = s.len()
+    let in_q = false
+    let found: Option<u64> = .None
+    let i = from
+    while i < n {
+        let b = s.byte(i)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q && b == '{' {
+            found = .Some(i)
+        }
+        i += 1
+    }
+    found
+}
+
+priv fn ts_match_word_at(s: str, pos: u64, word: str) -> bool {
+    let wl = word.len()
+    if pos + wl > s.len() {
+        return false
+    }
+    if pos > 0 && !ts_is_ws(s.byte(pos - 1)) {
+        return false
+    }
+    let j: u64 = 0
+    while j < wl {
+        if s.byte(pos + j) != word.byte(j) {
+            return false
+        }
+        j += 1
+    }
+    let after = pos + wl
+    after == s.len() || ts_is_ws(s.byte(after))
+}
+
+priv fn ir_attach_section_attr(header: str, sec_attr: str) -> str {
+    if sec_attr.is_empty() {
+        return header.clone()
+    }
+    let (code, comment) = ts_split_ir_comment(header)
+    let .Some(at_pos) = ts_find_byte_outside_quotes(code, 0, '@') else {
+        return header.clone()
+    }
+    let scan_lp = at_pos + 1
+    if scan_lp < code.len() && code.byte(scan_lp) == '"' {
+        scan_lp += 1
+        while scan_lp < code.len() && code.byte(scan_lp) != '"' {
+            scan_lp += 1
+        }
+        if scan_lp >= code.len() {
+            return header.clone()
+        }
+        scan_lp += 1
+    }
+    let .Some(lp) = ts_find_byte_outside_quotes(code, scan_lp, '(') else {
+        return header.clone()
+    }
+    let .Some(rp) = ts_find_matching_paren(code, lp) else {
+        return header.clone()
+    }
+    let .Some(abs_brace) = ts_find_last_brace_outside_quotes(code, rp + 1) else {
+        return header.clone()
+    }
+    let tail = code[(rp + 1)..abs_brace]
+    if line_contains_word_outside_quotes(tail, "section") || line_contains_word_outside_quotes(tail, "comdat") {
+        return header.clone()
+    }
+    let ins_at = tail.len()
+    let in_q = false
+    let ti: u64 = 0
+    while ti < tail.len() {
+        let b = tail.byte(ti)
+        if b == '"' {
+            in_q = !in_q
+            ti += 1
+            continue
+        }
+        if !in_q {
+            if b == '!' && (ti == 0 || ts_is_ws(tail.byte(ti - 1))) {
+                ins_at = ti
+                break
+            }
+            if ts_match_word_at(tail, ti, "gc")
+                || ts_match_word_at(tail, ti, "prefix")
+                || ts_match_word_at(tail, ti, "prologue")
+                || ts_match_word_at(tail, ti, "personality")
+                || ts_match_word_at(tail, ti, "partition")
+            {
+                ins_at = ti
+                break
+            }
+        }
+        ti += 1
+    }
+    let abs_ins = rp + 1 + ins_at
+    let left = code[0..abs_ins].trim_end()
+    let right = code[abs_ins..code.len()].trim()
+    if comment.is_empty() {
+        "${left} ${sec_attr} ${right}"
+    } else {
+        "${left} ${sec_attr} ${right} ${comment}"
+    }
+}
+
+priv fn emit_text_seal_and_verify_ir(
+    seed: str,
+    target_os: str,
+    seal_text: bool,
+) -> (Vec<str>, str) {
+    let sec_attr = text_section_attr(target_os, seal_text)
+    if sec_attr.is_empty() {
+        return ([], "")
+    }
+    let p = make_text_seal_params(seed)
+    let seal_sym = "@_curdle_text_seal_${p.tag}"
+    let verify_sym = "@_curdle_text_verify_${p.tag}"
+    let out: Vec<str> = []
+
+    if target_os == "windows" {
+        out.push("$$_curdle_text_seal_${p.tag} = comdat any")
+        out.push("${seal_sym} = linkonce_odr hidden global [4 x i64] [ i64 ${p.magic0.to_i64()}, i64 ${p.magic1.to_i64()}, i64 0, i64 0 ], comdat, align 8")
+        out.push("$$__curdle_x_start = comdat any")
+        out.push("define linkonce_odr hidden i64 @__curdle_x_start() optnone noinline section \".curdx$$a\" comdat align 1 {")
+        out.push("entry:")
+        out.push("  %v = load volatile i64, ptr ${seal_sym}, align 8")
+        out.push("  ret i64 %v")
+        out.push("}")
+    } else if target_os == "linux" {
+        out.push("$$_curdle_text_seal_${p.tag} = comdat any")
+        out.push("${seal_sym} = linkonce_odr hidden global [4 x i64] [ i64 ${p.magic0.to_i64()}, i64 ${p.magic1.to_i64()}, i64 0, i64 0 ], comdat, align 8")
+        out.push("@__start_curdle_x = external hidden global i8")
+    } else {
+        out.push("${seal_sym} = linkonce_odr hidden global [4 x i64] [ i64 ${p.magic0.to_i64()}, i64 ${p.magic1.to_i64()}, i64 0, i64 0 ], align 8")
+        out.push("@\"\\01section$$start$$__TEXT$$__curdle_x\" = external hidden global i8")
+    }
+
+    let start_sym = if target_os == "linux" {
+        "@__start_curdle_x"
+    } else if target_os == "macos" {
+        "@\"\\01section$$start$$__TEXT$$__curdle_x\""
+    } else {
+        "@__curdle_x_start"
+    }
+
+    let sealed_m0 = p.magic0 ^ p.seal_k0
+    let sealed_m1 = p.magic1 ^ p.seal_k2
+
+    out.push("define internal fastcc i64 ${verify_sym}(i64 %salt) optnone noinline ${sec_attr} {")
+    out.push("entry:")
+    out.push("  %ip = alloca i64, align 8")
+    out.push("  %ap = alloca i64, align 8")
+    out.push("  %p0 = getelementptr inbounds [4 x i64], ptr ${seal_sym}, i64 0, i64 0")
+    out.push("  %p1 = getelementptr inbounds [4 x i64], ptr ${seal_sym}, i64 0, i64 1")
+    out.push("  %p2 = getelementptr inbounds [4 x i64], ptr ${seal_sym}, i64 0, i64 2")
+    out.push("  %p3 = getelementptr inbounds [4 x i64], ptr ${seal_sym}, i64 0, i64 3")
+    out.push("  %s0 = load volatile i64, ptr %p0, align 8")
+    out.push("  %s1 = load volatile i64, ptr %p1, align 8")
+    out.push("  %s2 = load volatile i64, ptr %p2, align 8")
+    out.push("  %s3 = load volatile i64, ptr %p3, align 8")
+    out.push("  %dm0 = xor i64 %s0, ${sealed_m0.to_i64()}")
+    out.push("  %dm1 = xor i64 %s1, ${sealed_m1.to_i64()}")
+    out.push("  %bad_m = or i64 %dm0, %dm1")
+    out.push("  %exp_h = xor i64 %s2, ${p.seal_k0.to_i64()}")
+    out.push("  %clen = xor i64 %s3, ${p.seal_k1.to_i64()}")
+    out.push("  %m_bad = icmp ne i64 %bad_m, 0")
+    out.push("  %l_zero = icmp eq i64 %clen, 0")
+    out.push("  %hdr_bad = or i1 %m_bad, %l_zero")
+    out.push("  br i1 %hdr_bad, label %fail_hdr, label %start_hash")
+    out.push("fail_hdr:")
+    out.push("  %et0 = xor i64 %salt, ${sealed_m0.to_i64()}")
+    out.push("  %et1 = mul i64 %et0, ${p.ret_mul.to_i64()}")
+    out.push("  %etok = xor i64 %et1, ${sealed_m1.to_i64()}")
+    out.push("  %fp = or i64 %bad_m, 1")
+    out.push("  %fres = xor i64 %etok, %fp")
+    out.push("  ret i64 %fres")
+    out.push("start_hash:")
+    out.push("  store i64 0, ptr %ip, align 8")
+    out.push("  store i64 ${p.text_iv.to_i64()}, ptr %ap, align 8")
+    out.push("  br label %loop8")
+    out.push("loop8:")
+    out.push("  %i8 = load i64, ptr %ip, align 8")
+    out.push("  %i8n = add i64 %i8, 8")
+    out.push("  %ok8 = icmp ule i64 %i8n, %clen")
+    out.push("  br i1 %ok8, label %body8, label %loop1")
+    out.push("body8:")
+    out.push("  %bp8 = getelementptr inbounds i8, ptr ${start_sym}, i64 %i8")
+    out.push("  %w8 = load volatile i64, ptr %bp8, align 1")
+    out.push("  %a8_0 = load i64, ptr %ap, align 8")
+    out.push("  %x8_0 = xor i64 %a8_0, %w8")
+    out.push("  %x8_s = lshr i64 %x8_0, 29")
+    out.push("  %x8_1 = xor i64 %x8_0, %x8_s")
+    out.push("  %a8_1 = mul i64 %x8_1, ${p.text_mul.to_i64()}")
+    out.push("  %a8_s = lshr i64 %a8_1, 33")
+    out.push("  %a8_2 = xor i64 %a8_1, %a8_s")
+    out.push("  store i64 %a8_2, ptr %ap, align 8")
+    out.push("  store i64 %i8n, ptr %ip, align 8")
+    out.push("  br label %loop8")
+    out.push("loop1:")
+    out.push("  %i1 = load i64, ptr %ip, align 8")
+    out.push("  %ok1 = icmp ult i64 %i1, %clen")
+    out.push("  br i1 %ok1, label %body1, label %done")
+    out.push("body1:")
+    out.push("  %bp1 = getelementptr inbounds i8, ptr ${start_sym}, i64 %i1")
+    out.push("  %b1 = load volatile i8, ptr %bp1, align 1")
+    out.push("  %w1 = zext i8 %b1 to i64")
+    out.push("  %a1_0 = load i64, ptr %ap, align 8")
+    out.push("  %x1_0 = xor i64 %a1_0, %w1")
+    out.push("  %x1_s = lshr i64 %x1_0, 29")
+    out.push("  %x1_1 = xor i64 %x1_0, %x1_s")
+    out.push("  %a1_1 = mul i64 %x1_1, ${p.text_mul.to_i64()}")
+    out.push("  %a1_s = lshr i64 %a1_1, 33")
+    out.push("  %a1_2 = xor i64 %a1_1, %a1_s")
+    out.push("  store i64 %a1_2, ptr %ap, align 8")
+    out.push("  %ni1 = add i64 %i1, 1")
+    out.push("  store i64 %ni1, ptr %ip, align 8")
+    out.push("  br label %loop1")
+    out.push("done:")
+    out.push("  %fin = load i64, ptr %ap, align 8")
+    out.push("  %diff = xor i64 %fin, %exp_h")
+    out.push("  %t0 = xor i64 %salt, %s0")
+    out.push("  %t1 = mul i64 %t0, ${p.ret_mul.to_i64()}")
+    out.push("  %tok = xor i64 %t1, %s1")
+    out.push("  %res = xor i64 %diff, %tok")
+    out.push("  ret i64 %res")
+    out.push("}")
+    (out, verify_sym)
+}
+
+test "ir_attach_section_attr handles tabs, quotes, partition, metadata, and comments" {
+    let sec = "section \"curdle_x\""
+    let h1 = ir_attach_section_attr("define internal i64 @f(i64 %x) partition \"p1\" {", sec)
+    assert h1 == "define internal i64 @f(i64 %x) section \"curdle_x\" partition \"p1\" {"
+    let h2 = ir_attach_section_attr("define internal i64 @f(i64 %x) #0\tpersonality ptr @pers {", sec)
+    assert h2 == "define internal i64 @f(i64 %x) #0 section \"curdle_x\" personality ptr @pers {"
+    let h3 = ir_attach_section_attr("define internal i64 @f(i64 %x) #0\t!dbg !0 {", sec)
+    assert h3 == "define internal i64 @f(i64 %x) #0 section \"curdle_x\" !dbg !0 {"
+    let h4 = ir_attach_section_attr("define internal i64 @f(i64 %x)\tgc \"statepoint-example\" {", sec)
+    assert h4 == "define internal i64 @f(i64 %x) section \"curdle_x\" gc \"statepoint-example\" {"
+    let h5 = ir_attach_section_attr("define internal i64 @f(i64 %x) \"note\"=\"foo !bar\" \"x\"=\"has gc here\" {", sec)
+    assert h5 == "define internal i64 @f(i64 %x) \"note\"=\"foo !bar\" \"x\"=\"has gc here\" section \"curdle_x\" {"
+    let h6 = ir_attach_section_attr("define internal i64 @\"fn(1)\"(i64 %x) { ; comment {", sec)
+    assert h6 == "define internal i64 @\"fn(1)\"(i64 %x) section \"curdle_x\" { ; comment {"
+}

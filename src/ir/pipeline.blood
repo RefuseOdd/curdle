@@ -376,6 +376,8 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
 
     let rtk_info = make_rtk_table(seed)
     let target_os = detect_ir_target_os(cleaned_lines)
+    let sec_attr = text_section_attr(target_os, cfg.seal_text)
+    let text_verify_sym = if !sec_attr.is_empty() { "@_curdle_text_verify_${rtk_info.tag}" } else { "" }
     let rt_group_ids = collect_attr_groups_with_token(cleaned_lines, "returns_twice")
     let icall_candidates: Vec<str> = if cfg.preset == .Hardened || !cfg.protect_functions.is_empty() {
         collect_icall_candidates(cleaned_lines, rt_group_ids)
@@ -435,7 +437,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                         if first_vm_fn.is_empty() {
                             first_vm_fn = fn_name.clone()
                         }
-                        let vres = virtualize_ir_function_with_isa(fn_name, matched_pats[0].clone(), move fn_block, seed, cfg.vm_isa, total_vm, first_vm_fn)
+                        let vres = virtualize_ir_function_with_isa_and_section(fn_name, matched_pats[0].clone(), move fn_block, seed, cfg.vm_isa, total_vm, first_vm_fn, sec_attr, text_verify_sym)
                         if !vres.ok {
                             vm_err = vres.error
                             break
@@ -570,7 +572,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     }
 
     if !used_icall_callees.is_empty() {
-        let (ic_emit_lines, ic_init_sym) = emit_icall_table_and_helpers(seed, rtk_info, used_icall_callees)
+        let (ic_emit_lines, ic_init_sym) = emit_icall_table_and_helpers(seed, rtk_info, used_icall_callees, sec_attr)
         for icl in ic_emit_lines {
             final_lines.push(icl.clone())
         }
@@ -582,7 +584,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let ad_check_sym = ""
     let ad_trap_on_detect = cfg.preset == .Standard && cfg.vm_functions.is_empty() && cfg.protect_functions.is_empty()
     if vm_err.is_empty() && cfg.anti_debug && cfg.preset != .Noop {
-        let (ad_lines, ad_sym, ad_err) = emit_anti_debug_ir(seed, rtk_info.tag, target_os, final_lines)
+        let (ad_lines, ad_sym, ad_err) = emit_anti_debug_ir(seed, rtk_info.tag, target_os, final_lines, sec_attr)
         if !ad_err.is_empty() {
             vm_err = ad_err
         } else {
@@ -600,7 +602,11 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     }
 
     if vm_err.is_empty() && (q_hidden_total > 0 || total_user > 0 || total_vm > 0 || total_const > 0 || total_mba > 0 || total_icalls > 0 || !ad_check_sym.is_empty()) {
-        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, rtk_info, vm_init_syms, tamper_tables, ad_check_sym, ad_trap_on_detect)
+        let (ts_lines, ts_sym) = emit_text_seal_and_verify_ir(seed, target_os, cfg.seal_text)
+        for tsl in ts_lines {
+            final_lines.push(tsl.clone())
+        }
+        let (rtk_lines, ctor_sym) = format_rtk_globals_and_ctor(seed, rtk_info, vm_init_syms, tamper_tables, ad_check_sym, ad_trap_on_detect, ts_sym, sec_attr)
         for rl in rtk_lines {
             final_lines.push(rl.clone())
         }

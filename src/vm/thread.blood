@@ -402,9 +402,10 @@ priv fn emit_vm_periodic_sweep(
     out.push("  ${diff_dst} = phi i64 [ %${pfx}_swd, %${pfx}_sw_do ], [ 0, %${pfx}_sw_skip ]")
 }
 
-priv fn emit_vm_chk_fn(mut out: Vec<str>, chk_sym: str) {
-    let tpl = "define internal fastcc i64 ~C(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {\nentry:\n  %ip = alloca i64, align 8\n  %ap = alloca i64, align 8\n  store i64 0, ptr %ip, align 8\n  store i64 %iv, ptr %ap, align 8\n  br label %loop\nloop:\n  %i = load i64, ptr %ip, align 8\n  %done = icmp uge i64 %i, %n\n  br i1 %done, label %exit, label %body\nbody:\n  %wp = getelementptr inbounds i64, ptr %p, i64 %i\n  %wv = load volatile i64, ptr %wp, align 8\n  %a0 = load i64, ptr %ap, align 8\n  %x0 = xor i64 %a0, %wv\n  %xs = lshr i64 %x0, 29\n  %x1 = xor i64 %x0, %xs\n  %a1 = mul i64 %x1, %m\n  %as = lshr i64 %a1, 33\n  %a2 = xor i64 %a1, %as\n  store i64 %a2, ptr %ap, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %ip, align 8\n  br label %loop\nexit:\n  %res = load i64, ptr %ap, align 8\n  ret i64 %res\n}"
-    vm_push_lines(mut out, tpl.replace("~C", chk_sym))
+priv fn emit_vm_chk_fn(mut out: Vec<str>, chk_sym: str, sec_attr: str) {
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
+    let tpl = "define internal fastcc i64 ~C(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline~S {\nentry:\n  %ip = alloca i64, align 8\n  %ap = alloca i64, align 8\n  store i64 0, ptr %ip, align 8\n  store i64 %iv, ptr %ap, align 8\n  br label %loop\nloop:\n  %i = load i64, ptr %ip, align 8\n  %done = icmp uge i64 %i, %n\n  br i1 %done, label %exit, label %body\nbody:\n  %wp = getelementptr inbounds i64, ptr %p, i64 %i\n  %wv = load volatile i64, ptr %wp, align 8\n  %a0 = load i64, ptr %ap, align 8\n  %x0 = xor i64 %a0, %wv\n  %xs = lshr i64 %x0, 29\n  %x1 = xor i64 %x0, %xs\n  %a1 = mul i64 %x1, %m\n  %as = lshr i64 %a1, 33\n  %a2 = xor i64 %a1, %as\n  store i64 %a2, ptr %ap, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %ip, align 8\n  br label %loop\nexit:\n  %res = load i64, ptr %ap, align 8\n  ret i64 %res\n}"
+    vm_push_lines(mut out, tpl.replace("~C", chk_sym).replace("~S", sec_part))
 }
 
 priv fn emit_vm_ht_init_fn(
@@ -418,8 +419,10 @@ priv fn emit_vm_ht_init_fn(
     seed: str,
     rtk: RtkTable,
     fill_tag: str,
+    sec_attr: str,
 ) {
-    out.push("define internal void ${init_sym}() optnone noinline {")
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
+    out.push("define internal void ${init_sym}() optnone noinline${sec_part} {")
     out.push("entry:")
     emit_vm_hidden_i64_b1(mut out, "%ht_k", ht_key, seed, fn_name, 16, rtk)
     emit_vm_hidden_i64_b1(mut out, "%ht_s", ht_stride, seed, fn_name, 17, rtk)

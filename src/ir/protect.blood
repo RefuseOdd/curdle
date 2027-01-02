@@ -16,10 +16,11 @@ priv fn at_avalanche_fold(acc_in: u64, words: Vec<u64>, mul_k: u64) -> u64 {
     acc
 }
 
-priv fn emit_at_checksum_fn(tag: str) -> (Vec<str>, str) {
+priv fn emit_at_checksum_fn(tag: str, sec_attr: str) -> (Vec<str>, str) {
     let sym = "@_curdle_at_chk_${tag}"
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
     let out: Vec<str> = []
-    out.push("define internal fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline {")
+    out.push("define internal fastcc i64 ${sym}(ptr %p, i64 %n, i64 %iv, i64 %m) optnone noinline${sec_part} {")
     out.push("entry:")
     out.push("  %ip = alloca i64, align 8")
     out.push("  %ap = alloca i64, align 8")
@@ -373,6 +374,7 @@ priv fn emit_anti_debug_ir(
     tag: str,
     target_os: str,
     existing_lines: Vec<str>,
+    sec_attr: str,
 ) -> (Vec<str>, str, str) {
     let out: Vec<str> = []
     if target_os.is_empty() {
@@ -381,6 +383,7 @@ priv fn emit_anti_debug_ir(
     let fn_sym = "@_curdle_ad_check_${tag}"
     let st_sym = "@_curdle_ad_st_${tag}"
     let poison = derive_u64_mask(seed, "ad:poison", 0) | 1
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
 
     if target_os == "windows" {
         let has_idp = ir_find_sym_line(existing_lines, "IsDebuggerPresent")
@@ -395,7 +398,7 @@ priv fn emit_anti_debug_ir(
             out.push("declare dllimport i32 @IsDebuggerPresent()")
         }
         out.push("${st_sym} = common global i64 0, align 8")
-        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
+        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline${sec_part} {")
         out.push("entry:")
         out.push("  %st = load i64, ptr ${st_sym}, align 8")
         out.push("  %is_clean = icmp eq i64 %st, 1")
@@ -430,7 +433,7 @@ priv fn emit_anti_debug_ir(
             out.push("declare i32 @ptrace(i32, i32, ptr, i32)")
         }
         out.push("${st_sym} = common global i64 0, align 8")
-        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
+        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline${sec_part} {")
         out.push("entry:")
         out.push("  %st = load i64, ptr ${st_sym}, align 8")
         out.push("  %done = icmp ne i64 %st, 0")
@@ -495,7 +498,7 @@ priv fn emit_anti_debug_ir(
         out.push("${s0_sym} = private unnamed_addr constant [${p_len} x i8] [ ${p_arr} ], align 1")
         out.push("${s1_sym} = private unnamed_addr constant [${m_len} x i8] [ ${m_arr} ], align 1")
         out.push("${s2_sym} = private unnamed_addr constant [${n_len} x i8] [ ${n_arr} ], align 1")
-        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline {")
+        out.push("define internal fastcc i64 ${fn_sym}() optnone noinline${sec_part} {")
         out.push("entry:")
         out.push("  %st = load i64, ptr ${st_sym}, align 8")
         out.push("  %is_clean = icmp eq i64 %st, 1")
@@ -900,11 +903,13 @@ priv fn emit_icall_table_and_helpers(
     seed: str,
     rtk: RtkTable,
     used_callees: Vec<str>,
+    sec_attr: str,
 ) -> (Vec<str>, str) {
     let out: Vec<str> = []
     if used_callees.is_empty() {
         return (out, "")
     }
+    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
     let tag = rtk.tag
     let k = used_callees.len()
     let tbl_sym = "@_curdle_icall_${tag}"
@@ -921,7 +926,7 @@ priv fn emit_icall_table_and_helpers(
 
     out.push("${tbl_sym} = internal global [${k} x i64] zeroinitializer, align 8")
 
-    out.push("define internal void ${init_sym}() noinline cold {")
+    out.push("define internal void ${init_sym}() noinline cold${sec_part} {")
     out.push("entry:")
     emit_rtk_load(mut out, rtk, slot_a, "%ic_a0", "ic_ia")
     emit_rtk_load(mut out, rtk, slot_b, "%ic_b0", "ic_ib")
@@ -941,7 +946,7 @@ priv fn emit_icall_table_and_helpers(
     out.push("  ret void")
     out.push("}")
 
-    out.push("define internal fastcc ptr ${get_sym}(i64 %enc_idx) noinline {")
+    out.push("define internal fastcc ptr ${get_sym}(i64 %enc_idx) noinline${sec_part} {")
     out.push("entry:")
     out.push("  %rdy = load atomic i8, ptr ${ready_sym} acquire, align 1")
     out.push("  %need = icmp ne i8 %rdy, 2")

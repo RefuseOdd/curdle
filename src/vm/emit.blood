@@ -16,6 +16,12 @@ priv fn emit_vm_cold_handlers(
     seed: str,
     fn_name: str,
     rtk: RtkTable,
+    chk_sym: str,
+    bc_sym: str,
+    num_words: u64,
+    brd_sym: str,
+    brd_len: u64,
+    text_verify_sym: str,
 ) {
     out.push("vm_ov:")
     if used_ov_kinds.is_empty() {
@@ -394,6 +400,22 @@ priv fn emit_vm_cold_handlers(
         out.push("  unreachable")
     } else {
         emit_vm_load_op(mut out, "%vc_w1", 1)
+        emit_vm_full_sweep(mut out, "vc_sw", chk_sym, bc_sym, num_words, brd_sym, brd_len, "%vm_civ", "%vm_cmul", "%vm_expchk", "%vc_swd")
+        if !text_verify_sym.is_empty() {
+            let tx_salt_call = derive_u64_mask(seed, "txs:reg:call:${fn_name}", 2) | 1
+            let tx_exp_call = text_seal_expected_token(seed, tx_salt_call)
+            out.push("  %vc_txr = call fastcc i64 ${text_verify_sym}(i64 ${tx_salt_call.to_i64()})")
+            out.push("  %vc_txd = xor i64 %vc_txr, ${tx_exp_call.to_i64()}")
+            out.push("  %vc_badv = or i64 %vc_swd, %vc_txd")
+        } else {
+            out.push("  %vc_badv = add i64 %vc_swd, 0")
+        }
+        out.push("  %vc_rk0 = load i64, ptr %vm_rk, align 8")
+        out.push("  %vc_rk1 = xor i64 %vc_rk0, %vc_badv")
+        out.push("  store i64 %vc_rk1, ptr %vm_rk, align 8")
+        out.push("  %vc_bad = icmp ne i64 %vc_badv, 0")
+        out.push("  br i1 %vc_bad, label %vm_tamper_exit, label %vm_call_go")
+        out.push("vm_call_go:")
         out.push("  switch i64 %vc_w1, label %vm_unreach [")
         let dci: u64 = 0
         while dci < direct_calls.len() {
@@ -501,7 +523,7 @@ priv fn emit_vm_cold_handlers(
 
 }
 
-priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmResult {
+priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_attr: str, text_verify_sym: str) -> VmResult {
     let header = lowered.header
     let ret_ty = lowered.ret_ty
     let ret_field_tys = lowered.ret_field_tys
@@ -712,7 +734,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     vm_shuffle_strs(mut indbr_targets, seed, fn_name, "indbr")
     let indbr_csv = std.text.join(indbr_targets, ", ")
 
-    let clean_hdr = vm_clean_and_rename_header(header, params)
+    let clean_hdr = ir_attach_section_attr(vm_clean_and_rename_header(header, params), sec_attr)
 
     let rtk = make_rtk_table(seed)
     let out: Vec<str> = []
@@ -722,8 +744,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     }
     out.push("${ht_sym} = internal global [64 x i64] zeroinitializer, align 8")
 
-    emit_vm_chk_fn(mut out, chk_sym)
-    emit_vm_ht_init_fn(mut out, init_sym, fn_name, ht_sym, ht_lbls, ht_key, ht_stride, seed, rtk, "htfill")
+    emit_vm_chk_fn(mut out, chk_sym, sec_attr)
+    emit_vm_ht_init_fn(mut out, init_sym, fn_name, ht_sym, ht_lbls, ht_key, ht_stride, seed, rtk, "htfill", sec_attr)
 
     out.push(clean_hdr)
     out.push("entry:")
@@ -760,10 +782,21 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     emit_vm_unmask_i64(mut out, "%vm_kx", k_mix, seed, fn_name, 3, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_kst", k_step, seed, fn_name, 4, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2a", rtk.vals2[vb2_0])
     emit_vm_unmask_i64(mut out, "%vm_rsh", rot_shift, seed, fn_name, 5, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2a", rtk.vals2[vb2_0])
-    emit_vm_unmask_i64(mut out, "%vm_rk0m", rk0_masked, seed, fn_name, 6, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2b", rtk.vals2[vb2_1])
+    let tx_salt_ent = derive_u64_mask(seed, "txs:reg:ent:${fn_name}", 1) | 1
+    let tx_exp_ent = text_seal_expected_token(seed, tx_salt_ent)
+    let rk0_in = if !text_verify_sym.is_empty() { rk0_masked ^ tx_exp_ent } else { rk0_masked }
+    let ht_key_in = if !text_verify_sym.is_empty() { ht_key ^ tx_exp_ent } else { ht_key }
+    emit_vm_unmask_i64(mut out, "%vm_rk0m", rk0_in, seed, fn_name, 6, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_rm", reg_mask, seed, fn_name, 7, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_rms", reg_mask_stride, seed, fn_name, 8, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2a", rtk.vals2[vb2_0])
-    emit_vm_unmask_i64(mut out, "%vm_htk", ht_key, seed, fn_name, 9, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2a", rtk.vals2[vb2_0])
+    emit_vm_unmask_i64(mut out, "%vm_htk_raw", ht_key_in, seed, fn_name, 9, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2a", rtk.vals2[vb2_0])
+    if !text_verify_sym.is_empty() {
+        out.push("  %vm_txd0 = call fastcc i64 ${text_verify_sym}(i64 ${tx_salt_ent.to_i64()})")
+        out.push("  %vm_htk = xor i64 %vm_htk_raw, %vm_txd0")
+    } else {
+        out.push("  %vm_txd0 = add i64 0, 0")
+        out.push("  %vm_htk = add i64 %vm_htk_raw, 0")
+    }
     emit_vm_unmask_i64(mut out, "%vm_hts", ht_stride, seed, fn_name, 10, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_dm", k_dm, seed, fn_name, 11, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_ds", k_ds, seed, fn_name, 12, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2a", rtk.vals2[vb2_0])
@@ -781,10 +814,11 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     out.push("  %vm_chk1 = call fastcc i64 ${chk_sym}(ptr ${bc_sym}, i64 ${num_words}, i64 %vm_civ, i64 %vm_cmul)")
     if !br_deltas.is_empty() {
         out.push("  %vm_chk = call fastcc i64 ${chk_sym}(ptr ${brd_sym}, i64 ${br_deltas.len()}, i64 %vm_chk1, i64 %vm_cmul)")
-        out.push("  %vm_rk0 = xor i64 %vm_rk0m, %vm_chk")
+        out.push("  %vm_rk0_p = xor i64 %vm_rk0m, %vm_chk")
     } else {
-        out.push("  %vm_rk0 = xor i64 %vm_rk0m, %vm_chk1")
+        out.push("  %vm_rk0_p = xor i64 %vm_rk0m, %vm_chk1")
     }
+    out.push("  %vm_rk0 = xor i64 %vm_rk0_p, %vm_txd0")
     out.push("  store i64 %vm_rk0, ptr %vm_rk, align 8")
 
     let reg_cur: u64 = 0
@@ -1037,19 +1071,38 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     emit_vm_threaded_dispatch(mut out, "dt_mova", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
     site_id += 1
 
-    emit_vm_cold_handlers(mut out, mut relay_seq, n_regs, used_ov_kinds, has_mem_load, has_mem_store, used_f64_subops, used_f32_subops, used_fcmp_keys, used_fconv_kinds, direct_calls, trap_calls, seed, fn_name, rtk)
+    emit_vm_cold_handlers(mut out, mut relay_seq, n_regs, used_ov_kinds, has_mem_load, has_mem_store, used_f64_subops, used_f32_subops, used_fcmp_keys, used_fconv_kinds, direct_calls, trap_calls, seed, fn_name, rtk, chk_sym, bc_sym, num_words, brd_sym, br_deltas.len(), text_verify_sym)
 
     out.push("vm_ret_op:")
     emit_vm_load_op(mut out, "%rt_w2", 2)
     emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%rt_w2", "%rt_v", "rt_l")
-    out.push("  store i64 %rt_v, ptr %vm_ret, align 8")
     emit_vm_full_sweep(mut out, "vrt_sw", chk_sym, bc_sym, num_words, brd_sym, br_deltas.len(), "%vm_civ", "%vm_cmul", "%vm_expchk", "%rt_swd")
-    out.push("  %rt_bad = icmp ne i64 %rt_swd, 0")
+    if !text_verify_sym.is_empty() {
+        let tx_salt_ret = derive_u64_mask(seed, "txs:reg:ret:${fn_name}", 3) | 1
+        let tx_exp_ret = text_seal_expected_token(seed, tx_salt_ret)
+        out.push("  %rt_txr = call fastcc i64 ${text_verify_sym}(i64 ${tx_salt_ret.to_i64()})")
+        out.push("  %rt_txd = xor i64 %rt_txr, ${tx_exp_ret.to_i64()}")
+        out.push("  %rt_all = or i64 %rt_swd, %rt_txd")
+    } else {
+        out.push("  %rt_all = add i64 %rt_swd, 0")
+    }
+    out.push("  %rt_vm = xor i64 %rt_v, %rt_all")
+    out.push("  store i64 %rt_vm, ptr %vm_ret, align 8")
+    out.push("  %rt_bad = icmp ne i64 %rt_all, 0")
     out.push("  br i1 %rt_bad, label %vm_tamper_exit, label %vm_exit")
 
     out.push("vm_retv_op:")
     emit_vm_full_sweep(mut out, "vrtv_sw", chk_sym, bc_sym, num_words, brd_sym, br_deltas.len(), "%vm_civ", "%vm_cmul", "%vm_expchk", "%rtv_swd")
-    out.push("  %rtv_bad = icmp ne i64 %rtv_swd, 0")
+    if !text_verify_sym.is_empty() {
+        let tx_salt_retv = derive_u64_mask(seed, "txs:reg:retv:${fn_name}", 4) | 1
+        let tx_exp_retv = text_seal_expected_token(seed, tx_salt_retv)
+        out.push("  %rtv_txr = call fastcc i64 ${text_verify_sym}(i64 ${tx_salt_retv.to_i64()})")
+        out.push("  %rtv_txd = xor i64 %rtv_txr, ${tx_exp_retv.to_i64()}")
+        out.push("  %rtv_all = or i64 %rtv_swd, %rtv_txd")
+    } else {
+        out.push("  %rtv_all = add i64 %rtv_swd, 0")
+    }
+    out.push("  %rtv_bad = icmp ne i64 %rtv_all, 0")
     out.push("  br i1 %rtv_bad, label %vm_tamper_exit, label %vm_exit")
 
     out.push("vm_unreach:")
@@ -1092,7 +1145,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str) -> VmRe
     }
 }
 
-pub fn virtualize_ir_function_with_isa(
+pub fn virtualize_ir_function_with_isa_and_section(
     fn_name: str,
     orig_name: str,
     move fn_lines: Vec<str>,
@@ -1100,6 +1153,8 @@ pub fn virtualize_ir_function_with_isa(
     isa: VmIsa,
     vm_idx: u64,
     auto_anchor: str,
+    sec_attr: str,
+    text_verify_sym: str,
 ) -> VmResult {
     let lowered = lower_ir_to_vm(orig_name, fn_lines)
     if !lowered.ok {
@@ -1121,9 +1176,21 @@ pub fn virtualize_ir_function_with_isa(
         .Auto => ((vm_derive_u64(seed, anchor, "isa0") ^ vm_idx) & 1) == 1,
     }
     if use_stack {
-        return emit_stack_vm_interpreter(fn_name, lowered, seed)
+        return emit_stack_vm_interpreter(fn_name, lowered, seed, sec_attr, text_verify_sym)
     }
-    emit_vm_interpreter(fn_name, lowered, seed)
+    emit_vm_interpreter(fn_name, lowered, seed, sec_attr, text_verify_sym)
+}
+
+pub fn virtualize_ir_function_with_isa(
+    fn_name: str,
+    orig_name: str,
+    move fn_lines: Vec<str>,
+    seed: str,
+    isa: VmIsa,
+    vm_idx: u64,
+    auto_anchor: str,
+) -> VmResult {
+    virtualize_ir_function_with_isa_and_section(fn_name, orig_name, move fn_lines, seed, isa, vm_idx, auto_anchor, "", "")
 }
 
 pub fn virtualize_ir_function(
@@ -1175,7 +1242,8 @@ test "virtualizes integer function with direct-threaded dispatch, superoperators
     assert joined.contains("noinline {")
     assert !joined.contains("vm_loop:")
     assert joined.contains("%vm_rk = alloca i64, align 8")
-    assert joined.contains("%vm_rk0 = xor i64 %vm_rk0m, %vm_chk")
+    assert joined.contains("%vm_rk0_p = xor i64 %vm_rk0m, %vm_chk")
+    assert joined.contains("%vm_rk0 = xor i64 %vm_rk0_p, %vm_txd0")
     assert joined.contains("%br_mk = mul i64 %br_m1, %vm_kx")
     assert joined.contains("vm_add_alt:")
     assert joined.contains("vm_mul_alt:")

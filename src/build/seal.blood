@@ -1,0 +1,422 @@
+namespace curdle
+
+priv fn seal_read_u16_le(buf: [u8], off: u64) -> Option<u64> {
+    if off + 2 > buf.len() {
+        return .None
+    }
+    .Some(buf[off].to_u64() | (buf[off + 1].to_u64() << 8))
+}
+
+priv fn seal_read_u32_le(buf: [u8], off: u64) -> Option<u64> {
+    if off + 4 > buf.len() {
+        return .None
+    }
+    .Some(
+        buf[off].to_u64()
+            | (buf[off + 1].to_u64() << 8)
+            | (buf[off + 2].to_u64() << 16)
+            | (buf[off + 3].to_u64() << 24),
+    )
+}
+
+priv fn seal_read_u64_le(buf: [u8], off: u64) -> Option<u64> {
+    if off + 8 > buf.len() {
+        return .None
+    }
+    .Some(
+        buf[off].to_u64()
+            | (buf[off + 1].to_u64() << 8)
+            | (buf[off + 2].to_u64() << 16)
+            | (buf[off + 3].to_u64() << 24)
+            | (buf[off + 4].to_u64() << 32)
+            | (buf[off + 5].to_u64() << 40)
+            | (buf[off + 6].to_u64() << 48)
+            | (buf[off + 7].to_u64() << 56),
+    )
+}
+
+priv fn seal_write_u64_le(mut buf: Vec<u8>, off: u64, v: u64) {
+    let i: u64 = 0
+    while i < 8 {
+        buf[off + i] = ((v >> (i * 8)) & 255).to_u8()
+        i += 1
+    }
+}
+
+priv fn seal_match_cstr(buf: [u8], off: u64, max_len: u64, name: str) -> bool {
+    let nlen = name.len()
+    if off + nlen > buf.len() || nlen > max_len {
+        return false
+    }
+    let i: u64 = 0
+    while i < nlen {
+        if buf[off + i] != name.byte(i) {
+            return false
+        }
+        i += 1
+    }
+    if nlen == max_len {
+        return true
+    }
+    if off + nlen < buf.len() && buf[off + nlen] == 0 {
+        return true
+    }
+    false
+}
+
+priv fn find_elf64_curdle_x(buf: [u8]) -> Option<(u64, u64)> {
+    if buf.len() < 64 {
+        return .None
+    }
+    if buf[0] != 127 || buf[1] != 69 || buf[2] != 76 || buf[3] != 70 {
+        return .None
+    }
+    if buf[4] != 2 || buf[5] != 1 {
+        return .None
+    }
+    let .Some(shoff) = seal_read_u64_le(buf, 40) else { return .None }
+    let .Some(shentsize) = seal_read_u16_le(buf, 58) else { return .None }
+    let .Some(shnum) = seal_read_u16_le(buf, 60) else { return .None }
+    let .Some(shstrndx) = seal_read_u16_le(buf, 62) else { return .None }
+    if shoff == 0 || shentsize < 64 || shnum == 0 || shstrndx >= shnum {
+        return .None
+    }
+    let str_ent = shoff + shstrndx * shentsize
+    let .Some(str_off) = seal_read_u64_le(buf, str_ent + 24) else { return .None }
+    let .Some(str_sz) = seal_read_u64_le(buf, str_ent + 32) else { return .None }
+    if str_off + str_sz > buf.len() {
+        return .None
+    }
+    let si: u64 = 0
+    while si < shnum {
+        let ent = shoff + si * shentsize
+        let .Some(sh_name) = seal_read_u32_le(buf, ent) else { return .None }
+        if sh_name < str_sz {
+            let max_rem = str_sz - sh_name
+            if seal_match_cstr(buf, str_off + sh_name, max_rem, "curdle_x") {
+                let .Some(sec_off) = seal_read_u64_le(buf, ent + 24) else { return .None }
+                let .Some(sec_sz) = seal_read_u64_le(buf, ent + 32) else { return .None }
+                if sec_sz > 0 && sec_off + sec_sz <= buf.len() {
+                    return .Some((sec_off, sec_sz))
+                }
+            }
+        }
+        si += 1
+    }
+    .None
+}
+
+priv fn find_macho64_curdle_x(buf: [u8]) -> Option<(u64, u64)> {
+    if buf.len() < 32 {
+        return .None
+    }
+    let .Some(magic) = seal_read_u32_le(buf, 0) else { return .None }
+    if magic != 0xfeedfacf {
+        return .None
+    }
+    let .Some(ncmds) = seal_read_u32_le(buf, 16) else { return .None }
+    let .Some(sizeofcmds) = seal_read_u32_le(buf, 20) else { return .None }
+    if 32 + sizeofcmds > buf.len() {
+        return .None
+    }
+    let cmds_end = 32 + sizeofcmds
+    let off: u64 = 32
+    let ci: u64 = 0
+    while ci < ncmds {
+        if off + 8 > cmds_end {
+            return .None
+        }
+        let .Some(cmd) = seal_read_u32_le(buf, off) else { return .None }
+        let .Some(cmdsize) = seal_read_u32_le(buf, off + 4) else { return .None }
+        if cmdsize < 8 || off + cmdsize > cmds_end {
+            return .None
+        }
+        if cmd == 25 && cmdsize >= 72 {
+            if seal_match_cstr(buf, off + 8, 16, "__TEXT") {
+                let .Some(nsects) = seal_read_u32_le(buf, off + 64) else { return .None }
+                let si: u64 = 0
+                while si < nsects {
+                    let s_off = off + 72 + si * 80
+                    if s_off + 80 > off + cmdsize {
+                        return .None
+                    }
+                    if seal_match_cstr(buf, s_off, 16, "__curdle_x") {
+                        let .Some(sec_sz) = seal_read_u64_le(buf, s_off + 40) else { return .None }
+                        let .Some(sec_off) = seal_read_u32_le(buf, s_off + 48) else { return .None }
+                        if sec_sz > 0 && sec_off + sec_sz <= buf.len() {
+                            return .Some((sec_off, sec_sz))
+                        }
+                    }
+                    si += 1
+                }
+            }
+        }
+        off += cmdsize
+        ci += 1
+    }
+    .None
+}
+
+priv fn find_pe64_curdle_x(buf: [u8]) -> Option<(u64, u64)> {
+    if buf.len() < 64 {
+        return .None
+    }
+    if buf[0] != 77 || buf[1] != 90 {
+        return .None
+    }
+    let .Some(pe_off) = seal_read_u32_le(buf, 60) else { return .None }
+    if pe_off + 24 > buf.len() {
+        return .None
+    }
+    if buf[pe_off] != 80 || buf[pe_off + 1] != 69 || buf[pe_off + 2] != 0 || buf[pe_off + 3] != 0 {
+        return .None
+    }
+    let .Some(num_secs) = seal_read_u16_le(buf, pe_off + 6) else { return .None }
+    let .Some(opt_sz) = seal_read_u16_le(buf, pe_off + 20) else { return .None }
+    if opt_sz < 2 {
+        return .None
+    }
+    let .Some(opt_magic) = seal_read_u16_le(buf, pe_off + 24) else { return .None }
+    if opt_magic != 0x020b {
+        return .None
+    }
+    let sec_tab = pe_off + 24 + opt_sz
+    let si: u64 = 0
+    while si < num_secs {
+        let ent = sec_tab + si * 40
+        if ent + 40 > buf.len() {
+            return .None
+        }
+        if seal_match_cstr(buf, ent, 8, ".curdx") {
+            let .Some(virt_sz) = seal_read_u32_le(buf, ent + 8) else { return .None }
+            let .Some(raw_sz) = seal_read_u32_le(buf, ent + 16) else { return .None }
+            let .Some(raw_ptr) = seal_read_u32_le(buf, ent + 20) else { return .None }
+            let eff_len = if virt_sz > 0 && virt_sz < raw_sz { virt_sz } else { raw_sz }
+            if eff_len > 0 && raw_ptr + eff_len <= buf.len() {
+                return .Some((raw_ptr, eff_len))
+            }
+        }
+        si += 1
+    }
+    .None
+}
+
+priv fn find_curdle_x_section(buf: [u8]) -> Option<(u64, u64)> {
+    if find_elf64_curdle_x(buf) is .Some(r) {
+        return .Some(r)
+    }
+    if find_macho64_curdle_x(buf) is .Some(r) {
+        return .Some(r)
+    }
+    find_pe64_curdle_x(buf)
+}
+
+priv fn find_seal_marker_positions(buf: [u8], m0: u64, m1: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if buf.len() < 32 {
+        return out
+    }
+    let m0_b0 = (m0 & 255).to_u8()
+    let m0_b1 = ((m0 >> 8) & 255).to_u8()
+    let lim = buf.len() - 32
+    let i: u64 = 0
+    while i <= lim {
+        if buf[i] == m0_b0 && buf[i + 1] == m0_b1 {
+            if seal_read_u64_le(buf, i) is .Some(w0) {
+                if w0 == m0 {
+                    if seal_read_u64_le(buf, i + 8) is .Some(w1) {
+                        if w1 == m1 {
+                            if seal_read_u64_le(buf, i + 16) is .Some(w2) {
+                                if seal_read_u64_le(buf, i + 24) is .Some(w3) {
+                                    if w2 == 0 && w3 == 0 {
+                                        out.push(i)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn seal_binary_bytes(mut buf: Vec<u8>, seed: str) -> (bool, str) {
+    let p = make_text_seal_params(seed)
+    let hits = find_seal_marker_positions(buf.view_of(), p.magic0, p.magic1)
+    let sec_opt = find_curdle_x_section(buf.view_of())
+    if hits.is_empty() {
+        if sec_opt is .Some(_) {
+            return (false, "curdle_x executable section present without text seal marker")
+        }
+        return (false, "")
+    }
+    if hits.len() > 1 {
+        return (false, "ambiguous text seal markers (${hits.len()})")
+    }
+    let .Some((sec_off, sec_len)) = sec_opt else {
+        return (false, "curdle_x executable section not found in linked binary")
+    }
+    let sec_slice = buf[sec_off..(sec_off + sec_len)]
+    let h = text_seal_avalanche(sec_slice, p.text_iv, p.text_mul)
+    let pos = hits[0]
+    seal_write_u64_le(mut buf, pos, p.magic0 ^ p.seal_k0)
+    seal_write_u64_le(mut buf, pos + 8, p.magic1 ^ p.seal_k2)
+    seal_write_u64_le(mut buf, pos + 16, h ^ p.seal_k0)
+    seal_write_u64_le(mut buf, pos + 24, sec_len ^ p.seal_k1)
+    (true, "")
+}
+
+priv fn seal_binary_file(bin_path: str, seed: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let buf = std.sys.Fs.read(bin_path)?
+    let is_macho = buf.len() >= 4 && (seal_read_u32_le(buf.view_of(), 0) ?? 0) == 0xfeedfacf
+    let (sealed, err) = seal_binary_bytes(mut buf, seed)
+    if !err.is_empty() {
+        return (false, err)
+    }
+    if !sealed {
+        return (false, "")
+    }
+    std.sys.Fs.write(bin_path, buf)?
+    if is_macho && std.sys.Fs.exists("/usr/bin/codesign")? {
+        let cs_cmd = std.sys.Command {
+            program: "/usr/bin/codesign",
+            args: ["--force", "--sign", "-", bin_path.clone()],
+            cwd: "",
+            env: .None,
+            stdout: .Capture,
+            stderr: .Capture,
+            timeout_ns: 30000000000,
+        }
+        let cs_out = std.sys.Process.run_status(cs_cmd)?
+        if exit_to_u8(cs_out.status) != 0 {
+            return (false, "codesign failed after sealing Mach-O binary")
+        }
+    }
+    (true, "")
+}
+
+test "seal_binary_bytes locates and seals ELF64, Mach-O64, and PE32+ curdle_x sections" {
+    let seed = "seal-unit-test-seed"
+    let p = make_text_seal_params(seed)
+    let code_bytes: Vec<u8> = [0x55, 0x48, 0x89, 0xe5, 0x48, 0x31, 0xc0, 0x5d, 0xc3, 0x90, 0x90]
+    let exp_h = text_seal_avalanche(code_bytes.view_of(), p.text_iv, p.text_mul)
+
+    let elf: Vec<u8> = []
+    let ei: u64 = 0
+    while ei < 512 {
+        elf.push(0)
+        ei += 1
+    }
+    elf[0] = 127
+    elf[1] = 69
+    elf[2] = 76
+    elf[3] = 70
+    elf[4] = 2
+    elf[5] = 1
+    seal_write_u64_le(mut elf, 40, 256)
+    elf[58] = 64
+    elf[60] = 3
+    elf[62] = 1
+    let ci: u64 = 0
+    while ci < code_bytes.len() {
+        elf[128 + ci] = code_bytes[ci]
+        ci += 1
+    }
+    seal_write_u64_le(mut elf, 160, p.magic0)
+    seal_write_u64_le(mut elf, 168, p.magic1)
+    let shstr = "\0.shstrtab\0curdle_x\0"
+    let si: u64 = 0
+    while si < shstr.len() {
+        elf[200 + si] = shstr.byte(si)
+        si += 1
+    }
+    seal_write_u64_le(mut elf, 256 + 64 + 24, 200)
+    seal_write_u64_le(mut elf, 256 + 64 + 32, shstr.len())
+    elf[256 + 128] = 11
+    seal_write_u64_le(mut elf, 256 + 128 + 24, 128)
+    seal_write_u64_le(mut elf, 256 + 128 + 32, code_bytes.len())
+    let (e_ok, e_err) = seal_binary_bytes(mut elf, seed)
+    assert e_ok && e_err.is_empty()
+    assert (seal_read_u64_le(elf.view_of(), 160) ?? 0) == (p.magic0 ^ p.seal_k0)
+    assert (seal_read_u64_le(elf.view_of(), 168) ?? 0) == (p.magic1 ^ p.seal_k2)
+    assert (seal_read_u64_le(elf.view_of(), 176) ?? 0) == (exp_h ^ p.seal_k0)
+    assert (seal_read_u64_le(elf.view_of(), 184) ?? 0) == (code_bytes.len() ^ p.seal_k1)
+
+    let macho: Vec<u8> = []
+    let mi: u64 = 0
+    while mi < 512 {
+        macho.push(0)
+        mi += 1
+    }
+    macho[0] = 0xcf
+    macho[1] = 0xfa
+    macho[2] = 0xed
+    macho[3] = 0xfe
+    macho[16] = 1
+    macho[20] = 152
+    macho[32] = 25
+    macho[36] = 152
+    let tseg = "__TEXT"
+    let ti: u64 = 0
+    while ti < tseg.len() {
+        macho[40 + ti] = tseg.byte(ti)
+        ti += 1
+    }
+    macho[96] = 1
+    let csec = "__curdle_x"
+    let csi: u64 = 0
+    while csi < csec.len() {
+        macho[104 + csi] = csec.byte(csi)
+        csi += 1
+    }
+    seal_write_u64_le(mut macho, 104 + 40, code_bytes.len())
+    macho[104 + 48] = 224
+    ci = 0
+    while ci < code_bytes.len() {
+        macho[224 + ci] = code_bytes[ci]
+        ci += 1
+    }
+    seal_write_u64_le(mut macho, 320, p.magic0)
+    seal_write_u64_le(mut macho, 328, p.magic1)
+    let (m_ok, m_err) = seal_binary_bytes(mut macho, seed)
+    assert m_ok && m_err.is_empty()
+    assert (seal_read_u64_le(macho.view_of(), 336) ?? 0) == (exp_h ^ p.seal_k0)
+
+    let pe: Vec<u8> = []
+    let pi: u64 = 0
+    while pi < 512 {
+        pe.push(0)
+        pi += 1
+    }
+    pe[0] = 77
+    pe[1] = 90
+    pe[60] = 64
+    pe[64] = 80
+    pe[65] = 69
+    pe[70] = 1
+    pe[84] = 16
+    pe[88] = 0x0b
+    pe[89] = 0x02
+    let psec = ".curdx"
+    let psi: u64 = 0
+    while psi < psec.len() {
+        pe[104 + psi] = psec.byte(psi)
+        psi += 1
+    }
+    pe[104 + 8] = code_bytes.len().to_u8()
+    pe[104 + 16] = 64
+    pe[104 + 20] = 200
+    ci = 0
+    while ci < code_bytes.len() {
+        pe[200 + ci] = code_bytes[ci]
+        ci += 1
+    }
+    seal_write_u64_le(mut pe, 320, p.magic0)
+    seal_write_u64_le(mut pe, 328, p.magic1)
+    let (p_ok, p_err) = seal_binary_bytes(mut pe, seed)
+    assert p_ok && p_err.is_empty()
+    assert (seal_read_u64_le(pe.view_of(), 336) ?? 0) == (exp_h ^ p.seal_k0)
+}
