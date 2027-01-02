@@ -6,11 +6,12 @@ priv fn emit_vm_wb_direct_bin(
     pfx: str,
     op_k: u64,
     uid: u64,
+    wb_seq: u64,
     seed: str,
     fn_name: str,
     rtk: RtkTable,
 ) {
-    let ev_idx = wb_ev_for_site(seed, fn_name, uid)
+    let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
     let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, uid, ev_idx, op_k, rtk)
     emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, "%${pfx}_ioa", "%${pfx}_iob", "%${pfx}_ior", "${pfx}_io")
     emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w2", "%${pfx}_ioa", "%${pfx}_va", "${pfx}_la")
@@ -962,6 +963,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
     let bin_lbls: Vec<str> = ["vm_add", "vm_sub", "vm_mul", "vm_udiv", "vm_sdiv", "vm_urem", "vm_srem", "vm_and", "vm_or", "vm_xor", "vm_shl", "vm_lshr", "vm_ashr"]
     let bin_ops: Vec<str> = ["add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "and", "or", "xor", "shl", "lshr", "ashr"]
     let wb_prim = vm_derive_u64(seed, fn_name, "h_wb") % 3
+    let wb_seq: u64 = 0
     let bi: u64 = 0
     while bi < bin_lbls.len() {
         let lbl = bin_lbls[bi]
@@ -999,7 +1001,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
             wb_uid = 9005
         }
         if is_wb_direct {
-            emit_vm_wb_direct_bin(mut out, n_regs, lbl, wb_op_k, wb_uid, seed, fn_name, rtk)
+            emit_vm_wb_direct_bin(mut out, n_regs, lbl, wb_op_k, wb_uid, wb_seq, seed, fn_name, rtk)
+            wb_seq += 1
         } else {
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w2", "%${lbl}_va", "${lbl}_la")
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${lbl}_w3", "%${lbl}_vb", "${lbl}_lb")
@@ -1038,7 +1041,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
             valt_base[vai] + (vm_derive_u64(seed, fn_name, valt_keys[vai]) % 3)
         }
         if valt_mba[vai] <= 2 && vv == 7 {
-            emit_vm_wb_direct_bin(mut out, n_regs, px, valt_mba[vai], 9011 + vai, seed, fn_name, rtk)
+            emit_vm_wb_direct_bin(mut out, n_regs, px, valt_mba[vai], 9011 + vai, wb_seq, seed, fn_name, rtk)
+            wb_seq += 1
         } else {
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w2", "%${px}_va", "${px}_la")
             emit_vm_slot_load(mut out, "%vm_regs", n_regs, "%${px}_w3", "%${px}_vb", "${px}_lb")
@@ -1123,7 +1127,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         site_id += 1
     }
 
-    emit_vm_superop_handlers(mut out, n_regs, n_locs, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name, rtk, mut site_id)
+    emit_vm_superop_handlers(mut out, n_regs, n_locs, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name, rtk, mut site_id, mut wb_seq)
 
     out.push("vm_mov:")
     emit_vm_load_ops(mut out, "mv", 3)

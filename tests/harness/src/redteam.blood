@@ -102,7 +102,7 @@ priv fn check_wb_o3_no_low16_unmask(o3_ir: str) -> bool {
     true
 }
 
-priv fn check_wb_o3_distinct_cfgs(o3_ir: str) -> bool {
+priv fn check_wb_o3_distinct_cfgs(o3_ir: str, min_evs: u64) -> bool {
     let bbs: Vec<u64> = []
     let ev: u64 = 0
     while ev < 3 {
@@ -118,7 +118,7 @@ priv fn check_wb_o3_distinct_cfgs(o3_ir: str) -> bool {
         }
         ev += 1
     }
-    bbs.len() >= 2
+    bbs.len() >= min_evs
 }
 
 priv fn check_wb_no_static_prefix_leak(ir: str) -> bool {
@@ -143,7 +143,7 @@ priv fn check_wb_no_static_prefix_leak(ir: str) -> bool {
         }
         ev += 1
     }
-    if ev_checked < 2 {
+    if ev_checked < 3 {
         return false
     }
     let prefixes: Vec<u64> = []
@@ -503,7 +503,7 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     }
 
     let ir_in = path_join(tmp, "rt_target.ll")
-    let ir_target = "define i64 @blood$$rt_rt.wb_fn$$1(i64 %a, i64 %b) {\nentry_alloca:\n  %s = alloca i64, align 8\n  %x0 = add i64 %a, %b\n  %x1 = xor i64 %x0, 918273645\n  store i64 %x1, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v0 = load i64, ptr %s, align 8\n  %x2 = sub i64 %v0, %b\n  %c0 = icmp sgt i64 %x2, 0\n  br i1 %c0, label %bb_1, label %bb_2\nbb_1:\n  %x3 = mul i64 %x2, %a\n  %x4 = add i64 %x3, 135792468\n  store i64 %x4, ptr %s, align 8\n  br label %bb_3\nbb_2:\n  %x5 = xor i64 %x2, 424242424\n  %x6 = mul i64 %x5, %b\n  store i64 %x6, ptr %s, align 8\n  br label %bb_3\nbb_3:\n  %v3 = load i64, ptr %s, align 8\n  %x7 = add i64 %v3, 777123456\n  store i64 %x7, ptr %s, align 8\n  br label %bb_4\nbb_4:\n  %v4 = load i64, ptr %s, align 8\n  %x8 = xor i64 %v4, 555999111\n  store i64 %x8, ptr %s, align 8\n  br label %bb_5\nbb_5:\n  %v5 = load i64, ptr %s, align 8\n  %x9 = add i64 %v5, %x0\n  store i64 %x9, ptr %s, align 8\n  br label %bb_6\nbb_6:\n  %v6 = load i64, ptr %s, align 8\n  %x10 = sub i64 %v6, %a\n  store i64 %x10, ptr %s, align 8\n  br label %bb_7\nbb_7:\n  %v7 = load i64, ptr %s, align 8\n  %x11 = xor i64 %v7, %b\n  store i64 %x11, ptr %s, align 8\n  br label %bb_8\nbb_8:\n  %v8 = load i64, ptr %s, align 8\n  %x12 = mul i64 %v8, 17\n  store i64 %x12, ptr %s, align 8\n  br label %bb_9\nbb_9:\n  %v9 = load i64, ptr %s, align 8\n  %x13 = add i64 %v9, %x1\n  store i64 %x13, ptr %s, align 8\n  br label %bb_10\nbb_10:\n  %v10 = load i64, ptr %s, align 8\n  %x14 = sub i64 %v10, %b\n  store i64 %x14, ptr %s, align 8\n  br label %bb_11\nbb_11:\n  %v11 = load i64, ptr %s, align 8\n  %x15 = xor i64 %v11, %a\n  store i64 %x15, ptr %s, align 8\n  br label %bb_12\nbb_12:\n  %v12 = load i64, ptr %s, align 8\n  %x16 = add i64 %v12, 31\n  ret i64 %x16\n}\n\ndefine i64 @blood$$rt_rt.vm_reg$$2(i64 %x, i64 %y) {\nentry:\n  %a = xor i64 %x, 12345\n  %b = add i64 %a, %y\n  %eq0 = icmp eq i64 %x, %y\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 3\n  %p2 = add i64 %p1, 77\n  %p3 = sub i64 %p2, 19\n  %p4 = xor i64 %p3, %y\n  %p5 = sub i64 %p4, %x\n  %p6 = add i64 %p5, %a\n  %p7 = xor i64 %p6, %b\n  %p8 = sub i64 %p7, %y\n  %p9 = add i64 %p8, %x\n  %p10 = xor i64 %p9, %a\n  %p11 = sub i64 %p10, %b\n  %p12 = add i64 %p11, %p4\n  %p13 = select i1 %eq0, i64 %p11, i64 %p12\n  ret i64 %p13\nneg:\n  %n1 = sub i64 99, %b\n  %n2 = xor i64 %n1, %x\n  %n3 = add i64 %n2, %y\n  %n4 = sub i64 %n3, %a\n  ret i64 %n4\n}\n\ndefine i64 @blood$$rt_rt.vm_stk$$3(i64 %x, i64 %y) {\nentry:\n  %a = add i64 %x, 6789\n  %b = xor i64 %a, %y\n  %eq0 = icmp eq i64 %x, %y\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 5\n  %p2 = sub i64 %p1, 41\n  %p3 = xor i64 %p2, 23\n  %p4 = add i64 %p3, %y\n  %p5 = sub i64 %p4, %x\n  %p6 = xor i64 %p5, %a\n  %p7 = add i64 %p6, %b\n  %p8 = sub i64 %p7, %y\n  %p9 = xor i64 %p8, %x\n  %p10 = add i64 %p9, %a\n  %p11 = sub i64 %p10, %b\n  %p12 = xor i64 %p11, %p4\n  %p13 = select i1 %eq0, i64 %p11, i64 %p12\n  ret i64 %p13\nneg:\n  %n1 = add i64 %b, 131\n  %n2 = xor i64 %n1, %y\n  %n3 = sub i64 %n2, %x\n  %n4 = add i64 %n3, %a\n  ret i64 %n4\n}\n"
+    let ir_target = "define i64 @blood$$rt_rt.wb_fn$$1(i64 %a, i64 %b) {\nentry_alloca:\n  %s = alloca i64, align 8\n  %x0 = add i64 %a, %b\n  %x1 = xor i64 %x0, 918273645\n  store i64 %x1, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v0 = load i64, ptr %s, align 8\n  %x2 = sub i64 %v0, %b\n  %c0 = icmp sgt i64 %x2, 0\n  br i1 %c0, label %bb_1, label %bb_2\nbb_1:\n  %x3 = mul i64 %x2, %a\n  %x4 = add i64 %x3, 135792468\n  store i64 %x4, ptr %s, align 8\n  br label %bb_3\nbb_2:\n  %x5 = xor i64 %x2, 424242424\n  %x6 = mul i64 %x5, %b\n  store i64 %x6, ptr %s, align 8\n  br label %bb_3\nbb_3:\n  %v3 = load i64, ptr %s, align 8\n  %x7 = add i64 %v3, 777123456\n  store i64 %x7, ptr %s, align 8\n  br label %bb_4\nbb_4:\n  %v4 = load i64, ptr %s, align 8\n  %x8 = xor i64 %v4, 555999111\n  store i64 %x8, ptr %s, align 8\n  br label %bb_5\nbb_5:\n  %v5 = load i64, ptr %s, align 8\n  %x9 = add i64 %v5, %x0\n  store i64 %x9, ptr %s, align 8\n  br label %bb_6\nbb_6:\n  %v6 = load i64, ptr %s, align 8\n  %x10 = sub i64 %v6, %a\n  store i64 %x10, ptr %s, align 8\n  br label %bb_7\nbb_7:\n  %v7 = load i64, ptr %s, align 8\n  %x11 = xor i64 %v7, %b\n  store i64 %x11, ptr %s, align 8\n  br label %bb_8\nbb_8:\n  %v8 = load i64, ptr %s, align 8\n  %x12 = mul i64 %v8, 17\n  store i64 %x12, ptr %s, align 8\n  br label %bb_9\nbb_9:\n  %v9 = load i64, ptr %s, align 8\n  %x13 = add i64 %v9, %x1\n  store i64 %x13, ptr %s, align 8\n  br label %bb_10\nbb_10:\n  %v10 = load i64, ptr %s, align 8\n  %x14 = sub i64 %v10, %b\n  store i64 %x14, ptr %s, align 8\n  br label %bb_11\nbb_11:\n  %v11 = load i64, ptr %s, align 8\n  %x15 = xor i64 %v11, %a\n  store i64 %x15, ptr %s, align 8\n  br label %bb_12\nbb_12:\n  %v12 = load i64, ptr %s, align 8\n  %x16 = add i64 %v12, 31\n  ret i64 %x16\n}\n\ndefine i64 @blood$$rt_rt.vm_reg$$2(i64 %x, i64 %y) {\nentry:\n  %a = xor i64 %x, 12345\n  %b = add i64 %a, %y\n  %eq0 = icmp eq i64 %x, %y\n  %eq1 = icmp eq i64 %x, 42\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 3\n  %p2 = add i64 %p1, 77\n  %p3 = sub i64 %p2, 19\n  %p4 = xor i64 %p3, %y\n  %p5 = sub i64 %p4, %x\n  %p6 = add i64 %p5, %a\n  %p7 = xor i64 %p6, %b\n  %p8 = sub i64 %p7, %y\n  %p9 = add i64 %p8, %x\n  %p10 = xor i64 %p9, %a\n  %p11 = sub i64 %p10, %b\n  %p12 = add i64 %p11, %p4\n  %p13 = select i1 %eq0, i64 %p11, i64 %p12\n  %p14 = select i1 %eq1, i64 %p10, i64 %p13\n  ret i64 %p14\nneg:\n  %n1 = sub i64 99, %b\n  %n2 = xor i64 %n1, %x\n  %n3 = add i64 %n2, %y\n  %n4 = sub i64 %n3, %a\n  ret i64 %n4\n}\n\ndefine i64 @blood$$rt_rt.vm_stk$$3(i64 %x, i64 %y) {\nentry:\n  %a = add i64 %x, 6789\n  %b = xor i64 %a, %y\n  %eq0 = icmp eq i64 %x, %y\n  %eq1 = icmp eq i64 %x, 42\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 5\n  %p2 = sub i64 %p1, 41\n  %p3 = xor i64 %p2, 23\n  %p4 = add i64 %p3, %y\n  %p5 = sub i64 %p4, %x\n  %p6 = xor i64 %p5, %a\n  %p7 = add i64 %p6, %b\n  %p8 = sub i64 %p7, %y\n  %p9 = xor i64 %p8, %x\n  %p10 = add i64 %p9, %a\n  %p11 = sub i64 %p10, %b\n  %p12 = xor i64 %p11, %p4\n  %p13 = select i1 %eq0, i64 %p11, i64 %p12\n  %p14 = select i1 %eq1, i64 %p10, i64 %p13\n  ret i64 %p14\nneg:\n  %n1 = add i64 %b, 131\n  %n2 = xor i64 %n1, %y\n  %n3 = sub i64 %n2, %x\n  %n4 = add i64 %n3, %a\n  ret i64 %n4\n}\n"
     std.sys.Fs.write(ir_in.clone(), std.bytes.of_str(ir_target))?
 
     let ir_reg = path_join(tmp, "rt_reg.ll")
@@ -568,7 +568,7 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     if reg_o3_txt.contains("@_curdle_wb_eval2_") {
         ev_defs_o3 += 1
     }
-    if wb_eval_o3 < 1 || vm_reg_wb < 1 || vm_stk_wb < 1 || ev_defs_o3 < 2 {
+    if wb_eval_o3 < 1 || vm_reg_wb < 1 || vm_stk_wb < 1 || ev_defs_o3 < 3 {
         std.sys.Stdio.eprintln("redteam: white-box encoded-domain eval did not survive -O3 barrier-stripped attack (wb_fn=${wb_eval_o3}, vm_reg=${vm_reg_wb}, vm_stk=${vm_stk_wb}, ev_defs=${ev_defs_o3})")
         rm_rf(tmp)
         return 1
@@ -578,7 +578,7 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         rm_rf(tmp)
         return 1
     }
-    if !check_wb_o3_distinct_cfgs(reg_o3_txt) || !check_wb_o3_distinct_cfgs(stk_o3_txt) {
+    if !check_wb_o3_distinct_cfgs(reg_o3_txt, 3) || !check_wb_o3_distinct_cfgs(stk_o3_txt, 3) {
         std.sys.Stdio.eprintln("redteam: POST-O3 EVALUATOR CFG COLLAPSED across reg or stack IR")
         rm_rf(tmp)
         return 1
@@ -601,6 +601,26 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         return 1
     }
     let both_txt = std.sys.Fs.read_text(ir_both) catch { _ => "" }
+    let both_strip = path_join(tmp, "rt_both_strip.ll")
+    let both_o3 = path_join(tmp, "rt_both_o3.ll")
+    std.sys.Fs.write(both_strip.clone(), std.bytes.of_str(strip_asm_barriers_ir(both_txt)))?
+    let o3_both = run_cmd(clang_bin.clone(), ["-x", "ir", "-O3", "-S", "-emit-llvm", both_strip, "-o", both_o3.clone()], tmp, 60)
+    if o3_both.timed_out || o3_both.launch_err || o3_both.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: clang -O3 barrier-stripped attack failed on both-VM IR\n${o3_both.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let both_o3_txt = std.sys.Fs.read_text(both_o3) catch { _ => "" }
+    if !check_wb_o3_no_low16_unmask(both_o3_txt) {
+        std.sys.Stdio.eprintln("redteam: POST-O3 LOW-16-BIT UNMASK DETECTED inside @_curdle_wb_eval* (both-VM IR)")
+        rm_rf(tmp)
+        return 1
+    }
+    if !check_wb_o3_distinct_cfgs(both_o3_txt, 3) {
+        std.sys.Stdio.eprintln("redteam: POST-O3 3-EVALUATOR DISTINCT CFG CHECK FAILED on both-VM IR")
+        rm_rf(tmp)
+        return 1
+    }
     if !check_wb_no_static_prefix_leak(both_txt) {
         std.sys.Stdio.eprintln("redteam: WHITE-BOX STATIC LEAK CHECK FAILED — shared op_enc prefix or inline key salt detected")
         rm_rf(tmp)

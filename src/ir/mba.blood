@@ -29,8 +29,12 @@ priv fn make_rtk_table(seed: str) -> RtkTable {
     RtkTable { sym: "@_curdle_rtk_${tag}", sym2: "@_curdle_rtk2_${tag}", tag: tag, vals: vals, vals2: vals2 }
 }
 
-priv fn wb_ev_for_site(seed: str, fn_name: str, uid: u64) -> u64 {
-    derive_u64_mask(seed, "wb:ev:${fn_name}", uid) % 3
+priv fn wb_ev_for_site(seed: str, fn_name: str, seq: u64) -> u64 {
+    let block = seq / 3
+    let pos = seq % 3
+    let base = derive_u64_mask(seed, "wb:evb:${fn_name}", block) % 3
+    let step: u64 = if (derive_u64_mask(seed, "wb:evs:${fn_name}", block) & 1) == 0 { 1 } else { 2 }
+    (base + pos * step) % 3
 }
 
 priv fn wb_perm_op(ev_idx: u64, op_code: u64) -> u64 {

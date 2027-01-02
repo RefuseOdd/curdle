@@ -692,17 +692,20 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         for tsl in ts_lines {
             final_lines.push(tsl.clone())
         }
+        let ev0_call = "call fastcc i64 @_curdle_wb_eval0_${rtk_info.tag}("
+        let ev1_call = "call fastcc i64 @_curdle_wb_eval1_${rtk_info.tag}("
+        let ev2_call = "call fastcc i64 @_curdle_wb_eval2_${rtk_info.tag}("
         let need_ev0 = false
         let need_ev1 = false
         let need_ev2 = false
         for fl_wb in final_lines {
-            if fl_wb.contains("@_curdle_wb_eval0_") {
+            if fl_wb.contains(ev0_call) {
                 need_ev0 = true
             }
-            if fl_wb.contains("@_curdle_wb_eval1_") {
+            if fl_wb.contains(ev1_call) {
                 need_ev1 = true
             }
-            if fl_wb.contains("@_curdle_wb_eval2_") {
+            if fl_wb.contains(ev2_call) {
                 need_ev2 = true
             }
         }
@@ -1701,4 +1704,11 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_v10.ir.contains("call fastcc i64 @_curdle_text_verify_${ad_v10_tag}_v0(")
     assert res_v10.ir.contains("call fastcc i64 @_curdle_text_verify_${ad_v10_tag}_v1(")
     assert res_v10.ir.contains("call fastcc i64 @_curdle_text_verify_${ad_v10_tag}_v2(")
+    let ir_unrelated_decl = "target triple = \"x86_64-unknown-linux-gnu\"\ndeclare i64 @_curdle_wb_eval0_unrelated(i64)\ndefine i64 @blood$$app_app.id$$1(i64 %x) {\nentry:\n  ret i64 %x\n}\n"
+    let cfg_gate = default_config()
+    cfg_gate.preset = .Hardened
+    let res_gate = obfuscate_llvm_ir(cfg_gate, "0000000000000001", ir_unrelated_decl)
+    assert !res_gate.ir.contains("@_curdle_wbe_")
+    assert !res_gate.ir.contains("@_curdle_wbt_")
+    assert !res_gate.ir.contains("define linkonce_odr hidden fastcc i64 @_curdle_wb_eval0_")
 }
