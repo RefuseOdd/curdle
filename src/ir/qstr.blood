@@ -251,7 +251,7 @@ priv fn obfuscate_qstr_patterns(
     i = 0
     while i < lines.len() {
         let l = lines[i]
-        if l.starts_with("define ") && l.trim().ends_with("{") {
+        if ir_collect_fn_block(lines, i) is .Some((_, next_i)) {
             let start = i
             let fn_name = extract_defined_fn_name(l) ?? ""
             let orig_name = fn_name.clone()
@@ -267,14 +267,7 @@ priv fn obfuscate_qstr_patterns(
                 || orig_name.starts_with("llvm.")
             let is_main = extract_bare_ir_fn_name(orig_name) == "main"
             let user_ok = !fn_name.is_empty() && !is_std_or_rt && (is_main || is_user_app_fn(cfg, seed, orig_name))
-            i += 1
-            while i < lines.len() {
-                if lines[i].trim() == "}" {
-                    i += 1
-                    break
-                }
-                i += 1
-            }
+            i = next_i
             fn_starts.push(start)
             fn_ends.push(i)
             fn_is_user.push(user_ok)

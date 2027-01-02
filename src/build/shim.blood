@@ -138,6 +138,32 @@ priv fn record_shim_ir_artifacts(
         }
     }
 
+    if !res.vm_virtualized_syms.is_empty() {
+        let vvbuf = std.bytes.Bytes.new()
+        for sym in res.vm_virtualized_syms {
+            vvbuf.push_str(sym)
+            vvbuf.push_str("\n")
+        }
+        let vvtext = vvbuf.to_str() catch { std.Malformed { .. } => "" }
+        if !vvtext.is_empty() {
+            let vv_path = std.path.join(shim_dir, "vmvirt_${pid}_${nonce}.tsv")
+            std.sys.write_text(vv_path, vvtext)?
+        }
+    }
+
+    if !res.vm_ae_declared_syms.is_empty() {
+        let aebuf = std.bytes.Bytes.new()
+        for sym in res.vm_ae_declared_syms {
+            aebuf.push_str(sym)
+            aebuf.push_str("\n")
+        }
+        let aetext = aebuf.to_str() catch { std.Malformed { .. } => "" }
+        if !aetext.is_empty() {
+            let ae_path = std.path.join(shim_dir, "vmae_${pid}_${nonce}.tsv")
+            std.sys.write_text(ae_path, aetext)?
+        }
+    }
+
     if !res.protect_matched.is_empty() {
         let pbuf = std.bytes.Bytes.new()
         for pat in res.protect_matched {
@@ -163,6 +189,7 @@ priv fn record_shim_explain_artifacts(
     entries: Vec<ExplainFnEntry>,
     vm_matched: Vec<str>,
     protect_matched: Vec<str>,
+    vm_ae_syms: Vec<str>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     if shim_dir.is_empty() {
         return
@@ -217,6 +244,19 @@ priv fn record_shim_explain_artifacts(
         if !ptext.is_empty() {
             let prot_path = std.path.join(shim_dir, "protect_${pid}_${nonce}.tsv")
             std.sys.write_text(prot_path, ptext)?
+        }
+    }
+
+    if !vm_ae_syms.is_empty() {
+        let aebuf = std.bytes.Bytes.new()
+        for sym in vm_ae_syms {
+            aebuf.push_str(sym)
+            aebuf.push_str("\n")
+        }
+        let aetext = aebuf.to_str() catch { std.Malformed { .. } => "" }
+        if !aetext.is_empty() {
+            let ae_path = std.path.join(shim_dir, "vmae_${pid}_${nonce}.tsv")
+            std.sys.write_text(ae_path, aetext)?
         }
     }
 }
@@ -284,8 +324,8 @@ pub fn run_cc_shim() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std
                 }
                 let ir_text = std.sys.Fs.read_text(input)?
                 if explain_mode {
-                    let (entries, vm_m, prot_m) = explain_llvm_ir(cfg, ir_text)
-                    record_shim_explain_artifacts(shim_dir, entries, vm_m, prot_m)?
+                    let (entries, vm_m, prot_m, vm_ae) = explain_llvm_ir_with_ae(cfg, ir_text)
+                    record_shim_explain_artifacts(shim_dir, entries, vm_m, prot_m, vm_ae)?
                 } else {
                     let res = obfuscate_llvm_ir(cfg, seed, ir_text)
                     if !res.vm_error.is_empty() {

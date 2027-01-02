@@ -2,14 +2,15 @@ namespace curdle
 
 priv fn collect_explain_results(
     shim_dir: str,
-) -> (Vec<ExplainFnEntry>, Vec<str>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+) -> (Vec<ExplainFnEntry>, Vec<str>, Vec<str>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let entries: Vec<ExplainFnEntry> = []
     let seen_ir: Vec<str> = []
     let vm_matched: Vec<str> = []
     let protect_matched: Vec<str> = []
+    let vm_ae_syms: Vec<str> = []
 
     if shim_dir.is_empty() || !std.sys.Fs.exists(shim_dir)? {
-        return (entries, vm_matched, protect_matched)
+        return (entries, vm_matched, protect_matched, vm_ae_syms)
     }
 
     let files = std.sys.Fs.list(shim_dir)?
@@ -56,10 +57,18 @@ priv fn collect_explain_results(
                     protect_matched.push(pat.clone())
                 }
             }
+        } else if f.name.starts_with("vmae_") && f.name.ends_with(".tsv") {
+            let text = std.sys.Fs.read_text(p)?
+            for line in text.lines() {
+                let sym = line.trim()
+                if !sym.is_empty() && !vm_ae_syms.contains(sym) {
+                    vm_ae_syms.push(sym.clone())
+                }
+            }
         }
     }
 
-    (entries, vm_matched, protect_matched)
+    (entries, vm_matched, protect_matched, vm_ae_syms)
 }
 
 priv fn cmd_explain(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.os.Errno } {
@@ -161,7 +170,8 @@ priv fn cmd_explain(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sy
                 return 1
             },
         }
-        let (entries, vm_m, prot_m) = explain_llvm_ir(cfg, raw)
+        let (entries, vm_m, prot_m, vm_ae) = explain_llvm_ir_with_ae(cfg, raw)
+        merge_standalone_ae_explain_entries(cfg, mut entries, vm_ae)
         let rep = build_explain_report(cfg, entries, vm_m, prot_m, cli_vm, cli_protect)
         if json_out {
             let j = std.json.encode_pretty(rep)
@@ -260,7 +270,8 @@ priv fn cmd_explain(args: Vec<str>, ui: UiCtx) -> u8 needs { std.sys.Env, std.sy
         return code
     }
 
-    let (entries, vm_m, prot_m) = collect_explain_results(shim_dir)?
+    let (entries, vm_m, prot_m, vm_ae) = collect_explain_results(shim_dir)?
+    merge_standalone_ae_explain_entries(cfg, mut entries, vm_ae)
     let rep = build_explain_report(cfg, entries, vm_m, prot_m, cli_vm, cli_protect)
     if json_out {
         let j = std.json.encode_pretty(rep)

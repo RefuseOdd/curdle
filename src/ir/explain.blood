@@ -60,10 +60,10 @@ priv fn cff_outcome_label(o: FlattenOutcome) -> str {
     }
 }
 
-pub fn explain_llvm_ir(
+pub fn explain_llvm_ir_with_ae(
     cfg: CurdleConfig,
     ir: str,
-) -> (Vec<ExplainFnEntry>, Vec<str>, Vec<str>) {
+) -> (Vec<ExplainFnEntry>, Vec<str>, Vec<str>, Vec<str>) {
     let raw_lines = ir.lines()
     let lines: Vec<str> = []
     for raw_line in raw_lines {
@@ -76,22 +76,13 @@ pub fn explain_llvm_ir(
     let entries: Vec<ExplainFnEntry> = []
     let vm_matched: Vec<str> = []
     let protect_matched: Vec<str> = []
+    let vm_ae_syms: Vec<str> = []
 
     let i: u64 = 0
     while i < lines.len() {
         let line = lines[i]
-        if line.starts_with("define ") && line.trim().ends_with("{") {
-            let fn_block: Vec<str> = []
-            fn_block.push(line.clone())
-            i += 1
-            while i < lines.len() {
-                let bl = lines[i]
-                fn_block.push(bl.clone())
-                i += 1
-                if bl.trim() == "}" {
-                    break
-                }
-            }
+        if ir_collect_fn_block(lines, i) is .Some((fn_block, next_i)) {
+            i = next_i
             let fn_name = extract_defined_fn_name(line) ?? ""
             if is_explain_internal_fn(fn_name) {
                 continue
@@ -99,6 +90,12 @@ pub fn explain_llvm_ir(
 
             let clean_name = explain_clean_fn_name(fn_name, cfg.package_name)
             let matched_vm = match_vm_targets(cfg, "", fn_name)
+            if ir_header_is_available_externally(line) {
+                if !matched_vm.is_empty() && !vm_ae_syms.contains(fn_name) {
+                    vm_ae_syms.push(fn_name.clone())
+                }
+                continue
+            }
             for mp in matched_vm {
                 if !vm_matched.contains(mp) {
                     vm_matched.push(mp.clone())
@@ -156,7 +153,41 @@ pub fn explain_llvm_ir(
         }
     }
 
-    (entries, vm_matched, protect_matched)
+    (entries, vm_matched, protect_matched, vm_ae_syms)
+}
+
+pub fn explain_llvm_ir(
+    cfg: CurdleConfig,
+    ir: str,
+) -> (Vec<ExplainFnEntry>, Vec<str>, Vec<str>) {
+    let (entries, vm_m, prot_m, _) = explain_llvm_ir_with_ae(cfg, ir)
+    (entries, vm_m, prot_m)
+}
+
+pub fn merge_standalone_ae_explain_entries(
+    cfg: CurdleConfig,
+    mut entries: Vec<ExplainFnEntry>,
+    vm_ae_syms: Vec<str>,
+) {
+    let defined_syms: Vec<str> = []
+    for e in entries {
+        if !defined_syms.contains(e.ir_symbol) {
+            defined_syms.push(e.ir_symbol.clone())
+        }
+    }
+    for ae in vm_ae_syms {
+        if !defined_syms.contains(ae) {
+            let clean = explain_clean_fn_name(ae, cfg.package_name)
+            entries.push(ExplainFnEntry {
+                name: clean.clone(),
+                ir_symbol: ae.clone(),
+                status: "vm_ineligible",
+                cff_outcome: "skipped_other",
+                vm_eligible: false,
+                vm_reason: "vm_functions '${clean}': unsupported available_externally function",
+            })
+        }
+    }
 }
 
 pub fn build_explain_report(

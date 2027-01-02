@@ -573,6 +573,9 @@ priv fn lower_ir_to_vm(orig_name: str, fn_lines: Vec<str>) -> VmLowered {
         return vm_lower_err("vm_functions '${orig_name}': function body too small")
     }
     let header = fn_lines[0]
+    if ir_header_is_available_externally(header) {
+        return vm_lower_err("vm_functions '${orig_name}': unsupported available_externally function")
+    }
     let .Some(parsed_hdr) = vm_parse_header(header) else {
         return vm_lower_err("vm_functions '${orig_name}': unsupported signature (only scalar integer/float/double/ptr and flat 2-4 field scalar aggregate params/returns or void are supported)")
     }

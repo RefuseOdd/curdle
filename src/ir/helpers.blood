@@ -10,12 +10,219 @@ priv fn is_ir_ident_char(b: u8) -> bool {
         || b == '-'
 }
 
-priv fn extract_defined_fn_name(line: str) -> Option<str> {
-    let trimmed = line.trim()
-    if !trimmed.starts_with("define ") {
+priv fn ir_is_fn_def_header(line: str) -> bool {
+    let nc = strip_ir_line_comment(line).trim()
+    (nc.starts_with("define ") || nc.starts_with("define\t")) && nc.ends_with("{")
+}
+
+priv fn ir_brace_delta_outside_quotes(text: str) -> (i64, bool) {
+    let delta: i64 = 0
+    let saw_open = false
+    let in_q = false
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q {
+            if b == '{' {
+                delta += 1
+                saw_open = true
+            } else if b == '}' {
+                delta -= 1
+            }
+        }
+        i += 1
+    }
+    (delta, saw_open)
+}
+
+priv fn ir_last_brace_outside_quotes(text: str, target: u8) -> Option<u64> {
+    let in_q = false
+    let found = false
+    let pos: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q && b == target {
+            pos = i
+            found = true
+        }
+        i += 1
+    }
+    if found { .Some(pos) } else { .None }
+}
+
+priv fn ir_find_body_open_in_after_rp(after_rp: str) -> Option<(u64, i64)> {
+    let depth: i64 = 0
+    let in_q = false
+    let found = false
+    let open_pos: u64 = 0
+    let i: u64 = 0
+    while i < after_rp.len() {
+        let b = after_rp.byte(i)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q {
+            if b == '{' {
+                if depth == 0 {
+                    open_pos = i
+                    found = true
+                }
+                depth += 1
+            } else if b == '}' {
+                depth -= 1
+            }
+        }
+        i += 1
+    }
+    if found { .Some((open_pos, depth)) } else { .None }
+}
+
+priv fn ir_collect_fn_block(lines: Vec<str>, start_idx: u64) -> Option<(Vec<str>, u64)> {
+    let line = lines[start_idx]
+    let t = strip_ir_line_comment(line).trim()
+    if !t.starts_with("define ") && !t.starts_with("define\t") {
         return .None
     }
-    let at_pos = trimmed.find("@") catch { NotFound => return .None }
+    let at_pos: u64 = 0
+    let found_at = false
+    let in_q = false
+    let j: u64 = 6
+    while j < t.len() {
+        let b = t.byte(j)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q && b == '@' {
+            at_pos = j
+            found_at = true
+            break
+        }
+        j += 1
+    }
+    if !found_at {
+        return .None
+    }
+    let lp: u64 = 0
+    let found_lp = false
+    let q2 = false
+    let k = at_pos + 1
+    while k < t.len() {
+        let b = t.byte(k)
+        if b == '"' {
+            q2 = !q2
+        } else if !q2 && b == '(' {
+            lp = k
+            found_lp = true
+            break
+        }
+        k += 1
+    }
+    if !found_lp {
+        return .None
+    }
+    let .Some(rp) = vm_find_matching_paren(t, lp) else {
+        return .None
+    }
+    let after_rp = t[(rp + 1)..t.len()]
+    let .Some((open_rel, depth)) = ir_find_body_open_in_after_rp(after_rp) else {
+        return .None
+    }
+    let open_abs = (rp + 1) + open_rel
+    let after_open = t[(open_abs + 1)..t.len()].trim()
+    let idx = start_idx + 1
+    if depth <= 0 {
+        if !t.ends_with("}") {
+            return .None
+        }
+        if idx < lines.len() && strip_ir_line_comment(lines[idx]).trim().starts_with("{") {
+            return .None
+        }
+        let block: Vec<str> = []
+        block.push(t[0..(open_abs + 1)].clone())
+        if ir_last_brace_outside_quotes(after_open, '}') is .Some(cp) {
+            let inner = after_open[0..cp].trim()
+            if !inner.is_empty() {
+                block.push("  ${inner}")
+            }
+        }
+        block.push("}")
+        return .Some((block, idx))
+    }
+    let block: Vec<str> = []
+    if after_open.is_empty() {
+        block.push(line.clone())
+    } else {
+        block.push(t[0..(open_abs + 1)].clone())
+        if after_open.ends_with(":") {
+            block.push(after_open.clone())
+        } else {
+            block.push("  ${after_open}")
+        }
+    }
+    let cur_depth = depth
+    while idx < lines.len() {
+        let bl = lines[idx]
+        idx += 1
+        let bl_nc = strip_ir_line_comment(bl).trim()
+        let (dd, _) = ir_brace_delta_outside_quotes(bl_nc)
+        cur_depth += dd
+        if cur_depth <= 0 {
+            if bl_nc == "}" {
+                block.push(bl.clone())
+            } else if ir_last_brace_outside_quotes(bl_nc, '}') is .Some(cp) {
+                let before_close = bl_nc[0..cp].trim()
+                if !before_close.is_empty() {
+                    block.push("  ${before_close}")
+                }
+                block.push("}")
+            } else {
+                block.push(bl.clone())
+            }
+            break
+        }
+        block.push(bl.clone())
+    }
+    .Some((block, idx))
+}
+
+priv fn ir_header_is_available_externally(header: str) -> bool {
+    let t = strip_ir_line_comment(header).trim()
+    if !t.starts_with("define ") && !t.starts_with("define\t") {
+        return false
+    }
+    let rest = t[6..t.len()].trim()
+    if !rest.starts_with("available_externally") {
+        return false
+    }
+    rest.len() > 20 && (rest.byte(20) == 32 || rest.byte(20) == 9)
+}
+
+priv fn extract_defined_fn_name(line: str) -> Option<str> {
+    let trimmed = strip_ir_line_comment(line).trim()
+    if !trimmed.starts_with("define ") && !trimmed.starts_with("define\t") {
+        return .None
+    }
+    let at_pos: u64 = 0
+    let found_at = false
+    let in_q = false
+    let j: u64 = 6
+    while j < trimmed.len() {
+        let b = trimmed.byte(j)
+        if b == '"' {
+            in_q = !in_q
+        } else if !in_q && b == '@' {
+            at_pos = j
+            found_at = true
+            break
+        }
+        j += 1
+    }
+    if !found_at {
+        return .None
+    }
     let start = at_pos + 1
     if start >= trimmed.len() || trimmed.byte(start) == '"' {
         return .None
@@ -31,9 +238,13 @@ priv fn extract_defined_fn_name(line: str) -> Option<str> {
 }
 
 priv fn extract_defined_local_fn(line: str) -> Option<str> {
-    let trimmed = line.trim()
-    let is_local = trimmed.starts_with("define internal ")
-        || trimmed.starts_with("define private ")
+    let trimmed = strip_ir_line_comment(line).trim()
+    if !trimmed.starts_with("define ") && !trimmed.starts_with("define\t") {
+        return .None
+    }
+    let rest = trimmed[6..trimmed.len()].trim()
+    let is_local = (rest.starts_with("internal") && rest.len() > 8 && (rest.byte(8) == 32 || rest.byte(8) == 9))
+        || (rest.starts_with("private") && rest.len() > 7 && (rest.byte(7) == 32 || rest.byte(7) == 9))
     if !is_local {
         return .None
     }

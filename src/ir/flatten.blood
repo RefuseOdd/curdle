@@ -153,15 +153,6 @@ priv fn flatten_ir_function(
     move fn_lines: Vec<str>,
     seed: str,
 ) -> FlattenResult {
-    flatten_ir_function_with_section(fn_name, move fn_lines, seed, "")
-}
-
-priv fn flatten_ir_function_with_section(
-    fn_name: str,
-    move fn_lines: Vec<str>,
-    seed: str,
-    sec_attr: str,
-) -> FlattenResult {
     if fn_lines.len() < 8 {
         return make_skip_flatten(move fn_lines, .SkippedSmall)
     }
@@ -964,7 +955,7 @@ test "flatten_ir_function uses 4 round-robin indirectbr relays for >12-block fun
         bi += 1
     }
     lines.push("}")
-    let res = flatten_ir_function_with_section("blood$$big_big.run$$1", move lines, "big-seed", "section \"curdle_x\"")
+    let res = flatten_ir_function("blood$$big_big.run$$1", move lines, "big-seed")
     assert res.outcome == .Flattened
     assert res.used_indbr
     let joined = std.text.join(res.lines, "\n")

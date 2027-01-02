@@ -1,0 +1,369 @@
+namespace curdle_harness
+
+priv fn count_substr_occ(hay: str, needle: str) -> u64 {
+    let hl = hay.len()
+    let nl = needle.len()
+    if nl == 0 || nl > hl {
+        return 0
+    }
+    let cnt: u64 = 0
+    let pos: u64 = 0
+    while pos + nl <= hl {
+        let found = hay.find_from(needle, pos) catch { NotFound => break }
+        cnt += 1
+        pos = found + nl
+    }
+    cnt
+}
+
+priv fn extract_ir_fn_body(ir: str, fn_marker: str) -> str {
+    let out: Vec<str> = []
+    let inside = false
+    for line in ir.lines() {
+        let t = line.trim()
+        if !inside {
+            if (t.starts_with("define ") || t.starts_with("define\t")) && t.contains(fn_marker) && t.ends_with("{") {
+                inside = true
+                out.push(line.clone())
+            }
+        } else {
+            out.push(line.clone())
+            if t == "}" {
+                break
+            }
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let curdle = ""
+    let seed = "a1b2c3d4e5f60718"
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--curdle" && i + 1 < args.len() {
+            i += 1
+            curdle = args[i].clone()
+        } else if a == "--seed" && i + 1 < args.len() {
+            i += 1
+            seed = args[i].clone()
+        } else {
+            std.sys.Stdio.eprintln("redteam: unknown or incomplete option '${a}'")
+            return 1
+        }
+        i += 1
+    }
+
+    if curdle.is_empty() || !is_file_path(curdle) {
+        std.sys.Stdio.eprintln("redteam: curdle binary not found: ${curdle}")
+        return 1
+    }
+    curdle = resolve_existing_path(curdle)
+
+    let ext = if is_windows() { ".exe" } else { "" }
+    let clang_bin = find_clang_bin()
+    let tmp = make_temp_dir("curdle-redteam")?
+
+    let pkg_dir = path_join(tmp, "rt_pkg")
+    let src_dir = path_join(pkg_dir, "src")
+    std.sys.Fs.make_dir_all(src_dir)?
+    let d = "$"
+    let pkg_blood = "Package {\n    name: \"rt_pkg\"\n    version: \"0.1.0\"\n    entry: \"rt_pkg.main\"\n    src: \"src\"\n    ffi: Ffi {}\n}\n"
+    let h_lines: Vec<str> = []
+    h_lines.push("namespace rt_pkg\n")
+    h_lines.push("pub fn helper_reg(n: i64) -> i64 {\n    (n ^ 0x1122334455667788).wrapping_add(0x13579bdf)\n}\n")
+    h_lines.push("pub fn helper_stk(n: i64) -> i64 {\n    (n.wrapping_mul(31) ^ 0x2233445566778899).wrapping_sub(0x31415927)\n}\n")
+    h_lines.push("pub fn wb_calc(a: i64, b: i64) -> i64 {\n    let x0 = a.wrapping_add(b)\n    let x1 = x0 ^ 918273645\n    let x2 = x1.wrapping_sub(b)\n    let x3 = x2.wrapping_mul(a | 1)\n    let x4 = x3.wrapping_add(135792468)\n    let x5 = x4 ^ x0\n    let x6 = x5.wrapping_sub(424242424)\n    let x7 = x6.wrapping_mul(x1 | 1)\n    let x8 = x7.wrapping_add(777123456)\n    let x9 = x8 ^ 555999111\n    let x10 = x9.wrapping_add(x2)\n    let x11 = x10.wrapping_sub(x3)\n    let x12 = x11 ^ x4\n    x12.wrapping_add(x5)\n}\n")
+    let m_calls: Vec<str> = []
+    let pi_fn: u64 = 0
+    while pi_fn < 60 {
+        let m1 = pi_fn * 3 + 5
+        let m2 = pi_fn * 7 + 11
+        h_lines.push("pub fn pad_${pi_fn}(x: i64) -> i64 {\n    let a = helper_reg(x.wrapping_add(${pi_fn}))\n    let b = helper_stk(a ^ ${m2})\n    let c = b.wrapping_mul(${m1})\n    if (c & 1) == 0 { c.wrapping_add(a) } else { c ^ b }\n}\n")
+        m_calls.push("    acc = acc.wrapping_add(pad_${pi_fn}(acc & 255))")
+        pi_fn += 1
+    }
+    let helpers_blood = std.text.join(h_lines, "\n")
+    let calls_str = std.text.join(m_calls, "\n")
+    let main_blood = "namespace rt_pkg\n\npub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {\n    let acc: i64 = helper_reg(42)\n${calls_str}\n    let r2 = helper_stk(acc ^ 19)\n    let r3 = wb_calc(acc, r2)\n    std.sys.Stdio.write_out(\"r1=${d}{acc} r2=${d}{r2} r3=${d}{r3}\\n\")?\n    0\n}\n"
+
+    std.sys.Fs.write(path_join(pkg_dir, "package.blood"), std.bytes.of_str(pkg_blood))?
+    std.sys.Fs.write(path_join(src_dir, "helpers.blood"), std.bytes.of_str(helpers_blood))?
+    std.sys.Fs.write(path_join(src_dir, "main.blood"), std.bytes.of_str(main_blood))?
+
+    let emit_ir_dir = path_join(tmp, "rt_emit_ir")
+    let b_emit = run_cmd("blood", ["build", "--release", "--emit", "ir", "-o", emit_ir_dir.clone()], pkg_dir, 180)
+    if b_emit.timed_out || b_emit.launch_err || b_emit.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: blood --emit ir failed on multi-shard fixture (${b_emit.exit_code})\n${b_emit.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let ae_copies_found: u64 = 0
+    let ir_entries = std.sys.Fs.list(emit_ir_dir.clone())?
+    for ie in ir_entries {
+        if ie.name.ends_with(".ll") {
+            let txt = std.sys.Fs.read_text(path_join(emit_ir_dir.clone(), ie.name)) catch { _ => "" }
+            for ln in txt.lines() {
+                if ln.contains("define available_externally") && (ln.contains("helper_reg") || ln.contains("helper_stk")) {
+                    ae_copies_found += 1
+                }
+            }
+        }
+    }
+    if ae_copies_found == 0 {
+        std.sys.Stdio.eprintln("redteam: multi-shard fixture did not emit any available_externally copies of helper_reg/helper_stk")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let r_exp = run_cmd(curdle, ["explain", "--preset", "hardened", "--vm", "helper_reg", "--vm", "helper_stk"], pkg_dir, 180)
+    if r_exp.timed_out || r_exp.launch_err || r_exp.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: curdle explain failed on multi-shard --vm fixture (${r_exp.exit_code})\n${r_exp.stdout}\n${r_exp.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let ae_orphan_in = path_join(tmp, "ae_orphan.ll")
+    let ae_orphan_out = path_join(tmp, "ae_orphan_out.ll")
+    std.sys.Fs.write(ae_orphan_in.clone(), std.bytes.of_str("define available_externally i32 @a.foo(i32 %x) {\nentry:\n  ret i32 7\n}\ndefine i32 @b.foo(i32 %x) {\nentry:\n  %r = add i32 %x, 1\n  ret i32 %r\n}\n"))?
+    let r_orp = run_cmd(curdle, ["ir", ae_orphan_in, "--preset", "standard", "--vm", "foo", "--seed", seed.clone(), "-o", ae_orphan_out], tmp, 60)
+    if r_orp.timed_out || r_orp.launch_err || r_orp.exit_code == 0 {
+        std.sys.Stdio.eprintln("redteam: standalone available_externally @a.foo was not rejected alongside @b.foo")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let plain_bin = path_join(tmp, "rt_plain${ext}")
+    let hard_bin = path_join(tmp, "rt_hard${ext}")
+
+    let b_plain = run_cmd("blood", ["build", "--release", "-o", plain_bin.clone()], pkg_dir, 180)
+    if b_plain.timed_out || b_plain.launch_err || b_plain.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: plain multi-module build failed (${b_plain.exit_code})\n${b_plain.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let b_hard = run_cmd(curdle, ["build", "--preset", "hardened", "--anti-debug", "--vm", "helper_reg", "--vm", "helper_stk", "--seed", seed.clone(), "-o", hard_bin.clone()], pkg_dir, 180)
+    if b_hard.timed_out || b_hard.launch_err || b_hard.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: hardened multi-module --vm build failed (${b_hard.exit_code})\n${b_hard.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let r_plain = run_cmd(plain_bin, [], "", 30)
+    let r_hard = run_cmd(hard_bin.clone(), [], "", 30)
+    if r_plain.timed_out || r_hard.timed_out || r_plain.exit_code != 0 || r_hard.exit_code != 0 || r_plain.stdout != r_hard.stdout {
+        std.sys.Stdio.eprintln("redteam: multi-module --vm parity mismatch plain='${r_plain.stdout}' hard='${r_hard.stdout}'")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let hard_bytes = std.sys.Fs.read(hard_bin.clone())?
+    let .Some((cx_off, cx_sz)) = audit_find_curdle_x_section(hard_bytes.view_of()) else {
+        std.sys.Stdio.eprintln("redteam: missing curdle_x section in sealed binary")
+        rm_rf(tmp)
+        return 1
+    }
+    let flips_caught: u64 = 0
+    let fi: u64 = 1
+    while fi <= 5 {
+        let off_in_sec = (cx_sz * fi) / 6
+        let f_pos = cx_off + off_in_sec
+        let p_bin = path_join(tmp, "rt_flip_${fi}${ext}")
+        let _ = std.sys.Fs.copy_file(hard_bin.clone(), p_bin.clone())?
+        let p_bytes = std.sys.Fs.read(p_bin.clone())?
+        p_bytes[f_pos] = p_bytes[f_pos] ^ (1u8 << (fi & 7).to_u8())
+        std.sys.Fs.write(p_bin.clone(), p_bytes)?
+        if !is_windows() && !is_file_path("/proc/self/status") && is_file_path("/usr/bin/codesign") {
+            let cs = run_cmd("/usr/bin/codesign", ["--force", "--sign", "-", p_bin.clone()], tmp, 30)
+            if cs.timed_out || cs.launch_err || cs.exit_code != 0 {
+                std.sys.Stdio.eprintln("redteam: codesign failed on flip ${fi}")
+                rm_rf(tmp)
+                return 1
+            }
+        }
+        let r_fl = run_cmd(p_bin, [], "", 5)
+        if !r_fl.launch_err && !(r_fl.exit_code == 0 && r_fl.stdout == r_plain.stdout && !r_fl.timed_out) {
+            flips_caught += 1
+        }
+        fi += 1
+    }
+    if flips_caught != 5 {
+        std.sys.Stdio.eprintln("redteam: curdle_x 5-point tamper sweep failed (${flips_caught}/5 caught)")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let ir_in = path_join(tmp, "rt_target.ll")
+    let ir_target = "define i64 @blood$$rt_rt.wb_fn$$1(i64 %a, i64 %b) {\nentry_alloca:\n  %s = alloca i64, align 8\n  %x0 = add i64 %a, %b\n  %x1 = xor i64 %x0, 918273645\n  store i64 %x1, ptr %s, align 8\n  br label %bb_0\nbb_0:\n  %v0 = load i64, ptr %s, align 8\n  %x2 = sub i64 %v0, %b\n  %c0 = icmp sgt i64 %x2, 0\n  br i1 %c0, label %bb_1, label %bb_2\nbb_1:\n  %x3 = mul i64 %x2, %a\n  %x4 = add i64 %x3, 135792468\n  store i64 %x4, ptr %s, align 8\n  br label %bb_3\nbb_2:\n  %x5 = xor i64 %x2, 424242424\n  %x6 = mul i64 %x5, %b\n  store i64 %x6, ptr %s, align 8\n  br label %bb_3\nbb_3:\n  %v3 = load i64, ptr %s, align 8\n  %x7 = add i64 %v3, 777123456\n  store i64 %x7, ptr %s, align 8\n  br label %bb_4\nbb_4:\n  %v4 = load i64, ptr %s, align 8\n  %x8 = xor i64 %v4, 555999111\n  store i64 %x8, ptr %s, align 8\n  br label %bb_5\nbb_5:\n  %v5 = load i64, ptr %s, align 8\n  %x9 = add i64 %v5, %x0\n  store i64 %x9, ptr %s, align 8\n  br label %bb_6\nbb_6:\n  %v6 = load i64, ptr %s, align 8\n  %x10 = sub i64 %v6, %a\n  store i64 %x10, ptr %s, align 8\n  br label %bb_7\nbb_7:\n  %v7 = load i64, ptr %s, align 8\n  %x11 = xor i64 %v7, %b\n  store i64 %x11, ptr %s, align 8\n  br label %bb_8\nbb_8:\n  %v8 = load i64, ptr %s, align 8\n  %x12 = mul i64 %v8, 17\n  store i64 %x12, ptr %s, align 8\n  br label %bb_9\nbb_9:\n  %v9 = load i64, ptr %s, align 8\n  %x13 = add i64 %v9, %x1\n  store i64 %x13, ptr %s, align 8\n  br label %bb_10\nbb_10:\n  %v10 = load i64, ptr %s, align 8\n  %x14 = sub i64 %v10, %b\n  store i64 %x14, ptr %s, align 8\n  br label %bb_11\nbb_11:\n  %v11 = load i64, ptr %s, align 8\n  %x15 = xor i64 %v11, %a\n  store i64 %x15, ptr %s, align 8\n  br label %bb_12\nbb_12:\n  %v12 = load i64, ptr %s, align 8\n  %x16 = add i64 %v12, 31\n  ret i64 %x16\n}\n\ndefine i64 @blood$$rt_rt.vm_reg$$2(i64 %x, i64 %y) {\nentry:\n  %a = xor i64 %x, 12345\n  %b = add i64 %a, %y\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 3\n  %p2 = add i64 %p1, 77\n  ret i64 %p2\nneg:\n  %n1 = sub i64 99, %b\n  %n2 = xor i64 %n1, %x\n  ret i64 %n2\n}\n\ndefine i64 @blood$$rt_rt.vm_stk$$3(i64 %x, i64 %y) {\nentry:\n  %a = add i64 %x, 6789\n  %b = xor i64 %a, %y\n  %c = icmp sgt i64 %b, 0\n  br i1 %c, label %pos, label %neg\npos:\n  %p1 = mul i64 %b, 5\n  %p2 = sub i64 %p1, 41\n  ret i64 %p2\nneg:\n  %n1 = add i64 %b, 131\n  %n2 = xor i64 %n1, %y\n  ret i64 %n2\n}\n"
+    std.sys.Fs.write(ir_in.clone(), std.bytes.of_str(ir_target))?
+
+    let ir_reg = path_join(tmp, "rt_reg.ll")
+    let ir_stk = path_join(tmp, "rt_stk.ll")
+    let r_ir1 = run_cmd(curdle, ["ir", ir_in.clone(), "--preset", "hardened", "--vm", "vm_reg", "--vm-isa", "reg", "--seed", seed.clone(), "-o", ir_reg.clone()], tmp, 60)
+    if r_ir1.timed_out || r_ir1.launch_err || r_ir1.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: curdle ir (reg) failed\n${r_ir1.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let r_ir2 = run_cmd(curdle, ["ir", ir_in.clone(), "--preset", "hardened", "--vm", "vm_stk", "--vm-isa", "stack", "--seed", seed.clone(), "-o", ir_stk.clone()], tmp, 60)
+    if r_ir2.timed_out || r_ir2.launch_err || r_ir2.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: curdle ir (stack) failed\n${r_ir2.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let reg_txt = std.sys.Fs.read_text(ir_reg.clone()) catch { _ => "" }
+    let stk_txt = std.sys.Fs.read_text(ir_stk.clone()) catch { _ => "" }
+    let reg_strip = path_join(tmp, "rt_reg_strip.ll")
+    let stk_strip = path_join(tmp, "rt_stk_strip.ll")
+    let reg_o3 = path_join(tmp, "rt_reg_o3.ll")
+    let stk_o3 = path_join(tmp, "rt_stk_o3.ll")
+    std.sys.Fs.write(reg_strip.clone(), std.bytes.of_str(strip_asm_barriers_ir(reg_txt)))?
+    std.sys.Fs.write(stk_strip.clone(), std.bytes.of_str(strip_asm_barriers_ir(stk_txt)))?
+
+    let o3_1 = run_cmd(clang_bin.clone(), ["-x", "ir", "-O3", "-S", "-emit-llvm", reg_strip, "-o", reg_o3.clone()], tmp, 60)
+    let o3_2 = run_cmd(clang_bin.clone(), ["-x", "ir", "-O3", "-S", "-emit-llvm", stk_strip, "-o", stk_o3.clone()], tmp, 60)
+    if o3_1.timed_out || o3_1.launch_err || o3_1.exit_code != 0 || o3_2.timed_out || o3_2.launch_err || o3_2.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: clang -O3 barrier-stripped attack compile failed\n${o3_1.stderr}\n${o3_2.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let reg_o3_txt = std.sys.Fs.read_text(reg_o3) catch { _ => "" }
+    let stk_o3_txt = std.sys.Fs.read_text(stk_o3) catch { _ => "" }
+    let secrets: Vec<str> = ["918273645", "135792468", "424242424", "777123456", "555999111"]
+    let o3_leaks: u64 = 0
+    for sc in secrets {
+        if ir_contains_int_token(reg_o3_txt, sc) || ir_contains_int_token(stk_o3_txt, sc) {
+            std.sys.Stdio.eprintln("redteam: -O3 barrier-stripped attack recovered secret constant '${sc}'")
+            o3_leaks += 1
+        }
+    }
+    if o3_leaks > 0 {
+        rm_rf(tmp)
+        return 1
+    }
+    let wb_fn_o3_body = extract_ir_fn_body(reg_o3_txt, "wb_fn")
+    let wb_sbox_o3 = count_substr_occ(wb_fn_o3_body, "@_curdle_sbox_")
+    let wb_sinv_o3 = count_substr_occ(wb_fn_o3_body, "@_curdle_sinv_")
+    if wb_sbox_o3 < 2 || wb_sinv_o3 < 2 {
+        std.sys.Stdio.eprintln("redteam: white-box S-box MBA did not survive -O3 barrier-stripped attack inside wb_fn (sbox=${wb_sbox_o3}, sinv=${wb_sinv_o3})")
+        rm_rf(tmp)
+        return 1
+    }
+    let reg_indbr_o3 = count_substr_occ(reg_o3_txt, "indirectbr ptr")
+    let stk_indbr_o3 = count_substr_occ(stk_o3_txt, "indirectbr ptr")
+    if reg_indbr_o3 < 35 || stk_indbr_o3 < 35 {
+        std.sys.Stdio.eprintln("redteam: indirectbr dispatch did not survive -O3 attack (reg=${reg_indbr_o3}, stk=${stk_indbr_o3})")
+        rm_rf(tmp)
+        return 1
+    }
+
+    let drv_ir = "\ndeclare i32 @printf(ptr, ...)\n@.fmt = private unnamed_addr constant [27 x i8] c\"wb=%lld reg=%lld stk=%lld\\0A\\00\"\ndefine i32 @main() {\nentry:\n  %w = call i64 @blood$$rt_rt.wb_fn$$1(i64 12345, i64 67890)\n  %acc_r = alloca i64, align 8\n  %acc_s = alloca i64, align 8\n  %i_p = alloca i64, align 8\n  store i64 0, ptr %acc_r, align 8\n  store i64 0, ptr %acc_s, align 8\n  store i64 0, ptr %i_p, align 8\n  br label %loop\nloop:\n  %i = load i64, ptr %i_p, align 8\n  %done = icmp uge i64 %i, 1000\n  br i1 %done, label %fin, label %body\nbody:\n  %vr = call i64 @blood$$rt_rt.vm_reg$$2(i64 %i, i64 7)\n  %ar0 = load i64, ptr %acc_r, align 8\n  %ar1 = xor i64 %ar0, %vr\n  store i64 %ar1, ptr %acc_r, align 8\n  %vs = call i64 @blood$$rt_rt.vm_stk$$3(i64 %i, i64 11)\n  %as0 = load i64, ptr %acc_s, align 8\n  %as1 = xor i64 %as0, %vs\n  store i64 %as1, ptr %acc_s, align 8\n  %ni = add i64 %i, 1\n  store i64 %ni, ptr %i_p, align 8\n  br label %loop\nfin:\n  %fr = load i64, ptr %acc_r, align 8\n  %fs = load i64, ptr %acc_s, align 8\n  %pr = call i32 (ptr, ...) @printf(ptr @.fmt, i64 %w, i64 %fr, i64 %fs)\n  ret i32 0\n}\n"
+
+    let ir_both = path_join(tmp, "rt_both.ll")
+    let r_ir_both = run_cmd(curdle, ["ir", ir_in.clone(), "--preset", "hardened", "--vm", "vm_reg", "--vm", "vm_stk", "--seed", seed.clone(), "-o", ir_both.clone()], tmp, 60)
+    if r_ir_both.timed_out || r_ir_both.launch_err || r_ir_both.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: curdle ir (both VMs) failed\n${r_ir_both.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let both_txt = std.sys.Fs.read_text(ir_both) catch { _ => "" }
+    let nat_ll = path_join(tmp, "rt_nat_full.ll")
+    let obf_ll = path_join(tmp, "rt_obf_full.ll")
+    let nat_bin = path_join(tmp, "rt_nat_bin${ext}")
+    let obf_bin = path_join(tmp, "rt_obf_bin${ext}")
+    std.sys.Fs.write(nat_ll.clone(), std.bytes.of_str("${ir_target}${drv_ir}"))?
+    std.sys.Fs.write(obf_ll.clone(), std.bytes.of_str("${both_txt}${drv_ir}"))?
+    let c_nat = run_cmd(clang_bin.clone(), ["-x", "ir", "-O3", nat_ll, "-o", nat_bin.clone()], tmp, 60)
+    let c_obf = run_cmd(clang_bin.clone(), ["-x", "ir", "-O3", obf_ll, "-o", obf_bin.clone()], tmp, 60)
+    if c_nat.timed_out || c_nat.launch_err || c_nat.exit_code != 0 || c_obf.timed_out || c_obf.launch_err || c_obf.exit_code != 0 {
+        std.sys.Stdio.eprintln("redteam: failed compiling 1000-call benchmark binaries\n${c_nat.stderr}\n${c_obf.stderr}")
+        rm_rf(tmp)
+        return 1
+    }
+    let r_nat = run_cmd(nat_bin, [], tmp, 30)
+    let r_obf = run_cmd(obf_bin, [], tmp, 30)
+    if r_nat.timed_out || r_obf.timed_out || r_nat.exit_code != 0 || r_obf.exit_code != 0 || r_nat.stdout != r_obf.stdout {
+        std.sys.Stdio.eprintln("redteam: 1000-call VM+WB parity mismatch nat='${r_nat.stdout}' obf='${r_obf.stdout}'")
+        rm_rf(tmp)
+        return 1
+    }
+    let vm_2000_ms = r_obf.elapsed_ns / 1000000
+
+    let late_ad_status = "skipped-non-linux"
+    if !is_windows() && is_file_path("/proc/self/status") {
+        let dm = run_cmd(clang_bin.clone(), ["-dumpmachine"], tmp, 10)
+        let host_triple = dm.stdout.trim()
+        if host_triple.is_empty() {
+            host_triple = "x86_64-unknown-linux-gnu"
+        }
+        let late_src = "target triple = \"${host_triple}\"\ndefine i64 @blood$$rt_rt.vm_step$$1(i64 %x) {\nentry:\n  %a = xor i64 %x, 12345\n  %b = mul i64 %a, 3\n  %c = add i64 %b, 77\n  ret i64 %c\n}\n"
+        let late_in = path_join(tmp, "late_in.ll")
+        std.sys.Fs.write(late_in.clone(), std.bytes.of_str(late_src))?
+
+        let late_drv = "\ndeclare i64 @write(i32, ptr, i64)\ndeclare i64 @read(i32, ptr, i64)\ndeclare i32 @prctl(i32, ...)\n@.c1_ok = private unnamed_addr constant [10 x i8] c\"CLEAN1=OK\\0A\"\n@.c1_bd = private unnamed_addr constant [11 x i8] c\"CLEAN1=BAD\\0A\"\n@.c2_ok = private unnamed_addr constant [10 x i8] c\"CLEAN2=OK\\0A\"\n@.c2_bd = private unnamed_addr constant [11 x i8] c\"CLEAN2=BAD\\0A\"\ndefine i32 @main() {\nentry:\n  %ch = alloca i8, align 1\n  %pr = call i32 (i32, ...) @prctl(i32 1499557217, i64 -1, i64 0, i64 0, i64 0)\n  %r1 = call i64 @blood$$rt_rt.vm_step$$1(i64 10)\n  %ok1 = icmp eq i64 %r1, 37094\n  br i1 %ok1, label %w1_ok, label %w1_bd\nw1_ok:\n  %o1 = call i64 @write(i32 1, ptr @.c1_ok, i64 10)\n  br label %wait_go\nw1_bd:\n  %b1 = call i64 @write(i32 1, ptr @.c1_bd, i64 11)\n  br label %wait_go\nwait_go:\n  %nr = call i64 @read(i32 0, ptr %ch, i64 1)\n  %neg = icmp slt i64 %nr, 0\n  br i1 %neg, label %wait_go, label %do_second\ndo_second:\n  %r2 = call i64 @blood$$rt_rt.vm_step$$1(i64 10)\n  %ok2 = icmp eq i64 %r2, 37094\n  br i1 %ok2, label %w2_ok, label %w2_bd\nw2_ok:\n  %o2 = call i64 @write(i32 1, ptr @.c2_ok, i64 10)\n  ret i32 0\nw2_bd:\n  %b2 = call i64 @write(i32 1, ptr @.c2_bd, i64 11)\n  ret i32 0\n}\n"
+
+        let tracer_ll = path_join(tmp, "late_tracer.ll")
+        let tracer_bin = path_join(tmp, "late_tracer")
+        let tracer_ir = "declare i32 @pipe(ptr)\ndeclare i32 @fork()\ndeclare i32 @dup2(i32, i32)\ndeclare i32 @close(i32)\ndeclare i64 @read(i32, ptr, i64)\ndeclare i64 @write(i32, ptr, i64)\ndeclare i32 @execv(ptr, ptr)\ndeclare i64 @ptrace(i32, i32, ptr, ptr)\ndeclare i32 @waitpid(i32, ptr, i32)\ndeclare void @_exit(i32)\n@.go = private unnamed_addr constant [1 x i8] c\"G\"\ndefine i32 @main(i32 %argc, ptr %argv) {\nentry:\n  %p2c = alloca [2 x i32], align 4\n  %c2p = alloca [2 x i32], align 4\n  %st = alloca i32, align 4\n  %ch = alloca i8, align 1\n  %r_p1 = call i32 @pipe(ptr %p2c)\n  %r_p2 = call i32 @pipe(ptr %c2p)\n  %p2c_r = load i32, ptr %p2c, align 4\n  %p2c_wp = getelementptr inbounds [2 x i32], ptr %p2c, i64 0, i64 1\n  %p2c_w = load i32, ptr %p2c_wp, align 4\n  %c2p_r = load i32, ptr %c2p, align 4\n  %c2p_wp = getelementptr inbounds [2 x i32], ptr %c2p, i64 0, i64 1\n  %c2p_w = load i32, ptr %c2p_wp, align 4\n  %pid = call i32 @fork()\n  %is_child = icmp eq i32 %pid, 0\n  br i1 %is_child, label %child, label %parent\nchild:\n  %d0 = call i32 @dup2(i32 %p2c_r, i32 0)\n  %d1 = call i32 @dup2(i32 %c2p_w, i32 1)\n  %cc0 = call i32 @close(i32 %p2c_r)\n  %cc1 = call i32 @close(i32 %p2c_w)\n  %cc2 = call i32 @close(i32 %c2p_r)\n  %cc3 = call i32 @close(i32 %c2p_w)\n  %av2p = getelementptr inbounds ptr, ptr %argv, i64 2\n  %prog = load ptr, ptr %av2p, align 8\n  %ex = call i32 @execv(ptr %prog, ptr %av2p)\n  call void @_exit(i32 127)\n  unreachable\nparent:\n  %pc0 = call i32 @close(i32 %p2c_r)\n  %pc1 = call i32 @close(i32 %c2p_w)\n  br label %read_l1\nread_l1:\n  %rn1 = call i64 @read(i32 %c2p_r, ptr %ch, i64 1)\n  %got1 = icmp sgt i64 %rn1, 0\n  br i1 %got1, label %echo_l1, label %after_l1\necho_l1:\n  %ew1 = call i64 @write(i32 1, ptr %ch, i64 1)\n  %cv1 = load i8, ptr %ch, align 1\n  %is_nl = icmp eq i8 %cv1, 10\n  br i1 %is_nl, label %after_l1, label %read_l1\nafter_l1:\n  %av1p = getelementptr inbounds ptr, ptr %argv, i64 1\n  %mstr = load ptr, ptr %av1p, align 8\n  %mc = load i8, ptr %mstr, align 1\n  %do_att = icmp eq i8 %mc, 49\n  br i1 %do_att, label %att_blk, label %send_go\natt_blk:\n  %pa = call i64 @ptrace(i32 16, i32 %pid, ptr null, ptr null)\n  %pa_bad = icmp slt i64 %pa, 0\n  br i1 %pa_bad, label %att_fail, label %att_ok\natt_fail:\n  %fc = call i32 @close(i32 %p2c_w)\n  ret i32 125\natt_ok:\n  %w0 = call i32 @waitpid(i32 %pid, ptr %st, i32 0)\n  %opt = inttoptr i64 1048576 to ptr\n  %so = call i64 @ptrace(i32 16896, i32 %pid, ptr null, ptr %opt)\n  %c0 = call i64 @ptrace(i32 7, i32 %pid, ptr null, ptr null)\n  br label %send_go\nsend_go:\n  %gw = call i64 @write(i32 %p2c_w, ptr @.go, i64 1)\n  %clw = call i32 @close(i32 %p2c_w)\n  br label %wloop\nwloop:\n  %w1 = call i32 @waitpid(i32 %pid, ptr %st, i32 0)\n  %sv = load i32, ptr %st, align 4\n  %lo = and i32 %sv, 127\n  %is_stop = icmp eq i32 %lo, 127\n  br i1 %is_stop, label %cont, label %drain\ncont:\n  %sig_s = lshr i32 %sv, 8\n  %sig = and i32 %sig_s, 255\n  %sig64 = zext i32 %sig to i64\n  %fp = inttoptr i64 %sig64 to ptr\n  %c1 = call i64 @ptrace(i32 7, i32 %pid, ptr null, ptr %fp)\n  br label %wloop\ndrain:\n  %rn2 = call i64 @read(i32 %c2p_r, ptr %ch, i64 1)\n  %got2 = icmp sgt i64 %rn2, 0\n  br i1 %got2, label %echo_l2, label %finish\necho_l2:\n  %ew2 = call i64 @write(i32 1, ptr %ch, i64 1)\n  br label %drain\nfinish:\n  %cl2 = call i32 @close(i32 %c2p_r)\n  %exited = icmp eq i32 %lo, 0\n  br i1 %exited, label %ret_ec, label %ret_sg\nret_ec:\n  %ec0 = lshr i32 %sv, 8\n  %ec = and i32 %ec0, 255\n  ret i32 %ec\nret_sg:\n  %rs = add i32 %lo, 128\n  ret i32 %rs\n}\n"
+        std.sys.Fs.write(tracer_ll.clone(), std.bytes.of_str(tracer_ir))?
+        let c_lt = run_cmd(clang_bin.clone(), ["-x", "ir", "-O2", tracer_ll, "-o", tracer_bin.clone()], tmp, 60)
+        if c_lt.timed_out || c_lt.launch_err || c_lt.exit_code != 0 {
+            std.sys.Stdio.eprintln("redteam: failed compiling late_tracer\n${c_lt.stderr}")
+            rm_rf(tmp)
+            return 1
+        }
+
+        let isas: Vec<str> = ["reg", "stack"]
+        for isa_m in isas {
+            let l_out = path_join(tmp, "late_${isa_m}.ll")
+            let l_full = path_join(tmp, "late_${isa_m}_full.ll")
+            let l_bin = path_join(tmp, "late_${isa_m}_bin")
+            let r_lir = run_cmd(curdle, ["ir", late_in.clone(), "--preset", "hardened", "--anti-debug", "--vm", "vm_step", "--vm-isa", isa_m.clone(), "--seed", seed.clone(), "-o", l_out.clone()], tmp, 60)
+            if r_lir.timed_out || r_lir.launch_err || r_lir.exit_code != 0 {
+                std.sys.Stdio.eprintln("redteam: curdle ir failed on late-attach probe (${isa_m})\n${r_lir.stderr}")
+                rm_rf(tmp)
+                return 1
+            }
+            let l_txt = std.sys.Fs.read_text(l_out) catch { _ => "" }
+            std.sys.Fs.write(l_full.clone(), std.bytes.of_str("${l_txt}${late_drv}"))?
+            let c_lb = run_cmd(clang_bin.clone(), ["-x", "ir", "-O2", l_full, "-o", l_bin.clone()], tmp, 60)
+            if c_lb.timed_out || c_lb.launch_err || c_lb.exit_code != 0 {
+                std.sys.Stdio.eprintln("redteam: failed compiling late-attach binary (${isa_m})\n${c_lb.stderr}")
+                rm_rf(tmp)
+                return 1
+            }
+            let r_ctrl = run_cmd(tracer_bin.clone(), ["0", l_bin.clone()], tmp, 10)
+            if r_ctrl.timed_out || r_ctrl.launch_err || r_ctrl.exit_code != 0 || !r_ctrl.stdout.contains("CLEAN1=OK") || !r_ctrl.stdout.contains("CLEAN2=OK") {
+                std.sys.Stdio.eprintln("redteam: LATE-ATTACH CONTROL FAILED (${isa_m}) exit=${r_ctrl.exit_code} out='${r_ctrl.stdout}'")
+                rm_rf(tmp)
+                return 1
+            }
+            let r_att = run_cmd(tracer_bin.clone(), ["1", l_bin], tmp, 10)
+            if r_att.launch_err || r_att.exit_code == 125 || r_att.exit_code == 127 {
+                std.sys.Stdio.eprintln("redteam: late_tracer failed to attach (${isa_m}) exit=${r_att.exit_code}")
+                rm_rf(tmp)
+                return 1
+            }
+            if !r_att.stdout.contains("CLEAN1=OK") {
+                std.sys.Stdio.eprintln("redteam: late-attach probe (${isa_m}) failed before attach (out='${r_att.stdout}')")
+                rm_rf(tmp)
+                return 1
+            }
+            if !r_att.timed_out && r_att.exit_code == 0 && r_att.stdout.contains("CLEAN2=OK") {
+                std.sys.Stdio.eprintln("redteam: LATE-ATTACH ANTI-DEBUG FAILED (${isa_m}) — post-startup PTRACE_ATTACH escaped undetected")
+                rm_rf(tmp)
+                return 1
+            }
+        }
+        late_ad_status = "caught-live(reg+stack)"
+    }
+
+    rm_rf(tmp)
+    std.sys.Stdio.write_out("redteam: PASS (multishard_vm=ok(ae=${ae_copies_found}+explain), curdle_x_5pt_tamper=${flips_caught}/5(${cx_sz}B), o3_novol_leaks=0/5, wb_sbox_o3=${wb_sbox_o3}/${wb_sinv_o3}, indbr_o3=reg:${reg_indbr_o3}+stk:${stk_indbr_o3}, vm_2000calls_ms=${vm_2000_ms}, late_attach_ad=${late_ad_status})\n")?
+    0
+}
