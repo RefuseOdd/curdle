@@ -349,7 +349,13 @@ priv fn format_rtk_globals_and_ctor(
     out.push("  %ok = load i64, ptr %okp, align 8")
     out.push("  %om = xor i64 %k6, %ok")
     out.push("  %ctrl = xor i64 %op_enc, %om")
-    out.push("  %op = and i64 %ctrl, 7")
+    out.push("  %c_16 = lshr i64 %ctrl, 16")
+    out.push("  %c_32 = lshr i64 %ctrl, 32")
+    out.push("  %c_48 = lshr i64 %ctrl, 48")
+    out.push("  %c_m0 = xor i64 %ctrl, %c_16")
+    out.push("  %c_m1 = xor i64 %c_m0, %c_32")
+    out.push("  %c_m2 = xor i64 %c_m1, %c_48")
+    out.push("  %op = and i64 %c_m2, 7")
     out.push("  %mp = getelementptr inbounds [1296 x i8], ptr ${wbt_sym}, i64 0, i64 1280")
     out.push("  %m32 = load i32, ptr %mp, align 16")
     out.push("  %m64 = zext i32 %m32 to i64")
@@ -688,7 +694,8 @@ priv fn emit_wb_eval_call(
 ) {
     let wb_op_key = derive_u64_mask(seed, "wb:opk", 4)
     let site_nonce = derive_u64_mask(seed, "wb:site:${fn_name}", uid)
-    let plain_ctrl = (site_nonce & 0xfffffffffffffff8) | (op_code & 7)
+    let fold = ((site_nonce >> 16) ^ (site_nonce >> 32) ^ (site_nonce >> 48)) & 7
+    let plain_ctrl = (site_nonce & 0xfffffffffffffff8) | ((op_code ^ fold) & 7)
     let op_enc_val = plain_ctrl ^ (rtk.vals[6] ^ wb_op_key)
     let wb_sym = "@_curdle_wb_eval_${rtk.tag}"
     if ty == "i32" {
@@ -1428,7 +1435,7 @@ priv fn apply_mba_and_const_hiding(
                         let pat = " ${ov_regs[oi]}, 0"
                         if rhs.ends_with(pat) {
                             let v0 = derive_u64_mask(seed, fn_name, uid + 0x4d42) % 8
-                            let force_wb = mba_count - before_mba >= 10 && fn_wb_calls == 0 && block_wb_calls == 0
+                            let force_wb = mba_count - before_mba >= 9 && fn_wb_calls == 0 && block_wb_calls == 0
                             let variant = if (v0 == 7 || force_wb) && block_wb_calls == 0 {
                                 block_wb_calls += 1
                                 fn_wb_calls += 1
@@ -1479,7 +1486,7 @@ priv fn apply_mba_and_const_hiding(
                             let mod_n: u64 = if op_kind == 5 { 2 } else if op_kind >= 3 { 5 } else { 7 }
                             let v0 = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
                             let sub_v = derive_u64_mask(seed, fn_name, uid + 0x4650) % 4
-                            let force_wb = mba_count - before_mba >= 10 && fn_wb_calls == 0 && block_wb_calls == 0
+                            let force_wb = mba_count - before_mba >= 9 && fn_wb_calls == 0 && block_wb_calls == 0
                             let variant = if op_kind == 5 && (v0 == 1 || force_wb) {
                                 if (sub_v >= 2 || force_wb) && block_wb_calls == 0 {
                                     block_wb_calls += 1

@@ -36,6 +36,14 @@ priv fn extract_ir_fn_body(ir: str, fn_marker: str) -> str {
     std.text.join(out, "\n")
 }
 
+priv fn is_valid_i64_token(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let _ = std.text.parse_i64(s) catch { _ => return false }
+    true
+}
+
 priv fn extract_kv_token(s: str, key: str) -> str {
     let p = s.find(key) catch { NotFound => return "" }
     let start = p + key.len()
@@ -416,7 +424,7 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
     let wb_stub = extract_kv_token(r_stub.stdout, "wb=")
     let reg_stub = extract_kv_token(r_stub.stdout, "reg=")
     let stk_stub = extract_kv_token(r_stub.stdout, "stk=")
-    if wb_nat.is_empty() || reg_nat.is_empty() || stk_nat.is_empty() || wb_stub == wb_nat || reg_stub == reg_nat || stk_stub == stk_nat {
+    if !is_valid_i64_token(wb_nat) || !is_valid_i64_token(reg_nat) || !is_valid_i64_token(stk_nat) || !is_valid_i64_token(wb_stub) || !is_valid_i64_token(reg_stub) || !is_valid_i64_token(stk_stub) || wb_stub == wb_nat || reg_stub == reg_nat || stk_stub == stk_nat {
         std.sys.Stdio.eprintln("redteam: WHITE-BOX OUTPUT DEPENDENCE FAILED — nat='${r_nat.stdout.trim()}' stub='${r_stub.stdout.trim()}'")
         rm_rf(tmp)
         return 1
