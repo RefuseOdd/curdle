@@ -356,7 +356,6 @@ priv fn flatten_ir_function_with_section(
         && !line_contains_word_outside_quotes(header, "comdat")
         && !line_contains_word_outside_quotes(header, "available_externally")
     let use_indbr_relays = can_indbr && bb_labels.len() > 12
-    let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
 
     let rtk = make_rtk_table(seed)
     let state_ids: Vec<u64> = []
@@ -416,7 +415,7 @@ priv fn flatten_ir_function_with_section(
         cffht_sym = "@_curdle_cffht_${cff_tag}"
         init_sym = "@_curdle_cff_init_${cff_tag}"
         extra_lines.push("${cffht_sym} = internal global [${tbl_len} x i64] zeroinitializer, align 8")
-        extra_lines.push("define internal void ${init_sym}() noinline cold${sec_part} {")
+        extra_lines.push("define internal void ${init_sym}() noinline cold {")
         extra_lines.push("entry:")
         emit_cff_hidden_i64_b1(mut extra_lines, "%cht_k", cht_k, seed, fn_name, 2, "ci_k", rtk)
         emit_cff_hidden_i64_b1(mut extra_lines, "%cht_s", cht_s, seed, fn_name, 3, "ci_s", rtk)
@@ -975,5 +974,5 @@ test "flatten_ir_function uses 4 round-robin indirectbr relays for >12-block fun
     assert joined.contains("indirectbr ptr ")
     assert !joined.contains("switch i32 %curdle_st")
     assert !joined.contains("section \"curdle_x\"")
-    assert extra_joined.contains("section \"curdle_x\"")
+    assert !extra_joined.contains("section \"curdle_x\"")
 }

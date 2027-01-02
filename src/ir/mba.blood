@@ -166,8 +166,20 @@ priv fn format_rtk_globals_and_ctor(
         let salt_b1 = derive_u64_mask(seed, "txs:b1", 1) | 1
         let exp_b1 = text_seal_expected_token_variant(seed, 0, salt_b1)
         let tv0 = text_verify_sym_variant(text_verify_sym, 0)
-        out.push("  %tx_r = call fastcc i64 ${tv0}(i64 ${salt_b1.to_i64()})")
-        out.push("  %tx_diff = xor i64 %tx_r, ${exp_b1.to_i64()}")
+        let salt_b1b = derive_u64_mask(seed, "txs:b1b", 4) | 1
+        let exp_b1b = text_seal_expected_token_variant(seed, 1, salt_b1b)
+        let tv1 = text_verify_sym_variant(text_verify_sym, 1)
+        let salt_b1c = derive_u64_mask(seed, "txs:b1c", 5) | 1
+        let exp_b1c = text_seal_expected_token_variant(seed, 2, salt_b1c)
+        let tv2 = text_verify_sym_variant(text_verify_sym, 2)
+        out.push("  %tx_r0 = call fastcc i64 ${tv0}(i64 ${salt_b1.to_i64()})")
+        out.push("  %tx_d0 = xor i64 %tx_r0, ${exp_b1.to_i64()}")
+        out.push("  %tx_r1 = call fastcc i64 ${tv1}(i64 ${salt_b1b.to_i64()})")
+        out.push("  %tx_d1 = xor i64 %tx_r1, ${exp_b1b.to_i64()}")
+        out.push("  %tx_r2 = call fastcc i64 ${tv2}(i64 ${salt_b1c.to_i64()})")
+        out.push("  %tx_d2 = xor i64 %tx_r2, ${exp_b1c.to_i64()}")
+        out.push("  %tx_d01 = or i64 %tx_d0, %tx_d1")
+        out.push("  %tx_diff = or i64 %tx_d01, %tx_d2")
     } else {
         out.push("  %tx_diff = add i64 0, 0")
     }
