@@ -274,13 +274,14 @@ priv fn emit_vm_superop_handlers(
             let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
             wb_seq += 1
             let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, suid, ev_idx, sim_mba[sim_i], rtk)
-            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, "%s${oid}_ioa", "%s${oid}_iob", "%s${oid}_ior", "s${oid}_io")
+            let weyl = derive_u64_mask(seed, "vmw:${fn_name}", suid) | 1
+            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%s${oid}_ioa", "%s${oid}_iob", "%s${oid}_ior", "s${oid}_io")
             emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%s${oid}_src", "%s${oid}_ioa", "%s${oid}_va", "s${oid}_l")
             out.push("  %s${oid}_cr = load i64, ptr %vm_w2, align 8")
             out.push("  %s${oid}_crk0 = xor i64 %vm_om2, %s${oid}_iob")
             out.push("  %s${oid}_crk = add i64 %s${oid}_crk0, %vm_zp")
             out.push("  %s${oid}_cb = xor i64 %s${oid}_cr, %s${oid}_crk")
-            emit_wb_eval_vm_encoded(mut out, "%s${oid}_r", "%s${oid}_va", "%s${oid}_cb", op_enc, ev_idx, suid, "%s${oid}_io_k2", rtk)
+            emit_wb_eval_vm_encoded(mut out, "%s${oid}_r", "%s${oid}_va", "%s${oid}_cb", op_enc, ev_idx, suid, "%s${oid}_io_k2", "%s${oid}_io_dyn", "%s${oid}_io_dm", rtk)
             emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%s${oid}_dst", "%s${oid}_r", "%s${oid}_ior", "s${oid}_s")
         } else {
             emit_vm_load_op(mut out, "%s${oid}_c", 2)
@@ -360,10 +361,11 @@ priv fn emit_vm_superop_handlers(
             let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
             wb_seq += 1
             let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, suid, ev_idx, s59_ops[s59_i], rtk)
-            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, "%s59_${s59_i}_ioa", "%s59_${s59_i}_iob", "%s59_${s59_i}_ior", "s59_${s59_i}_io")
+            let weyl = derive_u64_mask(seed, "vmw:${fn_name}", suid) | 1
+            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%s59_${s59_i}_ioa", "%s59_${s59_i}_iob", "%s59_${s59_i}_ior", "s59_${s59_i}_io")
             emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%s59_ra", "%s59_${s59_i}_ioa", "%s59_${s59_i}_va", "s59_${s59_i}_la")
             emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%s59_rb", "%s59_${s59_i}_iob", "%s59_${s59_i}_vb", "s59_${s59_i}_lb")
-            emit_wb_eval_vm_encoded(mut out, "%s59_r${s59_i}", "%s59_${s59_i}_va", "%s59_${s59_i}_vb", op_enc, ev_idx, suid, "%s59_${s59_i}_io_k2", rtk)
+            emit_wb_eval_vm_encoded(mut out, "%s59_r${s59_i}", "%s59_${s59_i}_va", "%s59_${s59_i}_vb", op_enc, ev_idx, suid, "%s59_${s59_i}_io_k2", "%s59_${s59_i}_io_dyn", "%s59_${s59_i}_io_dm", rtk)
             emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%s59_dst", "%s59_r${s59_i}", "%s59_${s59_i}_ior", "s59_${s59_i}_sr")
             emit_vm_slot_store_rekey(mut out, "%vm_locs", n_locs, "%s59_loc", "%s59_r${s59_i}", "%s59_${s59_i}_ior", "s59_${s59_i}_sl")
         } else {
@@ -402,10 +404,11 @@ priv fn emit_vm_superop_handlers(
             let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
             wb_seq += 1
             let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, suid, ev_idx, s59_ops[s60_i], rtk)
-            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, "%s60_${s60_i}_ioa", "%s60_${s60_i}_iob", "%s60_${s60_i}_ior", "s60_${s60_i}_io")
+            let weyl = derive_u64_mask(seed, "vmw:${fn_name}", suid) | 1
+            emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%s60_${s60_i}_ioa", "%s60_${s60_i}_iob", "%s60_${s60_i}_ior", "s60_${s60_i}_io")
             emit_vm_slot_load_rekey(mut out, "%vm_locs", n_locs, "%s60_loc", "%s60_${s60_i}_ioa", "%s60_${s60_i}_va", "s60_${s60_i}_la")
             emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%s60_rb", "%s60_${s60_i}_iob", "%s60_${s60_i}_vb", "s60_${s60_i}_lb")
-            emit_wb_eval_vm_encoded(mut out, "%s60_r${s60_i}", "%s60_${s60_i}_va", "%s60_${s60_i}_vb", op_enc, ev_idx, suid, "%s60_${s60_i}_io_k2", rtk)
+            emit_wb_eval_vm_encoded(mut out, "%s60_r${s60_i}", "%s60_${s60_i}_va", "%s60_${s60_i}_vb", op_enc, ev_idx, suid, "%s60_${s60_i}_io_k2", "%s60_${s60_i}_io_dyn", "%s60_${s60_i}_io_dm", rtk)
             emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%s60_dst", "%s60_r${s60_i}", "%s60_${s60_i}_ior", "s60_${s60_i}_sr")
         } else {
             emit_vm_slot_load(mut out, "%vm_locs", n_locs, "%s60_loc", "%s60_${s60_i}_va", "s60_${s60_i}_la")

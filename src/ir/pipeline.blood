@@ -713,6 +713,9 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
         for rl in rtk_lines {
             final_lines.push(rl.clone())
         }
+        if ir_find_sym_line(final_lines, "llvm.readcyclecounter") is .None {
+            final_lines.push("declare i64 @llvm.readcyclecounter()")
+        }
         let ctor_entry = "{ i32, ptr, ptr } { i32 101, ptr ${ctor_sym}, ptr null }"
         let merged_ctor = false
         let ci: u64 = 0
@@ -1677,7 +1680,11 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     assert res_v10.ir.contains("ev1_done:")
     assert res_v10.ir.contains("e2_ar:")
     assert res_v10.ir.contains("%wb_zp = xor i64 %zp0, %kv2")
-    assert res_v10.ir.contains("%sa0 = xor i64 %c_mix, %kv")
+    assert res_v10.ir.contains("%sa_st = xor i64 %c_mix, %kv")
+    assert res_v10.ir.contains("%sa0 = xor i64 %sa_st, %dm")
+    assert res_v10.ir.contains("@_curdle_ent_")
+    assert res_v10.ir.contains("@_curdle_wb_rekey_")
+    assert res_v10.ir.contains("declare i64 @llvm.readcyclecounter()")
     assert res_v10.ir.contains("%ok_raw = xor i64 %ok_m, %kv1")
     assert !res_v10.ir.contains("%a_raw =")
     assert !res_v10.ir.contains("%a_hi = xor")
@@ -1691,6 +1698,11 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     cfg_ten.preset = .Hardened
     let res_ten = obfuscate_llvm_ir(cfg_ten, "0000000000000005", ir_ten_adds)
     assert res_ten.ir.contains("call fastcc i64 @_curdle_wb_eval")
+    let ir_chain = "define i64 @blood$$app_app.chain3$$1(i64 %a, i64 %b, i64 %c, i64 %d) {\nentry:\n  %x0 = add i64 %a, %b\n  %x1 = xor i64 %x0, %c\n  %x2 = sub i64 %x1, %d\n  %x3 = add i64 %x2, %a\n  %x4 = xor i64 %x3, %b\n  %x5 = sub i64 %x4, %c\n  %x6 = add i64 %x5, %d\n  %x7 = xor i64 %x6, %a\n  %x8 = sub i64 %x7, %b\n  %x9 = add i64 %x8, %c\n  %x10 = xor i64 %x9, %d\n  ret i64 %x10\n}\n"
+    let res_ch = obfuscate_llvm_ir(cfg_ten, "0000000000000005", ir_chain)
+    assert res_ch.ir.contains("%curdle_wbzp = xor i64 %curdle_zp0, %curdle_zpk2")
+    assert res_ch.ir.contains("%curdle_crka_")
+    assert res_ch.ir.contains("%curdle_dyn_p = alloca i64, align 8")
     let ir_ten_ov = "declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\ndefine i64 @blood$$app_app.ten_ov$$1(i64 %a, i64 %b) {\nentry:\n  %p0 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)\n  %x0 = extractvalue { i64, i1 } %p0, 0\n  %p1 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x0, i64 %b)\n  %x1 = extractvalue { i64, i1 } %p1, 0\n  %p2 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x1, i64 %a)\n  %x2 = extractvalue { i64, i1 } %p2, 0\n  %p3 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x2, i64 %b)\n  %x3 = extractvalue { i64, i1 } %p3, 0\n  %p4 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x3, i64 %a)\n  %x4 = extractvalue { i64, i1 } %p4, 0\n  %p5 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x4, i64 %b)\n  %x5 = extractvalue { i64, i1 } %p5, 0\n  %p6 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x5, i64 %a)\n  %x6 = extractvalue { i64, i1 } %p6, 0\n  %p7 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x6, i64 %b)\n  %x7 = extractvalue { i64, i1 } %p7, 0\n  %p8 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x7, i64 %a)\n  %x8 = extractvalue { i64, i1 } %p8, 0\n  %p9 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %x8, i64 %b)\n  %x9 = extractvalue { i64, i1 } %p9, 0\n  ret i64 %x9\n}\n"
     let ov_i: u64 = 0
     while ov_i < 16 {
