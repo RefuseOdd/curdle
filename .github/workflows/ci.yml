@@ -5,44 +5,132 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  verify-linux:
+  linux-verify-core:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Clang and LLD
+      - name: Ensure Clang and LLD
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+          fi
 
       - name: Install pinned Blood
         uses: ./.github/actions/install-blood
 
-      - name: Check and test Curdle
+      - name: Check, test, build, and verify standard + hardened (Linux)
         run: |
+          set -euo pipefail
           blood --version
           blood check
           blood test
-
-      - name: Build Curdle and harness, and run hardened self-obfuscation gate
-        run: |
           blood build --release -o curdle
-          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
           ./curdle verify --preset standard -- --help
           ./curdle verify --preset hardened -- --help
+
+  linux-verify-rename:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure Clang and LLD
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+          fi
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build and verify hardened --rename-pub (Linux)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle
           ./curdle verify --preset hardened --rename-pub -- --help
+
+  linux-build-inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure Clang and LLD
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+          fi
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build hardened --rename-pub and inspect (Linux)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle
           ./curdle build --preset hardened --rename-pub -o curdle-hardened
           ./curdle inspect curdle-hardened --max-paths 4 --max-markers 4 --json > /dev/null
 
-      - name: Run Blood compatibility, differential fuzzer, benchmark, and audit suites (Linux)
+  linux-bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure Clang and LLD
         run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+          fi
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build and run benchmark budgets (Linux)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle
+          (cd tests/harness && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+
+  linux-suites:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure Clang and LLD
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+          fi
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Run compat, differential fuzzer, and 3-seed audit (Linux)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle
+          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 4 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-linux"
-          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed a1b2c3d4e5f60718
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed 0000000000000001
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed c0ffee1234567890
+          BLOOD_JOBS=2 ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed a1b2c3d4e5f60718 &
+          p1=$!
+          BLOOD_JOBS=2 ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed 0000000000000001 &
+          p2=$!
+          BLOOD_JOBS=2 ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed c0ffee1234567890 &
+          p3=$!
+          wait "$p1"
+          wait "$p2"
+          wait "$p3"
 
       - name: Upload fuzz failure fixtures (Linux)
         if: failure()
@@ -52,7 +140,7 @@ jobs:
           path: fuzz-failures-linux
           if-no-files-found: ignore
 
-  verify-windows:
+  windows-verify:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,14 +148,51 @@ jobs:
       - name: Install pinned Blood
         uses: ./.github/actions/install-blood
 
-      - name: Check, test, and build Curdle and harness (Windows)
+      - name: Check, test, build, and verify hardened (Windows)
         shell: pwsh
         run: |
           blood --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           blood test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood build --release -o curdle.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\curdle.exe verify --preset hardened -- --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  windows-bench:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build and run benchmark budgets (Windows)
+        shell: pwsh
+        run: |
+          blood build --release -o curdle.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location tests\harness
+          blood build --release -o "$env:GITHUB_WORKSPACE\curdle-harness.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          .\curdle-harness.exe bench --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  windows-suites:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Run compat, differential fuzzer, and 3-seed audit (Windows)
+        shell: pwsh
+        run: |
           blood build --release -o curdle.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location tests\harness
@@ -76,17 +201,9 @@ jobs:
           blood build --release -o "$env:GITHUB_WORKSPACE\curdle-harness.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
-          .\curdle.exe verify --preset hardened -- --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Run Blood compatibility, differential fuzzer, benchmark, and audit suites (Windows)
-        shell: pwsh
-        run: |
           .\curdle-harness.exe compat --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --seeds 2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\curdle-harness.exe fuzz --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --count 3 --curdle-seeds 2 --keep-failures "$env:GITHUB_WORKSPACE\fuzz-failures-windows"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\curdle-harness.exe bench --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --repo "$env:GITHUB_WORKSPACE" --check-budgets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\curdle-harness.exe audit --curdle "$env:GITHUB_WORKSPACE\curdle.exe" --seed a1b2c3d4e5f60718
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -103,7 +220,7 @@ jobs:
           path: fuzz-failures-windows
           if-no-files-found: ignore
 
-  verify-macos:
+  macos-verify:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -111,21 +228,54 @@ jobs:
       - name: Install pinned Blood
         uses: ./.github/actions/install-blood
 
-      - name: Check, test, and verify Curdle (macOS)
+      - name: Check, test, build, and verify hardened (macOS)
         run: |
           set -euo pipefail
           blood --version
           blood check
           blood test
           blood build --release -o curdle
-          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
           ./curdle verify --preset hardened -- --help
+
+  macos-bench:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Build and run benchmark budgets (macOS)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle
+          (cd tests/harness && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
+          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
+
+  macos-suites:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood
+        uses: ./.github/actions/install-blood
+
+      - name: Run compat, differential fuzzer, and 3-seed audit (macOS)
+        run: |
+          set -euo pipefail
+          blood build --release -o curdle
+          (cd tests/harness && blood check && blood build --release -o "$GITHUB_WORKSPACE/curdle-harness")
           ./curdle-harness compat --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --seeds 2
           ./curdle-harness fuzz --curdle "$GITHUB_WORKSPACE/curdle" --count 3 --curdle-seeds 2 --keep-failures "$GITHUB_WORKSPACE/fuzz-failures-macos"
-          ./curdle-harness bench --curdle "$GITHUB_WORKSPACE/curdle" --repo "$GITHUB_WORKSPACE" --check-budgets
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed a1b2c3d4e5f60718
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed 0000000000000001
-          ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed c0ffee1234567890
+          BLOOD_JOBS=1 ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed a1b2c3d4e5f60718 &
+          p1=$!
+          BLOOD_JOBS=1 ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed 0000000000000001 &
+          p2=$!
+          BLOOD_JOBS=1 ./curdle-harness audit --curdle "$GITHUB_WORKSPACE/curdle" --seed c0ffee1234567890 &
+          p3=$!
+          wait "$p1"
+          wait "$p2"
+          wait "$p3"
 
       - name: Upload fuzz failure fixtures (macOS)
         if: failure()
