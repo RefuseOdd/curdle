@@ -281,6 +281,88 @@ priv fn join_multiline_attr_groups(raw_lines: Vec<str>) -> Vec<str> {
     out
 }
 
+priv fn ir_available_externally_to_declare(header: str) -> Option<str> {
+    let t = strip_ir_line_comment(header).trim()
+    if !t.starts_with("define ") && !t.starts_with("define\t") {
+        return .None
+    }
+    let at_pos: u64 = 0
+    let found_at = false
+    let in_q = false
+    let i: u64 = 7
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == 34 {
+            in_q = !in_q
+        } else if !in_q && b == 64 {
+            at_pos = i
+            found_at = true
+            break
+        }
+        i += 1
+    }
+    if !found_at {
+        return .None
+    }
+    let before_at = t[7..at_pos]
+    if !line_contains_word_outside_quotes(before_at, "available_externally") {
+        return .None
+    }
+    let kw = "available_externally"
+    let kw_len = kw.len()
+    let clean_before = before_at.clone()
+    let bi: u64 = 0
+    let bq = false
+    while bi + kw_len <= before_at.len() {
+        let ch = before_at.byte(bi)
+        if ch == 34 {
+            bq = !bq
+            bi += 1
+            continue
+        }
+        if !bq && before_at[bi..(bi + kw_len)] == kw {
+            let left_ok = bi == 0 || !is_ir_ident_byte(before_at.byte(bi - 1))
+            let right_ok = bi + kw_len == before_at.len() || !is_ir_ident_byte(before_at.byte(bi + kw_len))
+            if left_ok && right_ok {
+                let end_i = bi + kw_len
+                while end_i < before_at.len() && (before_at.byte(end_i) == 32 || before_at.byte(end_i) == 9) {
+                    end_i += 1
+                }
+                clean_before = "${before_at[0..bi]}${before_at[end_i..before_at.len()]}"
+                break
+            }
+        }
+        bi += 1
+    }
+    let lp: u64 = 0
+    let found_lp = false
+    let q2 = false
+    let j = at_pos + 1
+    while j < t.len() {
+        let b = t.byte(j)
+        if b == 34 {
+            q2 = !q2
+        } else if !q2 && b == 40 {
+            lp = j
+            found_lp = true
+            break
+        }
+        j += 1
+    }
+    if !found_lp {
+        return .None
+    }
+    let .Some(rp) = vm_find_matching_paren(t, lp) else {
+        return .None
+    }
+    let prefix = clean_before.trim()
+    let sig_part = t[at_pos..(rp + 1)]
+    if prefix.is_empty() {
+        return .Some("declare ${sig_part}")
+    }
+    .Some("declare ${prefix} ${sig_part}")
+}
+
 pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let lines = join_multiline_attr_groups(ir.lines())
     let rename_list: Vec<SymbolEntry> = []
@@ -379,6 +461,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
     let target_arch = detect_ir_target_arch(cleaned_lines)
     let sec_attr = text_section_attr(target_os, cfg.seal_text)
     let text_verify_sym = if !sec_attr.is_empty() { "@_curdle_text_verify_${rtk_info.tag}" } else { "" }
+    let planned_ad_sym = if cfg.anti_debug && cfg.preset != .Noop { "@_curdle_ad_check_${rtk_info.tag}" } else { "" }
     let rt_group_ids = collect_attr_groups_with_token(cleaned_lines, "returns_twice")
     let icall_candidates: Vec<str> = if cfg.preset == .Hardened || !cfg.protect_functions.is_empty() {
         collect_icall_candidates(cleaned_lines, rt_group_ids)
@@ -434,11 +517,15 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                 if !fn_name.is_empty() {
                     let matched_pats = match_vm_targets(cfg, seed, orig_name)
                     if !matched_pats.is_empty() {
+                        if ir_available_externally_to_declare(line) is .Some(ae_decl) {
+                            final_lines.push(ae_decl)
+                            continue
+                        }
                         total_user += 1
                         if first_vm_fn.is_empty() {
                             first_vm_fn = fn_name.clone()
                         }
-                        let vres = virtualize_ir_function_with_isa_and_section(fn_name, matched_pats[0].clone(), move fn_block, seed, cfg.vm_isa, total_vm, first_vm_fn, sec_attr, text_verify_sym)
+                        let vres = virtualize_ir_function_with_isa_and_section(fn_name, matched_pats[0].clone(), move fn_block, seed, cfg.vm_isa, total_vm, first_vm_fn, sec_attr, text_verify_sym, planned_ad_sym)
                         if !vres.ok {
                             vm_err = vres.error
                             break
@@ -502,7 +589,7 @@ pub fn obfuscate_llvm_ir(cfg: CurdleConfig, seed: str, ir: str) -> IrObfResult {
                     let f_res = if is_rt {
                         make_skip_flatten(move fn_block, .SkippedOther)
                     } else {
-                        flatten_ir_function_with_section(fn_name, move fn_block, seed, sec_attr)
+                        flatten_ir_function(fn_name, move fn_block, seed)
                     }
                     let outcome = f_res.outcome
                     let f_lines = f_res.lines
@@ -1508,4 +1595,31 @@ test "vm clones alwaysinline attribute group without mutating sibling functions 
     }
     assert saw_reg_shard
     assert saw_stk_shard
+
+    let ir_v10 = "target triple = \"x86_64-unknown-linux-gnu\"\ndefine available_externally fastcc noundef i64 @blood$$app_app.ae_tgt$$1(i64 noundef %x) local_unnamed_addr #0 {\nentry:\n  %r = add i64 %x, 9\n  ret i64 %r\n}\ndefine internal fastcc i64 @blood$$app_app.live_vm$$2(i64 %x, i64 %y) {\nentry:\n  %a = add i64 %x, %y\n  %b = xor i64 %a, 42\n  ret i64 %b\n}\ndefine internal fastcc i64 @blood$$app_app.wb_mba$$3(i64 %x, i64 %y) {\nentry:\n  %a0 = add i64 %x, %y\n  %a1 = xor i64 %a0, %x\n  %a2 = sub i64 %a1, %y\n  %a3 = mul i64 %a2, %x\n  %a4 = add i64 %a3, %y\n  %a5 = xor i64 %a4, %a0\n  %a6 = sub i64 %a5, %a1\n  %a7 = add i64 %a6, %a2\n  %a8 = xor i64 %a7, %a3\n  %a9 = mul i64 %a8, %a4\n  %a10 = add i64 %a9, %a5\n  %a11 = sub i64 %a10, %a6\n  ret i64 %a11\n}\n"
+    let cfg_v10 = default_config()
+    cfg_v10.preset = .Hardened
+    cfg_v10.anti_debug = true
+    cfg_v10.seal_text = true
+    cfg_v10.vm_functions.push("ae_tgt")
+    cfg_v10.vm_functions.push("live_vm")
+    let res_v10 = obfuscate_llvm_ir(cfg_v10, "v0510-unit-seed", ir_v10)
+    assert res_v10.vm_error.is_empty()
+    assert res_v10.functions_virtualized == 1
+    assert res_v10.vm_matched.contains("live_vm")
+    assert !res_v10.vm_matched.contains("ae_tgt")
+    assert res_v10.ir.contains("declare fastcc noundef i64 @blood$$app_app.ae_tgt$$1(i64 noundef %x)")
+    assert !res_v10.ir.contains("define available_externally")
+    assert res_v10.ir.contains("@_curdle_sbox_")
+    assert res_v10.ir.contains("@_curdle_sinv_")
+    assert res_v10.ir.contains("@_curdle_sbe_")
+    assert res_v10.ir.contains("%curdle_sbp0_")
+    assert res_v10.ir.contains("load atomic i64, ptr @_curdle_ad_st_")
+    assert !res_v10.ir.contains("icmp eq i64 %st, 1")
+    assert res_v10.ir.contains("store atomic i64 2, ptr @_curdle_ad_st_")
+    assert res_v10.ir.contains("call fastcc i64 @_curdle_ad_check_")
+    let ad_v10_tag = make_rtk_table("v0510-unit-seed").tag
+    assert res_v10.ir.contains("call fastcc i64 @_curdle_text_verify_${ad_v10_tag}_v0(")
+    assert res_v10.ir.contains("call fastcc i64 @_curdle_text_verify_${ad_v10_tag}_v1(")
+    assert res_v10.ir.contains("call fastcc i64 @_curdle_text_verify_${ad_v10_tag}_v2(")
 }

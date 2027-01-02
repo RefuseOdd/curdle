@@ -3,7 +3,7 @@ namespace curdle_harness
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.is_empty() {
-        std.sys.Stdio.eprintln("usage: curdle-harness <compat|fuzz|bench|audit> [options]")
+        std.sys.Stdio.eprintln("usage: curdle-harness <compat|fuzz|bench|audit|redteam> [options]")
         return 1
     }
     let sub = args[0]
@@ -19,6 +19,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Cl
     if sub == "audit" {
         return cmd_audit(args)?
     }
-    std.sys.Stdio.eprintln("curdle-harness: unknown subcommand '${sub}' (expected compat, fuzz, bench, or audit)")
+    if sub == "redteam" {
+        return cmd_redteam(args)?
+    }
+    std.sys.Stdio.eprintln("curdle-harness: unknown subcommand '${sub}' (expected compat, fuzz, bench, audit, or redteam)")
     1
 }

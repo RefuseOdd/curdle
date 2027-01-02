@@ -525,7 +525,7 @@ priv fn emit_vm_cold_handlers(
 
 }
 
-priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_attr: str, text_verify_sym: str) -> VmResult {
+priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_attr: str, text_verify_sym: str, ad_check_sym: str) -> VmResult {
     let header = lowered.header
     let ret_ty = lowered.ret_ty
     let ret_field_tys = lowered.ret_field_tys
@@ -793,13 +793,19 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
     emit_vm_unmask_i64(mut out, "%vm_rm", reg_mask, seed, fn_name, 7, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_rms", reg_mask_stride, seed, fn_name, 8, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2a", rtk.vals2[vb2_0])
     emit_vm_unmask_i64(mut out, "%vm_htk_raw", ht_key_in, seed, fn_name, 9, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2a", rtk.vals2[vb2_0])
+    if !ad_check_sym.is_empty() {
+        out.push("  %vm_add0 = call fastcc i64 ${ad_check_sym}()")
+    } else {
+        out.push("  %vm_add0 = add i64 0, 0")
+    }
     if !text_verify_sym.is_empty() {
         let tv_ent = text_verify_sym_variant(text_verify_sym, v_ent)
         out.push("  %vm_txd0 = call fastcc i64 ${tv_ent}(i64 ${tx_salt_ent.to_i64()})")
-        out.push("  %vm_htk = xor i64 %vm_htk_raw, %vm_txd0")
+        out.push("  %vm_htk0 = xor i64 %vm_htk_raw, %vm_txd0")
+        out.push("  %vm_htk = xor i64 %vm_htk0, %vm_add0")
     } else {
         out.push("  %vm_txd0 = add i64 0, 0")
-        out.push("  %vm_htk = add i64 %vm_htk_raw, 0")
+        out.push("  %vm_htk = xor i64 %vm_htk_raw, %vm_add0")
     }
     emit_vm_unmask_i64(mut out, "%vm_hts", ht_stride, seed, fn_name, 10, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_dm", k_dm, seed, fn_name, 11, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
@@ -822,7 +828,8 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
     } else {
         out.push("  %vm_rk0_p = xor i64 %vm_rk0m, %vm_chk1")
     }
-    out.push("  %vm_rk0 = xor i64 %vm_rk0_p, %vm_txd0")
+    out.push("  %vm_rk0_t = xor i64 %vm_rk0_p, %vm_txd0")
+    out.push("  %vm_rk0 = xor i64 %vm_rk0_t, %vm_add0")
     out.push("  store i64 %vm_rk0, ptr %vm_rk, align 8")
 
     let reg_cur: u64 = 0
@@ -1163,6 +1170,7 @@ pub fn virtualize_ir_function_with_isa_and_section(
     auto_anchor: str,
     sec_attr: str,
     text_verify_sym: str,
+    ad_check_sym: str,
 ) -> VmResult {
     let lowered = lower_ir_to_vm(orig_name, fn_lines)
     if !lowered.ok {
@@ -1184,9 +1192,9 @@ pub fn virtualize_ir_function_with_isa_and_section(
         .Auto => ((vm_derive_u64(seed, anchor, "isa0") ^ vm_idx) & 1) == 1,
     }
     if use_stack {
-        return emit_stack_vm_interpreter(fn_name, lowered, seed, sec_attr, text_verify_sym)
+        return emit_stack_vm_interpreter(fn_name, lowered, seed, sec_attr, text_verify_sym, ad_check_sym)
     }
-    emit_vm_interpreter(fn_name, lowered, seed, sec_attr, text_verify_sym)
+    emit_vm_interpreter(fn_name, lowered, seed, sec_attr, text_verify_sym, ad_check_sym)
 }
 
 pub fn virtualize_ir_function_with_isa(
@@ -1198,7 +1206,7 @@ pub fn virtualize_ir_function_with_isa(
     vm_idx: u64,
     auto_anchor: str,
 ) -> VmResult {
-    virtualize_ir_function_with_isa_and_section(fn_name, orig_name, move fn_lines, seed, isa, vm_idx, auto_anchor, "", "")
+    virtualize_ir_function_with_isa_and_section(fn_name, orig_name, move fn_lines, seed, isa, vm_idx, auto_anchor, "", "", "")
 }
 
 pub fn virtualize_ir_function(
@@ -1251,7 +1259,8 @@ test "virtualizes integer function with direct-threaded dispatch, superoperators
     assert !joined.contains("vm_loop:")
     assert joined.contains("%vm_rk = alloca i64, align 8")
     assert joined.contains("%vm_rk0_p = xor i64 %vm_rk0m, %vm_chk")
-    assert joined.contains("%vm_rk0 = xor i64 %vm_rk0_p, %vm_txd0")
+    assert joined.contains("%vm_rk0_t = xor i64 %vm_rk0_p, %vm_txd0")
+    assert joined.contains("%vm_rk0 = xor i64 %vm_rk0_t, %vm_add0")
     assert joined.contains("%br_mk = mul i64 %br_m1, %vm_kx")
     assert joined.contains("vm_add_alt:")
     assert joined.contains("vm_mul_alt:")

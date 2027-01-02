@@ -818,7 +818,7 @@ priv fn emit_svm_cold_handlers(
 
 }
 
-priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_attr: str, text_verify_sym: str) -> VmResult {
+priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_attr: str, text_verify_sym: str, ad_check_sym: str) -> VmResult {
     let header = lowered.header
     let ret_ty = lowered.ret_ty
     let ret_field_tys = lowered.ret_field_tys
@@ -1078,13 +1078,19 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
     emit_vm_unmask_i64(mut out, "%svm_rm", reg_mask, seed, fn_name, 7, "%svm_kb1b", rtk.vals[vb1_1], "%svm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%svm_rms", reg_mask_stride, seed, fn_name, 8, "%svm_kb1a", rtk.vals[vb1_0], "%svm_kb2a", rtk.vals2[vb2_0])
     emit_vm_unmask_i64(mut out, "%svm_htk_raw", ht_key_in, seed, fn_name, 9, "%svm_kb1b", rtk.vals[vb1_1], "%svm_kb2a", rtk.vals2[vb2_0])
+    if !ad_check_sym.is_empty() {
+        out.push("  %svm_add0 = call fastcc i64 ${ad_check_sym}()")
+    } else {
+        out.push("  %svm_add0 = add i64 0, 0")
+    }
     if !text_verify_sym.is_empty() {
         let tv_ent = text_verify_sym_variant(text_verify_sym, v_ent)
         out.push("  %svm_txd0 = call fastcc i64 ${tv_ent}(i64 ${tx_salt_ent.to_i64()})")
-        out.push("  %svm_htk = xor i64 %svm_htk_raw, %svm_txd0")
+        out.push("  %svm_htk0 = xor i64 %svm_htk_raw, %svm_txd0")
+        out.push("  %svm_htk = xor i64 %svm_htk0, %svm_add0")
     } else {
         out.push("  %svm_txd0 = add i64 0, 0")
-        out.push("  %svm_htk = add i64 %svm_htk_raw, 0")
+        out.push("  %svm_htk = xor i64 %svm_htk_raw, %svm_add0")
     }
     emit_vm_unmask_i64(mut out, "%svm_hts", ht_stride, seed, fn_name, 10, "%svm_kb1a", rtk.vals[vb1_0], "%svm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%svm_dm", k_dm, seed, fn_name, 11, "%svm_kb1b", rtk.vals[vb1_1], "%svm_kb2b", rtk.vals2[vb2_1])
@@ -1109,7 +1115,8 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
     } else {
         out.push("  %svm_rk0_p = xor i64 %svm_rk0m, %svm_chk1")
     }
-    out.push("  %svm_rk0 = xor i64 %svm_rk0_p, %svm_txd0")
+    out.push("  %svm_rk0_t = xor i64 %svm_rk0_p, %svm_txd0")
+    out.push("  %svm_rk0 = xor i64 %svm_rk0_t, %svm_add0")
     out.push("  store i64 %svm_rk0, ptr %svm_rk, align 8")
 
     let reg_cur: u64 = 0
