@@ -13,10 +13,11 @@ priv fn emit_vm_wb_direct_bin(
 ) {
     let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
     let (op_enc, da, db, dr) = wb_site_params(seed, fn_name, uid, ev_idx, op_k, rtk)
-    emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, "%${pfx}_ioa", "%${pfx}_iob", "%${pfx}_ior", "${pfx}_io")
+    let weyl = derive_u64_mask(seed, "vmw:${fn_name}", uid) | 1
+    emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, "%curdle_dyn_p", "%${pfx}_ioa", "%${pfx}_iob", "%${pfx}_ior", "${pfx}_io")
     emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w2", "%${pfx}_ioa", "%${pfx}_va", "${pfx}_la")
     emit_vm_slot_load_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w3", "%${pfx}_iob", "%${pfx}_vb", "${pfx}_lb")
-    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_enc, ev_idx, uid, "%${pfx}_io_k2", rtk)
+    emit_wb_eval_vm_encoded(mut out, "%${pfx}_r", "%${pfx}_va", "%${pfx}_vb", op_enc, ev_idx, uid, "%${pfx}_io_k2", "%${pfx}_io_dyn", "%${pfx}_io_dm", rtk)
     emit_vm_slot_store_rekey(mut out, "%vm_regs", n_regs, "%${pfx}_w1", "%${pfx}_r", "%${pfx}_ior", "${pfx}_sd")
 }
 
@@ -778,7 +779,7 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
         out.push("  %vm_sa_${sai} = alloca ${sa.ty}${al_part}")
         sai += 1
     }
-    let ent_tpl = "  %vm_regs = alloca [~NR x i64], align 8\n  %vm_locs = alloca [~NL x i64], align 8\n  %vm_pc = alloca i64, align 8\n  %vm_rk = alloca i64, align 8\n  %vm_w1 = alloca i64, align 8\n  %vm_w2 = alloca i64, align 8\n  %vm_w3 = alloca i64, align 8\n  %vm_ret = alloca i64, align 8\n  %vm_ifcnt = alloca i64, align 8\n  store i64 0, ptr %vm_pc, align 8\n  store i64 0, ptr %vm_w1, align 8\n  store i64 0, ptr %vm_w2, align 8\n  store i64 0, ptr %vm_w3, align 8\n  store i64 0, ptr %vm_ret, align 8\n  store i64 0, ptr %vm_ifcnt, align 8\n  %vm_rdy = load atomic i8, ptr @_curdle_rtk2_ready_~RT acquire, align 1\n  %vm_need = icmp ne i8 %vm_rdy, 2\n  br i1 %vm_need, label %vm_lazy_init, label %vm_ready\nvm_lazy_init:\n  call void @_curdle_rtk2_init_~RT()\n  br label %vm_ready\nvm_ready:"
+    let ent_tpl = "  %vm_regs = alloca [~NR x i64], align 8\n  %vm_locs = alloca [~NL x i64], align 8\n  %vm_pc = alloca i64, align 8\n  %vm_rk = alloca i64, align 8\n  %vm_w1 = alloca i64, align 8\n  %vm_w2 = alloca i64, align 8\n  %vm_w3 = alloca i64, align 8\n  %vm_ret = alloca i64, align 8\n  %vm_ifcnt = alloca i64, align 8\n  %curdle_dyn_p = alloca i64, align 8\n  store i64 0, ptr %vm_pc, align 8\n  store i64 0, ptr %vm_w1, align 8\n  store i64 0, ptr %vm_w2, align 8\n  store i64 0, ptr %vm_w3, align 8\n  store i64 0, ptr %vm_ret, align 8\n  store i64 0, ptr %vm_ifcnt, align 8\n  %vm_rdy = load atomic i8, ptr @_curdle_rtk2_ready_~RT acquire, align 1\n  %vm_need = icmp ne i8 %vm_rdy, 2\n  br i1 %vm_need, label %vm_lazy_init, label %vm_ready\nvm_lazy_init:\n  call void @_curdle_rtk2_init_~RT()\n  br label %vm_ready\nvm_ready:"
     vm_push_lines(mut out, ent_tpl.replace("~NR", "${n_regs}").replace("~NL", "${n_locs}").replace("~RT", rtk.tag))
 
     let if_idx0 = if num_words > 0 { vm_derive_u64(seed, fn_name, "ifw0") % num_words } else { 0 }
@@ -809,9 +810,38 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
     let tx_exp_ent = text_seal_expected_token_variant(seed, v_ent, tx_salt_ent)
     let rk0_in = if !text_verify_sym.is_empty() { rk0_masked ^ tx_exp_ent } else { rk0_masked }
     let ht_key_in = if !text_verify_sym.is_empty() { ht_key ^ tx_exp_ent } else { ht_key }
+    out.push("  %vm_ent_v = load i64, ptr @_curdle_ent_${rtk.tag}, align 8")
+    out.push("  %vm_tsc_v = call i64 @llvm.readcyclecounter()")
+    out.push("  %vm_stk_v = ptrtoint ptr %curdle_dyn_p to i64")
+    out.push("  %vm_d0a = xor i64 %vm_ent_v, %vm_tsc_v")
+    out.push("  %vm_d0b = xor i64 %vm_d0a, %vm_stk_v")
+    out.push("  %vm_k1o = or i64 %vm_kb1a, 1")
+    out.push("  %vm_k2o = or i64 %vm_kb1b, 1")
+    out.push("  %vm_dyn0a = mul i64 %vm_d0b, %vm_k1o")
+    out.push("  %vm_dyn0s = lshr i64 %vm_dyn0a, 32")
+    out.push("  %vm_dyn0b = xor i64 %vm_dyn0a, %vm_dyn0s")
+    out.push("  %vm_dyn0c = mul i64 %vm_dyn0b, %vm_k2o")
+    out.push("  %vm_dyn0t = lshr i64 %vm_dyn0c, 31")
+    out.push("  %vm_dyn0 = xor i64 %vm_dyn0c, %vm_dyn0t")
+    out.push("  store i64 %vm_dyn0, ptr %curdle_dyn_p, align 8")
+    out.push("  %vm_dyn1l = shl i64 %vm_dyn0, 11")
+    out.push("  %vm_dyn1r = lshr i64 %vm_dyn0, 53")
+    out.push("  %vm_dyn1o = or i64 %vm_dyn1l, %vm_dyn1r")
+    out.push("  %vm_dyn1e = and i64 %vm_dyn1o, -2")
+    out.push("  %vm_dyn2l = shl i64 %vm_dyn0, 23")
+    out.push("  %vm_dyn2r = lshr i64 %vm_dyn0, 41")
+    out.push("  %vm_dyn2 = or i64 %vm_dyn2l, %vm_dyn2r")
+    out.push("  %vm_dyn3l = shl i64 %vm_dyn0, 37")
+    out.push("  %vm_dyn3r = lshr i64 %vm_dyn0, 27")
+    out.push("  %vm_dyn3 = or i64 %vm_dyn3l, %vm_dyn3r")
+    out.push("  %vm_dyn4l = shl i64 %vm_dyn0, 51")
+    out.push("  %vm_dyn4r = lshr i64 %vm_dyn0, 13")
+    out.push("  %vm_dyn4 = or i64 %vm_dyn4l, %vm_dyn4r")
     emit_vm_unmask_i64(mut out, "%vm_rk0m", rk0_in, seed, fn_name, 6, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2b", rtk.vals2[vb2_1])
-    emit_vm_unmask_i64(mut out, "%vm_rm", reg_mask, seed, fn_name, 7, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
-    emit_vm_unmask_i64(mut out, "%vm_rms", reg_mask_stride, seed, fn_name, 8, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2a", rtk.vals2[vb2_0])
+    emit_vm_unmask_i64(mut out, "%vm_rm_st", reg_mask, seed, fn_name, 7, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
+    out.push("  %vm_rm = xor i64 %vm_rm_st, %vm_dyn0")
+    emit_vm_unmask_i64(mut out, "%vm_rms_st", reg_mask_stride, seed, fn_name, 8, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2a", rtk.vals2[vb2_0])
+    out.push("  %vm_rms = xor i64 %vm_rms_st, %vm_dyn1e")
     emit_vm_unmask_i64(mut out, "%vm_htk_raw", ht_key_in, seed, fn_name, 9, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2a", rtk.vals2[vb2_0])
     if !ad_check_sym.is_empty() {
         out.push("  %vm_add0 = call fastcc i64 ${ad_check_sym}()")
@@ -837,9 +867,12 @@ priv fn emit_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, sec_att
     emit_vm_unmask_i64(mut out, "%vm_ifw0", if_exp0, seed, fn_name, 19, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_ifw1", if_exp1, seed, fn_name, 20, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2b", rtk.vals2[vb2_1])
     emit_vm_unmask_i64(mut out, "%vm_expchk", chk_val, seed, fn_name, 22, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2a", rtk.vals2[vb2_0])
-    emit_vm_unmask_i64(mut out, "%vm_om1", op_m1, seed, fn_name, 23, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2a", rtk.vals2[vb2_0])
-    emit_vm_unmask_i64(mut out, "%vm_om2", op_m2, seed, fn_name, 24, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2b", rtk.vals2[vb2_1])
-    emit_vm_unmask_i64(mut out, "%vm_om3", op_m3, seed, fn_name, 25, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
+    emit_vm_unmask_i64(mut out, "%vm_om1_st", op_m1, seed, fn_name, 23, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2a", rtk.vals2[vb2_0])
+    out.push("  %vm_om1 = xor i64 %vm_om1_st, %vm_dyn2")
+    emit_vm_unmask_i64(mut out, "%vm_om2_st", op_m2, seed, fn_name, 24, "%vm_kb1a", rtk.vals[vb1_0], "%vm_kb2b", rtk.vals2[vb2_1])
+    out.push("  %vm_om2 = xor i64 %vm_om2_st, %vm_dyn3")
+    emit_vm_unmask_i64(mut out, "%vm_om3_st", op_m3, seed, fn_name, 25, "%vm_kb1b", rtk.vals[vb1_1], "%vm_kb2b", rtk.vals2[vb2_1])
+    out.push("  %vm_om3 = xor i64 %vm_om3_st, %vm_dyn4")
 
     out.push("  %vm_chk1 = call fastcc i64 ${chk_sym}(ptr ${bc_sym}, i64 ${num_words}, i64 %vm_civ, i64 %vm_cmul)")
     if !br_deltas.is_empty() {

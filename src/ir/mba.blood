@@ -85,6 +85,10 @@ priv fn wb_ev_op_key(seed: str, ev_idx: u64) -> u64 {
     derive_u64_mask(seed, "wb:opk:${ev_idx}", 4 + ev_idx) | 1
 }
 
+priv fn wb_ev_dyn_key(seed: str, ev_idx: u64) -> u64 {
+    derive_u64_mask(seed, "wb:dynk:${ev_idx}", 22 + ev_idx) | 1
+}
+
 priv fn wb_ev_rand_hi(seed: str, ev_idx: u64, which: u64) -> u64 {
     derive_u64_mask(seed, "wb:rhi:${ev_idx}", 10 + ev_idx * 4 + which)
 }
@@ -195,6 +199,8 @@ priv fn emit_wb_site_io_masks(
     delta_a_hi: u64,
     delta_b_hi: u64,
     delta_r_hi: u64,
+    weyl_step: u64,
+    dyn_p_reg: str,
     dst_a: str,
     dst_b: str,
     dst_r: str,
@@ -202,12 +208,17 @@ priv fn emit_wb_site_io_masks(
 ) {
     let s2 = (wb_ev_rtk_slot(ev_idx) + 2) & 7
     let base = 10824 + ev_idx * 24
-    let tpl = "  %T_k2p = getelementptr inbounds [8 x i64], ptr ~RTK, i64 0, i64 ~S2\n  %T_k2 = load i64, ptr %T_k2p, align 8\n  %T_ap = getelementptr inbounds [10928 x i8], ptr ~WBT, i64 0, i64 ~OA\n  %T_am = load i64, ptr %T_ap, align 8\n  %T_ka = xor i64 %T_k2, ~DA\n  ~DSTA = xor i64 %T_am, %T_ka\n  %T_bp = getelementptr inbounds [10928 x i8], ptr ~WBT, i64 0, i64 ~OB\n  %T_bm = load i64, ptr %T_bp, align 8\n  %T_kb = xor i64 %T_k2, ~DB\n  ~DSTB = xor i64 %T_bm, %T_kb\n  %T_rp = getelementptr inbounds [10928 x i8], ptr ~WBT, i64 0, i64 ~OR\n  %T_rm = load i64, ptr %T_rp, align 8\n  %T_kr = xor i64 %T_k2, ~DR\n  ~DSTR = xor i64 %T_rm, %T_kr"
+    let dk_off = 10920 + ev_idx * 8
+    let w_odd = weyl_step | 1
+    let tpl = "  %T_d0 = load i64, ptr ~DYNP, align 8\n  %T_dyn = add i64 %T_d0, ~WEYL\n  store i64 %T_dyn, ptr ~DYNP, align 8\n  %T_k2p = getelementptr inbounds [8 x i64], ptr ~RTK, i64 0, i64 ~S2\n  %T_k2 = load i64, ptr %T_k2p, align 8\n  %T_k2o = or i64 %T_k2, 1\n  %T_dkp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~ODK\n  %T_dkm = load i64, ptr %T_dkp, align 8\n  %T_dk = xor i64 %T_dkm, %T_k2\n  %T_dko = or i64 %T_dk, 1\n  %T_dm0 = xor i64 %T_dyn, %T_dk\n  %T_dm1 = mul i64 %T_dm0, %T_dko\n  %T_dm2 = lshr i64 %T_dm1, 32\n  %T_dm3 = xor i64 %T_dm1, %T_dm2\n  %T_dm4 = xor i64 %T_dm3, %T_k2\n  %T_dm5 = mul i64 %T_dm4, %T_k2o\n  %T_dm6 = lshr i64 %T_dm5, 31\n  %T_dm = xor i64 %T_dm5, %T_dm6\n  %T_dmbl = shl i64 %T_dm, 23\n  %T_dmbr = lshr i64 %T_dm, 41\n  %T_dmb = or i64 %T_dmbl, %T_dmbr\n  %T_dmrl = shl i64 %T_dm, 41\n  %T_dmrr = lshr i64 %T_dm, 23\n  %T_dmr = or i64 %T_dmrl, %T_dmrr\n  %T_ap = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OA\n  %T_am = load i64, ptr %T_ap, align 8\n  %T_ka = xor i64 %T_k2, ~DA\n  %T_sa0 = xor i64 %T_am, %T_ka\n  ~DSTA = xor i64 %T_sa0, %T_dm\n  %T_bp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OB\n  %T_bm = load i64, ptr %T_bp, align 8\n  %T_kb = xor i64 %T_k2, ~DB\n  %T_sb0 = xor i64 %T_bm, %T_kb\n  ~DSTB = xor i64 %T_sb0, %T_dmb\n  %T_rp = getelementptr inbounds [10960 x i8], ptr ~WBT, i64 0, i64 ~OR\n  %T_rm = load i64, ptr %T_rp, align 8\n  %T_kr = xor i64 %T_k2, ~DR\n  %T_sr0 = xor i64 %T_rm, %T_kr\n  ~DSTR = xor i64 %T_sr0, %T_dmr"
     mba_push_lines(mut out, tpl
         .replace("%T", "%${pfx}")
+        .replace("~DYNP", dyn_p_reg)
+        .replace("~WEYL", "${w_odd.to_i64()}")
         .replace("~RTK", rtk.sym)
         .replace("~S2", "${s2}")
         .replace("~WBT", "@_curdle_wbt_${rtk.tag}")
+        .replace("~ODK", "${dk_off}")
         .replace("~OA", "${base}")
         .replace("~OB", "${base + 8}")
         .replace("~OR", "${base + 16}")
@@ -293,7 +304,7 @@ priv fn emit_wb_nl_bw_lo16(
     tbl_base_expr: str,
     descending: bool,
 ) {
-    let pre = "  %T_pea = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~OEA\n  %T_peb = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~OEB\n  %T_pdr = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~ODR\n  %T_ptb = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~OTB"
+    let pre = "  %T_pea = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OEA\n  %T_peb = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OEB\n  %T_pdr = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~ODR\n  %T_ptb = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OTB"
     mba_push_lines(mut out, pre
         .replace("%T", "%${pfx}")
         .replace("~OEA", "${off_ea}")
@@ -350,7 +361,7 @@ priv fn emit_wb_nl_ar_hybrid(
     off_notb: u64,
     sub_mode: u64,
 ) {
-    let pre = "  %T_pea = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~OEA\n  %T_peb = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~OEB\n  %T_pdr = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~ODR\n  %T_pad = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~OAD\n  %T_cms = lshr i64 %c_mix, 31\n  %T_cmx0 = xor i64 %c_mix, %T_cms\n  %T_cmx = xor i64 %T_cmx0, %kv2\n  %T_mf0 = mul i64 %T_cmx, %ok\n  %T_mf1s = lshr i64 %T_mf0, 27\n  %T_mf1x0 = xor i64 %T_mf0, %T_mf1s\n  %T_mf1x = xor i64 %T_mf1x0, %kv\n  %T_mf1 = mul i64 %T_mf1x, %ok\n  %T_sc0 = and i64 %T_mf0, 1\n  %T_sc1s = lshr i64 %T_mf0, 1\n  %T_sc1 = and i64 %T_sc1s, 1\n  %T_sc2s = lshr i64 %T_mf0, 2\n  %T_sc2 = and i64 %T_sc2s, 1\n  %T_sc3s = lshr i64 %T_mf0, 3\n  %T_sc3 = and i64 %T_sc3s, 1\n  %T_sc4s = lshr i64 %T_mf0, 4\n  %T_sc4 = and i64 %T_sc4s, 1"
+    let pre = "  %T_pea = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OEA\n  %T_peb = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OEB\n  %T_pdr = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~ODR\n  %T_pad = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OAD\n  %T_cms = lshr i64 %c_mix, 31\n  %T_cmx0 = xor i64 %c_mix, %T_cms\n  %T_cmx = xor i64 %T_cmx0, %dm\n  %T_mf0 = mul i64 %T_cmx, %ok\n  %T_mf1s = lshr i64 %T_mf0, 27\n  %T_mf1x0 = xor i64 %T_mf0, %T_mf1s\n  %T_mf1x = xor i64 %T_mf1x0, %kv\n  %T_mf1 = mul i64 %T_mf1x, %ok\n  %T_sc0 = and i64 %T_mf0, 1\n  %T_sc1s = lshr i64 %T_mf0, 1\n  %T_sc1 = and i64 %T_sc1s, 1\n  %T_sc2s = lshr i64 %T_mf0, 2\n  %T_sc2 = and i64 %T_sc2s, 1\n  %T_sc3s = lshr i64 %T_mf0, 3\n  %T_sc3 = and i64 %T_sc3s, 1\n  %T_sc4s = lshr i64 %T_mf0, 4\n  %T_sc4 = and i64 %T_sc4s, 1"
     mba_push_lines(mut out, pre
         .replace("%T", "%${pfx}")
         .replace("~OEA", "${off_ea}")
@@ -358,7 +369,7 @@ priv fn emit_wb_nl_ar_hybrid(
         .replace("~ODR", "${off_dr}")
         .replace("~OAD", "${off_add}"))
     if sub_mode != 0 {
-        out.push("  %${pfx}_pnb = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ${off_notb}")
+        out.push("  %${pfx}_pnb = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ${off_notb}")
     }
     let cy_cur = if sub_mode == 0 {
         "%${pfx}_sc0"
@@ -486,6 +497,63 @@ priv fn emit_wb_nl_ar_hybrid(
     out.push("  br label %${exit_lbl}")
 }
 
+priv fn emit_wb_rekey_agl4_loop(mut out: Vec<str>, arr_ptr: str, bits_reg: str, pfx: str, next_lbl: str) {
+    let tpl = "  %T_r = and i64 ~B, 3\n  %T_sr = sub i64 4, %T_r\n  %T_c0 = lshr i64 ~B, 2\n  %T_c = and i64 %T_c0, 15\n  %T_u01a = lshr i64 ~B, 6\n  %T_u01 = and i64 %T_u01a, 1\n  %T_u02a = lshr i64 ~B, 7\n  %T_u02 = and i64 %T_u02a, 1\n  %T_u03a = lshr i64 ~B, 8\n  %T_u03 = and i64 %T_u03a, 1\n  %T_u12a = lshr i64 ~B, 9\n  %T_u12 = and i64 %T_u12a, 1\n  %T_u13a = lshr i64 ~B, 10\n  %T_u13 = and i64 %T_u13a, 1\n  %T_u23a = lshr i64 ~B, 11\n  %T_u23 = and i64 %T_u23a, 1\n  %T_l10a = lshr i64 ~B, 12\n  %T_l10 = and i64 %T_l10a, 1\n  %T_l20a = lshr i64 ~B, 13\n  %T_l20 = and i64 %T_l20a, 1\n  %T_l21a = lshr i64 ~B, 14\n  %T_l21 = and i64 %T_l21a, 1\n  %T_l30a = lshr i64 ~B, 15\n  %T_l30 = and i64 %T_l30a, 1\n  %T_l31a = lshr i64 ~B, 16\n  %T_l31 = and i64 %T_l31a, 1\n  %T_l32a = lshr i64 ~B, 17\n  %T_l32 = and i64 %T_l32a, 1\n  store i64 0, ptr %rk_i, align 8\n  br label %~P_lp\n~P_lp:\n  %T_x = load i64, ptr %rk_i, align 8\n  %T_dn = icmp uge i64 %T_x, 16\n  br i1 %T_dn, label %~NXT, label %~P_bd\n~P_bd:\n  %T_yl = shl i64 %T_x, %T_r\n  %T_yr = lshr i64 %T_x, %T_sr\n  %T_yo = or i64 %T_yl, %T_yr\n  %T_y = and i64 %T_yo, 15\n  %T_b0 = and i64 %T_y, 1\n  %T_b1s = lshr i64 %T_y, 1\n  %T_b1 = and i64 %T_b1s, 1\n  %T_b2s = lshr i64 %T_y, 2\n  %T_b2 = and i64 %T_b2s, 1\n  %T_b3s = lshr i64 %T_y, 3\n  %T_b3 = and i64 %T_b3s, 1\n  %T_m01 = and i64 %T_u01, %T_b1\n  %T_m02 = and i64 %T_u02, %T_b2\n  %T_m03 = and i64 %T_u03, %T_b3\n  %T_t0a = xor i64 %T_b0, %T_m01\n  %T_t0b = xor i64 %T_t0a, %T_m02\n  %T_t0 = xor i64 %T_t0b, %T_m03\n  %T_m12 = and i64 %T_u12, %T_b2\n  %T_m13 = and i64 %T_u13, %T_b3\n  %T_t1a = xor i64 %T_b1, %T_m12\n  %T_t1 = xor i64 %T_t1a, %T_m13\n  %T_m23 = and i64 %T_u23, %T_b3\n  %T_t2 = xor i64 %T_b2, %T_m23\n  %T_k10 = and i64 %T_l10, %T_t0\n  %T_z1 = xor i64 %T_t1, %T_k10\n  %T_k20 = and i64 %T_l20, %T_t0\n  %T_k21 = and i64 %T_l21, %T_t1\n  %T_z2a = xor i64 %T_t2, %T_k20\n  %T_z2 = xor i64 %T_z2a, %T_k21\n  %T_k30 = and i64 %T_l30, %T_t0\n  %T_k31 = and i64 %T_l31, %T_t1\n  %T_k32 = and i64 %T_l32, %T_t2\n  %T_z3a = xor i64 %T_b3, %T_k30\n  %T_z3b = xor i64 %T_z3a, %T_k31\n  %T_z3 = xor i64 %T_z3b, %T_k32\n  %T_z1s = shl i64 %T_z1, 1\n  %T_z2s = shl i64 %T_z2, 2\n  %T_z3s = shl i64 %T_z3, 3\n  %T_p01 = or i64 %T_t0, %T_z1s\n  %T_p23 = or i64 %T_z2s, %T_z3s\n  %T_p = or i64 %T_p01, %T_p23\n  %T_out = xor i64 %T_p, %T_c\n  %T_b = trunc i64 %T_out to i8\n  %T_dp = getelementptr inbounds [16 x i8], ptr ~ARR, i64 0, i64 %T_x\n  store i8 %T_b, ptr %T_dp, align 1\n  %T_nx = add i64 %T_x, 1\n  store i64 %T_nx, ptr %rk_i, align 8\n  br label %~P_lp"
+    mba_push_lines(mut out, tpl
+        .replace("%T", "%${pfx}")
+        .replace("~B", bits_reg)
+        .replace("~P", pfx)
+        .replace("~NXT", next_lbl)
+        .replace("~ARR", arr_ptr))
+}
+
+priv fn emit_wb_rekey_256_bin(mut out: Vec<str>, off_reg: str, pfx: str, next_lbl: str) {
+    let tpl = "  %T_base = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OFF\n  store i64 0, ptr %rk_i, align 8\n  br label %~P_r\n~P_r:\n  %T_i = load i64, ptr %rk_i, align 8\n  %T_dn = icmp uge i64 %T_i, 256\n  br i1 %T_dn, label %~P_ci, label %~P_rb\n~P_rb:\n  %T_u = lshr i64 %T_i, 4\n  %T_v = and i64 %T_i, 15\n  %T_pup = getelementptr inbounds [16 x i8], ptr %pa, i64 0, i64 %T_u\n  %T_pub = load i8, ptr %T_pup, align 1\n  %T_pu = zext i8 %T_pub to i64\n  %T_pvp = getelementptr inbounds [16 x i8], ptr %pb, i64 0, i64 %T_v\n  %T_pvb = load i8, ptr %T_pvp, align 1\n  %T_pv = zext i8 %T_pvb to i64\n  %T_sp = getelementptr inbounds i8, ptr %T_base, i64 %T_i\n  %T_sb = load i8, ptr %T_sp, align 1\n  %T_sv = zext i8 %T_sb to i64\n  %T_prp = getelementptr inbounds [16 x i8], ptr %pr, i64 0, i64 %T_sv\n  %T_prb = load i8, ptr %T_prp, align 1\n  %T_pu4 = shl i64 %T_pu, 4\n  %T_di = or i64 %T_pu4, %T_pv\n  %T_tp = getelementptr inbounds [2048 x i8], ptr %tmp, i64 0, i64 %T_di\n  store i8 %T_prb, ptr %T_tp, align 1\n  %T_ni = add i64 %T_i, 1\n  store i64 %T_ni, ptr %rk_i, align 8\n  br label %~P_r\n~P_ci:\n  store i64 0, ptr %rk_i, align 8\n  br label %~P_c\n~P_c:\n  %T_j = load i64, ptr %rk_i, align 8\n  %T_cdn = icmp uge i64 %T_j, 256\n  br i1 %T_cdn, label %~NXT, label %~P_cb\n~P_cb:\n  %T_csp = getelementptr inbounds [2048 x i8], ptr %tmp, i64 0, i64 %T_j\n  %T_cv = load i8, ptr %T_csp, align 1\n  %T_cdp = getelementptr inbounds i8, ptr %T_base, i64 %T_j\n  store i8 %T_cv, ptr %T_cdp, align 1\n  %T_nj = add i64 %T_j, 1\n  store i64 %T_nj, ptr %rk_i, align 8\n  br label %~P_c"
+    mba_push_lines(mut out, tpl
+        .replace("%T", "%${pfx}")
+        .replace("~OFF", off_reg)
+        .replace("~P", pfx)
+        .replace("~NXT", next_lbl))
+}
+
+priv fn emit_wb_rekey_fn(mut out: Vec<str>, tag: str, sec_part: str, target_os: str) {
+    let rk_sym = "@_curdle_wb_rekey_${tag}"
+    if target_os == "windows" || target_os == "linux" {
+        out.push("$$_curdle_wb_rekey_${tag} = comdat any")
+    }
+    let hdr = if target_os == "windows" || target_os == "linux" {
+        "define linkonce_odr hidden fastcc void ${rk_sym}(ptr %wbt, i64 %ent, i64 %o_ea, i64 %o_eb, i64 %o_dr, i64 %o_xor, i64 %o_and, i64 %o_or, i64 %o_add, i64 %o_notb) noinline nounwind${sec_part} comdat {"
+    } else if target_os == "macos" {
+        "define linkonce_odr hidden fastcc void ${rk_sym}(ptr %wbt, i64 %ent, i64 %o_ea, i64 %o_eb, i64 %o_dr, i64 %o_xor, i64 %o_and, i64 %o_or, i64 %o_add, i64 %o_notb) noinline nounwind${sec_part} {"
+    } else {
+        "define internal fastcc void ${rk_sym}(ptr %wbt, i64 %ent, i64 %o_ea, i64 %o_eb, i64 %o_dr, i64 %o_xor, i64 %o_and, i64 %o_or, i64 %o_add, i64 %o_notb) noinline nounwind${sec_part} {"
+    }
+    out.push(hdr)
+    out.push("entry:")
+    out.push("  %pa = alloca [16 x i8], align 16")
+    out.push("  %pb = alloca [16 x i8], align 16")
+    out.push("  %pr = alloca [16 x i8], align 16")
+    out.push("  %tmp = alloca [2048 x i8], align 16")
+    out.push("  %rk_i = alloca i64, align 8")
+    out.push("  %ent_b = lshr i64 %ent, 18")
+    out.push("  %ent_r = lshr i64 %ent, 36")
+    emit_wb_rekey_agl4_loop(mut out, "%pa", "%ent", "ka", "mk_pb")
+    out.push("mk_pb:")
+    emit_wb_rekey_agl4_loop(mut out, "%pb", "%ent_b", "kb", "mk_pr")
+    out.push("mk_pr:")
+    emit_wb_rekey_agl4_loop(mut out, "%pr", "%ent_r", "kr", "re_ea")
+    let ea_eb_dr = "re_ea:\n  %ea_base = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 %o_ea\n  %eb_base = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 %o_eb\n  store i64 0, ptr %rk_i, align 8\n  br label %eab_lp\neab_lp:\n  %ei = load i64, ptr %rk_i, align 8\n  %edn = icmp uge i64 %ei, 256\n  br i1 %edn, label %re_dr, label %eab_bd\neab_bd:\n  %eap = getelementptr inbounds i8, ptr %ea_base, i64 %ei\n  %eab = load i8, ptr %eap, align 1\n  %eav = zext i8 %eab to i64\n  %eam = and i64 %eav, 15\n  %eapp = getelementptr inbounds [16 x i8], ptr %pa, i64 0, i64 %eam\n  %ean = load i8, ptr %eapp, align 1\n  store i8 %ean, ptr %eap, align 1\n  %ebp = getelementptr inbounds i8, ptr %eb_base, i64 %ei\n  %ebb = load i8, ptr %ebp, align 1\n  %ebv = zext i8 %ebb to i64\n  %ebm = and i64 %ebv, 15\n  %ebpp = getelementptr inbounds [16 x i8], ptr %pb, i64 0, i64 %ebm\n  %ebn = load i8, ptr %ebpp, align 1\n  store i8 %ebn, ptr %ebp, align 1\n  %eni = add i64 %ei, 1\n  store i64 %eni, ptr %rk_i, align 8\n  br label %eab_lp\nre_dr:\n  %dr_base = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 %o_dr\n  store i64 0, ptr %rk_i, align 8\n  br label %dr_lp\ndr_lp:\n  %di = load i64, ptr %rk_i, align 8\n  %ddn = icmp uge i64 %di, 256\n  br i1 %ddn, label %dr_ci, label %dr_bd\ndr_bd:\n  %dms = and i64 %di, 240\n  %dv = and i64 %di, 15\n  %dpv = getelementptr inbounds [16 x i8], ptr %pr, i64 0, i64 %dv\n  %dpb = load i8, ptr %dpv, align 1\n  %dpn = zext i8 %dpb to i64\n  %dsp = getelementptr inbounds i8, ptr %dr_base, i64 %di\n  %dsb = load i8, ptr %dsp, align 1\n  %ddi = or i64 %dms, %dpn\n  %dtp = getelementptr inbounds [2048 x i8], ptr %tmp, i64 0, i64 %ddi\n  store i8 %dsb, ptr %dtp, align 1\n  %dni = add i64 %di, 1\n  store i64 %dni, ptr %rk_i, align 8\n  br label %dr_lp\ndr_ci:\n  store i64 0, ptr %rk_i, align 8\n  br label %dr_c\ndr_c:\n  %dj = load i64, ptr %rk_i, align 8\n  %dcdn = icmp uge i64 %dj, 256\n  br i1 %dcdn, label %re_xor, label %dr_cb\ndr_cb:\n  %dcsp = getelementptr inbounds [2048 x i8], ptr %tmp, i64 0, i64 %dj\n  %dcb = load i8, ptr %dcsp, align 1\n  %dcdp = getelementptr inbounds i8, ptr %dr_base, i64 %dj\n  store i8 %dcb, ptr %dcdp, align 1\n  %dnj = add i64 %dj, 1\n  store i64 %dnj, ptr %rk_i, align 8\n  br label %dr_c"
+    mba_push_lines(mut out, ea_eb_dr)
+    out.push("re_xor:")
+    emit_wb_rekey_256_bin(mut out, "%o_xor", "rx", "re_and")
+    out.push("re_and:")
+    emit_wb_rekey_256_bin(mut out, "%o_and", "rn", "re_or")
+    out.push("re_or:")
+    emit_wb_rekey_256_bin(mut out, "%o_or", "ro", "re_notb")
+    let nb_add = "re_notb:\n  %nb_base = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 %o_notb\n  store i64 0, ptr %rk_i, align 8\n  br label %nb_lp\nnb_lp:\n  %ni = load i64, ptr %rk_i, align 8\n  %ndn = icmp uge i64 %ni, 16\n  br i1 %ndn, label %nb_ci, label %nb_bd\nnb_bd:\n  %npp = getelementptr inbounds [16 x i8], ptr %pb, i64 0, i64 %ni\n  %npb = load i8, ptr %npp, align 1\n  %npv = zext i8 %npb to i64\n  %nsp = getelementptr inbounds i8, ptr %nb_base, i64 %ni\n  %nsb = load i8, ptr %nsp, align 1\n  %nsv = zext i8 %nsb to i64\n  %nsm = and i64 %nsv, 15\n  %nop = getelementptr inbounds [16 x i8], ptr %pb, i64 0, i64 %nsm\n  %nob = load i8, ptr %nop, align 1\n  %ntp = getelementptr inbounds [2048 x i8], ptr %tmp, i64 0, i64 %npv\n  store i8 %nob, ptr %ntp, align 1\n  %nni = add i64 %ni, 1\n  store i64 %nni, ptr %rk_i, align 8\n  br label %nb_lp\nnb_ci:\n  store i64 0, ptr %rk_i, align 8\n  br label %nb_c\nnb_c:\n  %nj = load i64, ptr %rk_i, align 8\n  %ncdn = icmp uge i64 %nj, 16\n  br i1 %ncdn, label %re_add, label %nb_cb\nnb_cb:\n  %ncsp = getelementptr inbounds [2048 x i8], ptr %tmp, i64 0, i64 %nj\n  %ncb = load i8, ptr %ncsp, align 1\n  %ncdp = getelementptr inbounds i8, ptr %nb_base, i64 %nj\n  store i8 %ncb, ptr %ncdp, align 1\n  %nnj = add i64 %nj, 1\n  store i64 %nnj, ptr %rk_i, align 8\n  br label %nb_c\nre_add:\n  %ad_base = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 %o_add\n  store i64 0, ptr %rk_i, align 8\n  br label %ad_lp\nad_lp:\n  %ai = load i64, ptr %rk_i, align 8\n  %adn = icmp uge i64 %ai, 2048\n  br i1 %adn, label %ad_ci, label %ad_bd\nad_bd:\n  %ahi = and i64 %ai, 1792\n  %au0 = lshr i64 %ai, 4\n  %au = and i64 %au0, 15\n  %av = and i64 %ai, 15\n  %aup = getelementptr inbounds [16 x i8], ptr %pa, i64 0, i64 %au\n  %aub = load i8, ptr %aup, align 1\n  %auv = zext i8 %aub to i64\n  %avp = getelementptr inbounds [16 x i8], ptr %pb, i64 0, i64 %av\n  %avb = load i8, ptr %avp, align 1\n  %avv = zext i8 %avb to i64\n  %asp = getelementptr inbounds i8, ptr %ad_base, i64 %ai\n  %asb = load i8, ptr %asp, align 1\n  %asv = zext i8 %asb to i64\n  %asn = and i64 %asv, 15\n  %asc = and i64 %asv, 16\n  %arp = getelementptr inbounds [16 x i8], ptr %pr, i64 0, i64 %asn\n  %arb = load i8, ptr %arp, align 1\n  %arv = zext i8 %arb to i64\n  %ao64 = or i64 %arv, %asc\n  %aob = trunc i64 %ao64 to i8\n  %au4 = shl i64 %auv, 4\n  %adi0 = or i64 %ahi, %au4\n  %adi = or i64 %adi0, %avv\n  %atp = getelementptr inbounds [2048 x i8], ptr %tmp, i64 0, i64 %adi\n  store i8 %aob, ptr %atp, align 1\n  %ani = add i64 %ai, 1\n  store i64 %ani, ptr %rk_i, align 8\n  br label %ad_lp\nad_ci:\n  store i64 0, ptr %rk_i, align 8\n  br label %ad_c\nad_c:\n  %aj = load i64, ptr %rk_i, align 8\n  %acdn = icmp uge i64 %aj, 2048\n  br i1 %acdn, label %rk_done, label %ad_cb\nad_cb:\n  %acsp = getelementptr inbounds [2048 x i8], ptr %tmp, i64 0, i64 %aj\n  %acb = load i8, ptr %acsp, align 1\n  %acdp = getelementptr inbounds i8, ptr %ad_base, i64 %aj\n  store i8 %acb, ptr %acdp, align 1\n  %anj = add i64 %aj, 1\n  store i64 %anj, ptr %rk_i, align 8\n  br label %ad_c\nrk_done:\n  ret void\n}"
+    mba_push_lines(mut out, nb_add)
+}
+
 priv fn emit_wb_eval_fn(
     mut out: Vec<str>,
     rtk: RtkTable,
@@ -499,6 +567,7 @@ priv fn emit_wb_eval_fn(
     let rtk_slot2 = (rtk_slot + 2) & 7
     let ok_off = 10800 + ev_idx * 8
     let zp_off = 10896 + ev_idx * 8
+    let dk_off = 10920 + ev_idx * 8
     let (off_ea, off_eb, off_dr, off_xor, off_and, off_or, off_add, off_notb) = wb_ev_offsets(ev_idx)
     let op_xor = wb_perm_op(ev_idx, 0)
     let op_add = wb_perm_op(ev_idx, 1)
@@ -510,20 +579,21 @@ priv fn emit_wb_eval_fn(
         out.push("$$_curdle_wb_eval${ev_idx}_${rtk.tag} = comdat any")
     }
     let def_hdr = if target_os == "windows" || target_os == "linux" {
-        "define linkonce_odr hidden fastcc i64 ${wb_eval_sym}(i64 %a_enc, i64 %b_enc, i64 %op_enc, ptr %rtk, ptr %wbt) noinline nounwind memory(read)${sec_part} comdat {"
+        "define linkonce_odr hidden fastcc i64 ${wb_eval_sym}(i64 %a_enc, i64 %b_enc, i64 %op_enc, i64 %dyn, ptr %rtk, ptr %wbt) noinline nounwind memory(read)${sec_part} comdat {"
     } else if target_os == "macos" {
-        "define linkonce_odr hidden fastcc i64 ${wb_eval_sym}(i64 %a_enc, i64 %b_enc, i64 %op_enc, ptr %rtk, ptr %wbt) noinline nounwind memory(read)${sec_part} {"
+        "define linkonce_odr hidden fastcc i64 ${wb_eval_sym}(i64 %a_enc, i64 %b_enc, i64 %op_enc, i64 %dyn, ptr %rtk, ptr %wbt) noinline nounwind memory(read)${sec_part} {"
     } else {
-        "define internal fastcc i64 ${wb_eval_sym}(i64 %a_enc, i64 %b_enc, i64 %op_enc, ptr %rtk, ptr %wbt) noinline nounwind memory(read)${sec_part} {"
+        "define internal fastcc i64 ${wb_eval_sym}(i64 %a_enc, i64 %b_enc, i64 %op_enc, i64 %dyn, ptr %rtk, ptr %wbt) noinline nounwind memory(read)${sec_part} {"
     }
     out.push(def_hdr)
-    let ent_tpl = "entry:\n  %kp = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS0\n  %kv = load i64, ptr %kp, align 8\n  %k1p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS1\n  %kv1 = load i64, ptr %k1p, align 8\n  %k2p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS2\n  %kv2 = load i64, ptr %k2p, align 8\n  %okp = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~OKOFF\n  %ok_m = load i64, ptr %okp, align 8\n  %zmp = getelementptr inbounds [10928 x i8], ptr %wbt, i64 0, i64 ~ZPOFF\n  %zm = load i64, ptr %zmp, align 8\n  %zp0 = xor i64 %zm, %kv1\n  %wb_zp = xor i64 %zp0, %kv2\n  %ok_raw = xor i64 %ok_m, %kv1\n  %ok = or i64 %ok_raw, 1\n  %om = xor i64 %kv, %ok\n  %ctrl = xor i64 %op_enc, %om\n  %c_hi = lshr i64 %ctrl, 8\n  %c_mix = mul i64 %c_hi, %ok\n  %c_top = lshr i64 %c_mix, 48\n  %c_op = xor i64 %ctrl, %c_top\n  %op = and i64 %c_op, 7\n  %sa0 = xor i64 %c_mix, %kv\n  %sbl = shl i64 %c_mix, 47\n  %sbr = lshr i64 %c_mix, 17\n  %sbo = or i64 %sbl, %sbr\n  %sb0 = xor i64 %sbo, %kv1\n  %srl = shl i64 %c_mix, 29\n  %srr = lshr i64 %c_mix, 35\n  %sro = or i64 %srl, %srr\n  %sr0 = xor i64 %sro, %ok\n  %ae_hi = and i64 %a_enc, -65536\n  %be_hi = and i64 %b_enc, -65536\n  %sa_hi = and i64 %sa0, -65536\n  %sb_hi = and i64 %sb0, -65536\n  %sr_hi = and i64 %sr0, -65536"
+    let ent_tpl = "entry:\n  %kp = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS0\n  %kv = load i64, ptr %kp, align 8\n  %k1p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS1\n  %kv1 = load i64, ptr %k1p, align 8\n  %k2p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ~KS2\n  %kv2 = load i64, ptr %k2p, align 8\n  %okp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~OKOFF\n  %ok_m = load i64, ptr %okp, align 8\n  %zmp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~ZPOFF\n  %zm = load i64, ptr %zmp, align 8\n  %dkp = getelementptr inbounds [10960 x i8], ptr %wbt, i64 0, i64 ~DKOFF\n  %dk_m = load i64, ptr %dkp, align 8\n  %zp0 = xor i64 %zm, %kv1\n  %wb_zp = xor i64 %zp0, %kv2\n  %ok_raw = xor i64 %ok_m, %kv1\n  %ok = or i64 %ok_raw, 1\n  %k2o = or i64 %kv2, 1\n  %dk = xor i64 %dk_m, %kv2\n  %dko = or i64 %dk, 1\n  %dm0 = xor i64 %dyn, %dk\n  %dm1 = mul i64 %dm0, %dko\n  %dm2 = lshr i64 %dm1, 32\n  %dm3 = xor i64 %dm1, %dm2\n  %dm4 = xor i64 %dm3, %kv2\n  %dm5 = mul i64 %dm4, %k2o\n  %dm6 = lshr i64 %dm5, 31\n  %dm = xor i64 %dm5, %dm6\n  %dmbl = shl i64 %dm, 23\n  %dmbr = lshr i64 %dm, 41\n  %dmb = or i64 %dmbl, %dmbr\n  %dmrl = shl i64 %dm, 41\n  %dmrr = lshr i64 %dm, 23\n  %dmr = or i64 %dmrl, %dmrr\n  %om = xor i64 %kv, %ok\n  %ope_u = xor i64 %op_enc, %dm\n  %ctrl = xor i64 %ope_u, %om\n  %c_hi = lshr i64 %ctrl, 8\n  %c_mix = mul i64 %c_hi, %ok\n  %c_top = lshr i64 %c_mix, 48\n  %c_op = xor i64 %ctrl, %c_top\n  %op = and i64 %c_op, 7\n  %sa_st = xor i64 %c_mix, %kv\n  %sa0 = xor i64 %sa_st, %dm\n  %sbl = shl i64 %c_mix, 47\n  %sbr = lshr i64 %c_mix, 17\n  %sbo = or i64 %sbl, %sbr\n  %sb_st = xor i64 %sbo, %kv1\n  %sb0 = xor i64 %sb_st, %dmb\n  %srl = shl i64 %c_mix, 29\n  %srr = lshr i64 %c_mix, 35\n  %sro = or i64 %srl, %srr\n  %sr_st = xor i64 %sro, %ok\n  %sr0 = xor i64 %sr_st, %dmr\n  %ae_hi = and i64 %a_enc, -65536\n  %be_hi = and i64 %b_enc, -65536\n  %sa_hi = and i64 %sa0, -65536\n  %sb_hi = and i64 %sb0, -65536\n  %sr_hi = and i64 %sr0, -65536"
     mba_push_lines(mut out, ent_tpl
         .replace("~KS0", "${rtk_slot}")
         .replace("~KS1", "${rtk_slot1}")
         .replace("~KS2", "${rtk_slot2}")
         .replace("~OKOFF", "${ok_off}")
-        .replace("~ZPOFF", "${zp_off}"))
+        .replace("~ZPOFF", "${zp_off}")
+        .replace("~DKOFF", "${dk_off}"))
 
     if ev_idx == 1 {
         out.push("  switch i64 %op, label %ev1_ao [")
@@ -676,7 +746,7 @@ priv fn format_rtk_globals_and_ctor(
     if need_wb {
         let wb_raw: Vec<u8> = []
         let wri: u64 = 0
-        while wri < 10928 {
+        while wri < 10960 {
             wb_raw.push(0u8)
             wri += 1
         }
@@ -735,12 +805,14 @@ priv fn format_rtk_globals_and_ctor(
             let k1 = rtk.vals[(s0 + 1) & 7]
             let k2 = rtk.vals[(s0 + 2) & 7]
             let ok_m = wb_ev_op_key(seed, ev_i) ^ k1
+            let dk_m = wb_ev_dyn_key(seed, ev_i) ^ k2
             let wa_b = wb_ev_rand_hi(seed, ev_i, 0) ^ k2
             let wb_b = wb_ev_rand_hi(seed, ev_i, 1) ^ k2
             let wr_b = wb_ev_rand_hi(seed, ev_i, 2) ^ k2
             let ok_off = 10800 + ev_i * 8
             let io_off = 10824 + ev_i * 24
             let zp_off = 10896 + ev_i * 8
+            let dk_off = 10920 + ev_i * 8
             let zp_m = k2 ^ k1
             let bi_m: u64 = 0
             while bi_m < 8 {
@@ -750,18 +822,19 @@ priv fn format_rtk_globals_and_ctor(
                 wb_raw[io_off + 8 + bi_m] = ((wb_b >> sh) & 255).to_u8()
                 wb_raw[io_off + 16 + bi_m] = ((wr_b >> sh) & 255).to_u8()
                 wb_raw[zp_off + bi_m] = ((zp_m >> sh) & 255).to_u8()
+                wb_raw[dk_off + bi_m] = ((dk_m >> sh) & 255).to_u8()
                 bi_m += 1
             }
             ev_i += 1
         }
         let pad_i: u64 = 0
-        while pad_i < 8 {
-            wb_raw[10920 + pad_i] = (derive_u64_mask(seed, "wb:pad", pad_i) & 255).to_u8()
+        while pad_i < 16 {
+            wb_raw[10944 + pad_i] = (derive_u64_mask(seed, "wb:pad", pad_i) & 255).to_u8()
             pad_i += 1
         }
         let wb_acc = wb_iv
         let wbw: u64 = 0
-        while wbw < 1366 {
+        while wbw < 1370 {
             let base_b = wbw * 8
             let pw: u64 = wb_raw[base_b].to_u64()
                 | (wb_raw[base_b + 1].to_u64() << 8)
@@ -794,10 +867,12 @@ priv fn format_rtk_globals_and_ctor(
     let sec_part = if sec_attr.is_empty() { "" } else { " ${sec_attr}" }
 
     let out: Vec<str> = []
+    let ent_sym = "@_curdle_ent_${tag}"
     out.push("${rtk.sym} = internal global [8 x i64] zeroinitializer, align 8")
     out.push("${rtk.sym2} = internal global [4 x i64] zeroinitializer, align 8")
+    out.push("${ent_sym} = internal global i64 0, align 8")
     if need_wb {
-        out.push("${wbt_sym} = internal global [10928 x i8] zeroinitializer, align 16")
+        out.push("${wbt_sym} = internal global [10960 x i8] zeroinitializer, align 16")
     }
     out.push("${ready_sym} = internal global i8 0, align 1")
     out.push("${ready2_sym} = internal global i8 0, align 1")
@@ -807,11 +882,11 @@ priv fn format_rtk_globals_and_ctor(
     if need_wb {
         if target_os == "windows" || target_os == "linux" {
             out.push("$$_curdle_wbe_${tag} = comdat any")
-            out.push("${wbe_sym} = linkonce_odr hidden unnamed_addr constant [1366 x i64] [ ${std.text.join(wbe_strs, ", ")} ], comdat, align 8")
+            out.push("${wbe_sym} = linkonce_odr hidden unnamed_addr constant [1370 x i64] [ ${std.text.join(wbe_strs, ", ")} ], comdat, align 8")
         } else if target_os == "macos" {
-            out.push("${wbe_sym} = linkonce_odr hidden unnamed_addr constant [1366 x i64] [ ${std.text.join(wbe_strs, ", ")} ], align 8")
+            out.push("${wbe_sym} = linkonce_odr hidden unnamed_addr constant [1370 x i64] [ ${std.text.join(wbe_strs, ", ")} ], align 8")
         } else {
-            out.push("${wbe_sym} = private unnamed_addr constant [1366 x i64] [ ${std.text.join(wbe_strs, ", ")} ], align 8")
+            out.push("${wbe_sym} = private unnamed_addr constant [1370 x i64] [ ${std.text.join(wbe_strs, ", ")} ], align 8")
         }
     }
     for afl in at_fn_lines {
@@ -871,7 +946,7 @@ priv fn format_rtk_globals_and_ctor(
     out.push("  %at_2 = call fastcc i64 ${at_chk_sym}(ptr ${rtc_sym}, i64 4, i64 %at_1, i64 ${at_mul.to_i64()})")
     let prev_at = "%at_2"
     if need_wb {
-        out.push("  %at_3 = call fastcc i64 ${at_chk_sym}(ptr ${wbe_sym}, i64 1366, i64 %at_2, i64 ${at_mul.to_i64()})")
+        out.push("  %at_3 = call fastcc i64 ${at_chk_sym}(ptr ${wbe_sym}, i64 1370, i64 %at_2, i64 ${at_mul.to_i64()})")
         prev_at = "%at_3"
     }
     let ti: u64 = 0
@@ -944,7 +1019,7 @@ priv fn format_rtk_globals_and_ctor(
         out.push("  br label %wb_loop")
         out.push("wb_loop:")
         out.push("  %sw = load i64, ptr %i_p, align 8")
-        out.push("  %sw_done = icmp uge i64 %sw, 1366")
+        out.push("  %sw_done = icmp uge i64 %sw, 1370")
         out.push("  br i1 %sw_done, label %wb_done, label %wb_body")
         out.push("wb_body:")
         out.push("  %sk_idx = and i64 %sw, 7")
@@ -954,15 +1029,45 @@ priv fn format_rtk_globals_and_ctor(
         out.push("  %sa1 = xor i64 %sa0, %sk_v")
         out.push("  %sa2 = mul i64 %sa1, ${wb_mul.to_i64()}")
         out.push("  store i64 %sa2, ptr %acc_p, align 8")
-        out.push("  %sep = getelementptr inbounds [1366 x i64], ptr ${wbe_sym}, i64 0, i64 %sw")
+        out.push("  %sep = getelementptr inbounds [1370 x i64], ptr ${wbe_sym}, i64 0, i64 %sw")
         out.push("  %sev = load i64, ptr %sep, align 8")
         out.push("  %spw = xor i64 %sev, %sa2")
-        out.push("  %sdp = getelementptr inbounds [1366 x i64], ptr ${wbt_sym}, i64 0, i64 %sw")
+        out.push("  %sdp = getelementptr inbounds [1370 x i64], ptr ${wbt_sym}, i64 0, i64 %sw")
         out.push("  store i64 %spw, ptr %sdp, align 8")
         out.push("  %swn = add i64 %sw, 1")
         out.push("  store i64 %swn, ptr %i_p, align 8")
         out.push("  br label %wb_loop")
         out.push("wb_done:")
+    }
+    let ent_m1 = derive_u64_mask(seed, "ent:m1", 0) | 1
+    let ent_m2 = derive_u64_mask(seed, "ent:m2", 1) | 1
+    out.push("  %ent_t = call i64 @llvm.readcyclecounter()")
+    out.push("  %ent_s = ptrtoint ptr %i_p to i64")
+    out.push("  %ent_g = ptrtoint ptr ${rtk.sym} to i64")
+    out.push("  %ent_k0 = load i64, ptr ${rtk.sym}, align 8")
+    out.push("  %ent_0 = xor i64 %ent_t, %ent_s")
+    out.push("  %ent_1 = xor i64 %ent_0, %ent_g")
+    out.push("  %ent_2 = xor i64 %ent_1, %ent_k0")
+    out.push("  %ent_3 = mul i64 %ent_2, ${ent_m1.to_i64()}")
+    out.push("  %ent_4 = lshr i64 %ent_3, 30")
+    out.push("  %ent_5 = xor i64 %ent_3, %ent_4")
+    out.push("  %ent_6 = mul i64 %ent_5, ${ent_m2.to_i64()}")
+    out.push("  %ent_7 = lshr i64 %ent_6, 27")
+    out.push("  %ent_fin = xor i64 %ent_6, %ent_7")
+    out.push("  store i64 %ent_fin, ptr ${ent_sym}, align 8")
+    if need_wb {
+        let rk_m1 = derive_u64_mask(seed, "ent:rk1", 2) | 1
+        let rk_m2 = derive_u64_mask(seed, "ent:rk2", 3) | 1
+        let (e0_ea, e0_eb, e0_dr, e0_x, e0_n, e0_o, e0_a, e0_nb) = wb_ev_offsets(0)
+        let (e1_ea, e1_eb, e1_dr, e1_x, e1_n, e1_o, e1_a, e1_nb) = wb_ev_offsets(1)
+        let (e2_ea, e2_eb, e2_dr, e2_x, e2_n, e2_o, e2_a, e2_nb) = wb_ev_offsets(2)
+        out.push("  call fastcc void @_curdle_wb_rekey_${tag}(ptr ${wbt_sym}, i64 %ent_fin, i64 ${e0_ea}, i64 ${e0_eb}, i64 ${e0_dr}, i64 ${e0_x}, i64 ${e0_n}, i64 ${e0_o}, i64 ${e0_a}, i64 ${e0_nb})")
+        out.push("  %ent_r1a = add i64 %ent_fin, ${rk_m1.to_i64()}")
+        out.push("  %ent_r1 = mul i64 %ent_r1a, ${rk_m2.to_i64()}")
+        out.push("  call fastcc void @_curdle_wb_rekey_${tag}(ptr ${wbt_sym}, i64 %ent_r1, i64 ${e1_ea}, i64 ${e1_eb}, i64 ${e1_dr}, i64 ${e1_x}, i64 ${e1_n}, i64 ${e1_o}, i64 ${e1_a}, i64 ${e1_nb})")
+        out.push("  %ent_r2a = add i64 %ent_r1, ${rk_m2.to_i64()}")
+        out.push("  %ent_r2 = mul i64 %ent_r2a, ${rk_m1.to_i64()}")
+        out.push("  call fastcc void @_curdle_wb_rekey_${tag}(ptr ${wbt_sym}, i64 %ent_r2, i64 ${e2_ea}, i64 ${e2_eb}, i64 ${e2_dr}, i64 ${e2_x}, i64 ${e2_n}, i64 ${e2_o}, i64 ${e2_a}, i64 ${e2_nb})")
     }
     for vinit in vm_init_syms {
         if !vinit.is_empty() {
@@ -972,6 +1077,10 @@ priv fn format_rtk_globals_and_ctor(
     out.push("  store atomic i8 2, ptr ${ready_sym} release, align 1")
     out.push("  ret void")
     out.push("}")
+
+    if need_wb {
+        emit_wb_rekey_fn(mut out, tag, sec_part, target_os)
+    }
 
     if need_ev0 {
         emit_wb_eval_fn(mut out, rtk, 0, sec_part, target_os)
@@ -1015,7 +1124,7 @@ priv fn format_rtk_globals_and_ctor(
     out.push("  %c2 = call fastcc i64 ${at_chk_sym}(ptr ${rtc_sym}, i64 4, i64 %c1, i64 ${at_mul.to_i64()})")
     let prev_at2 = "%c2"
     if need_wb {
-        out.push("  %c3 = call fastcc i64 ${at_chk_sym}(ptr ${wbe_sym}, i64 1366, i64 %c2, i64 ${at_mul.to_i64()})")
+        out.push("  %c3 = call fastcc i64 ${at_chk_sym}(ptr ${wbe_sym}, i64 1370, i64 %c2, i64 ${at_mul.to_i64()})")
         prev_at2 = "%c3"
     }
     let ti2: u64 = 0
@@ -1212,13 +1321,76 @@ priv fn emit_wb_eval_vm_encoded(
     ev_idx: u64,
     uid: u64,
     k2_reg: str,
+    dyn_reg: str,
+    dm_reg: str,
     rtk: RtkTable,
 ) {
     let s2 = (wb_ev_rtk_slot(ev_idx) + 2) & 7
     let op_enc_masked = op_enc_val ^ rtk.vals[s2]
     let wb_sym = "@_curdle_wb_eval${ev_idx}_${rtk.tag}"
-    out.push("  %curdle_wbo_${uid} = xor i64 ${k2_reg}, ${op_enc_masked.to_i64()}")
-    out.push("  ${dst_enc} = call fastcc i64 ${wb_sym}(i64 ${a_enc}, i64 ${b_enc}, i64 %curdle_wbo_${uid}, ptr ${rtk.sym}, ptr @_curdle_wbt_${rtk.tag})")
+    out.push("  %curdle_wbo0_${uid} = xor i64 ${k2_reg}, ${op_enc_masked.to_i64()}")
+    out.push("  %curdle_wbo_${uid} = xor i64 %curdle_wbo0_${uid}, ${dm_reg}")
+    out.push("  ${dst_enc} = call fastcc i64 ${wb_sym}(i64 ${a_enc}, i64 ${b_enc}, i64 %curdle_wbo_${uid}, i64 ${dyn_reg}, ptr ${rtk.sym}, ptr @_curdle_wbt_${rtk.tag})")
+}
+
+priv fn emit_wb_eval_call_chained(
+    mut out: Vec<str>,
+    dst: str,
+    ty: str,
+    lhs: str,
+    rhs: str,
+    lhs_enc: str,
+    lhs_mask: str,
+    rhs_enc: str,
+    rhs_mask: str,
+    op_code: u64,
+    uid: u64,
+    wb_seq: u64,
+    dyn_p_reg: str,
+    wbzp_reg: str,
+    seed: str,
+    fn_name: str,
+    rtk: RtkTable,
+) -> (str, str, u64) {
+    let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
+    let (op_enc_val, da, db, dr) = wb_site_params(seed, fn_name, uid, ev_idx, op_code, rtk)
+    let s2 = (wb_ev_rtk_slot(ev_idx) + 2) & 7
+    let op_enc_masked = op_enc_val ^ rtk.vals[s2]
+    let weyl = derive_u64_mask(seed, "wb:weyl:${fn_name}", uid) | 1
+    let wb_sym = "@_curdle_wb_eval${ev_idx}_${rtk.tag}"
+    emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, weyl, dyn_p_reg, "%curdle_wbia_${uid}", "%curdle_wbib_${uid}", "%curdle_wbir_${uid}", "curdle_wbio_${uid}")
+    if ty == "i32" {
+        out.push("  %curdle_wba0_${uid} = zext i32 ${lhs} to i64")
+        out.push("  %curdle_wbb0_${uid} = zext i32 ${rhs} to i64")
+        out.push("  %curdle_wba_${uid} = xor i64 %curdle_wba0_${uid}, %curdle_wbia_${uid}")
+        out.push("  %curdle_wbb_${uid} = xor i64 %curdle_wbb0_${uid}, %curdle_wbib_${uid}")
+        out.push("  %curdle_wbo0_${uid} = xor i64 %curdle_wbio_${uid}_k2, ${op_enc_masked.to_i64()}")
+        out.push("  %curdle_wbo_${uid} = xor i64 %curdle_wbo0_${uid}, %curdle_wbio_${uid}_dm")
+        out.push("  %curdle_wbre_${uid} = call fastcc i64 ${wb_sym}(i64 %curdle_wba_${uid}, i64 %curdle_wbb_${uid}, i64 %curdle_wbo_${uid}, i64 %curdle_wbio_${uid}_dyn, ptr ${rtk.sym}, ptr @_curdle_wbt_${rtk.tag})")
+        out.push("  %curdle_wbr_${uid} = xor i64 %curdle_wbre_${uid}, %curdle_wbir_${uid}")
+        out.push("  ${dst} = trunc i64 %curdle_wbr_${uid} to i32")
+        return ("", "", 0)
+    }
+    if !lhs_enc.is_empty() {
+        out.push("  %curdle_crka0_${uid} = xor i64 ${lhs_mask}, %curdle_wbia_${uid}")
+        out.push("  %curdle_crka_${uid} = add i64 %curdle_crka0_${uid}, ${wbzp_reg}")
+        out.push("  %curdle_wba_${uid} = xor i64 ${lhs_enc}, %curdle_crka_${uid}")
+    } else {
+        out.push("  %curdle_wba_${uid} = xor i64 ${lhs}, %curdle_wbia_${uid}")
+    }
+    if !rhs_enc.is_empty() {
+        out.push("  %curdle_crkb0_${uid} = xor i64 ${rhs_mask}, %curdle_wbib_${uid}")
+        out.push("  %curdle_crkb_${uid} = add i64 %curdle_crkb0_${uid}, ${wbzp_reg}")
+        out.push("  %curdle_wbb_${uid} = xor i64 ${rhs_enc}, %curdle_crkb_${uid}")
+    } else {
+        out.push("  %curdle_wbb_${uid} = xor i64 ${rhs}, %curdle_wbib_${uid}")
+    }
+    out.push("  %curdle_wbo0_${uid} = xor i64 %curdle_wbio_${uid}_k2, ${op_enc_masked.to_i64()}")
+    out.push("  %curdle_wbo_${uid} = xor i64 %curdle_wbo0_${uid}, %curdle_wbio_${uid}_dm")
+    out.push("  %curdle_wbre_${uid} = call fastcc i64 ${wb_sym}(i64 %curdle_wba_${uid}, i64 %curdle_wbb_${uid}, i64 %curdle_wbo_${uid}, i64 %curdle_wbio_${uid}_dyn, ptr ${rtk.sym}, ptr @_curdle_wbt_${rtk.tag})")
+    let unmask_idx = out.len()
+    out.push("  ${dst} = xor i64 %curdle_wbre_${uid}, %curdle_wbir_${uid}")
+    ("%curdle_wbre_${uid}", "%curdle_wbir_${uid}", unmask_idx)
 }
 
 priv fn emit_wb_eval_call(
@@ -1230,32 +1402,12 @@ priv fn emit_wb_eval_call(
     op_code: u64,
     uid: u64,
     wb_seq: u64,
+    dyn_p_reg: str,
     seed: str,
     fn_name: str,
     rtk: RtkTable,
 ) {
-    let ev_idx = wb_ev_for_site(seed, fn_name, wb_seq)
-    let (op_enc_val, da, db, dr) = wb_site_params(seed, fn_name, uid, ev_idx, op_code, rtk)
-    let s2 = (wb_ev_rtk_slot(ev_idx) + 2) & 7
-    let op_enc_masked = op_enc_val ^ rtk.vals[s2]
-    let wb_sym = "@_curdle_wb_eval${ev_idx}_${rtk.tag}"
-    emit_wb_site_io_masks(mut out, rtk, ev_idx, da, db, dr, "%curdle_wbia_${uid}", "%curdle_wbib_${uid}", "%curdle_wbir_${uid}", "curdle_wbio_${uid}")
-    if ty == "i32" {
-        out.push("  %curdle_wba0_${uid} = zext i32 ${lhs} to i64")
-        out.push("  %curdle_wbb0_${uid} = zext i32 ${rhs} to i64")
-        out.push("  %curdle_wba_${uid} = xor i64 %curdle_wba0_${uid}, %curdle_wbia_${uid}")
-        out.push("  %curdle_wbb_${uid} = xor i64 %curdle_wbb0_${uid}, %curdle_wbib_${uid}")
-        out.push("  %curdle_wbo_${uid} = xor i64 %curdle_wbio_${uid}_k2, ${op_enc_masked.to_i64()}")
-        out.push("  %curdle_wbre_${uid} = call fastcc i64 ${wb_sym}(i64 %curdle_wba_${uid}, i64 %curdle_wbb_${uid}, i64 %curdle_wbo_${uid}, ptr ${rtk.sym}, ptr @_curdle_wbt_${rtk.tag})")
-        out.push("  %curdle_wbr_${uid} = xor i64 %curdle_wbre_${uid}, %curdle_wbir_${uid}")
-        out.push("  ${dst} = trunc i64 %curdle_wbr_${uid} to i32")
-    } else {
-        out.push("  %curdle_wba_${uid} = xor i64 ${lhs}, %curdle_wbia_${uid}")
-        out.push("  %curdle_wbb_${uid} = xor i64 ${rhs}, %curdle_wbib_${uid}")
-        out.push("  %curdle_wbo_${uid} = xor i64 %curdle_wbio_${uid}_k2, ${op_enc_masked.to_i64()}")
-        out.push("  %curdle_wbre_${uid} = call fastcc i64 ${wb_sym}(i64 %curdle_wba_${uid}, i64 %curdle_wbb_${uid}, i64 %curdle_wbo_${uid}, ptr ${rtk.sym}, ptr @_curdle_wbt_${rtk.tag})")
-        out.push("  ${dst} = xor i64 %curdle_wbre_${uid}, %curdle_wbir_${uid}")
-    }
+    let _ = emit_wb_eval_call_chained(mut out, dst, ty, lhs, rhs, "", "", "", "", op_code, uid, wb_seq, dyn_p_reg, "%curdle_wbzp", seed, fn_name, rtk)
 }
 
 priv fn emit_mba_op(
@@ -1271,7 +1423,7 @@ priv fn emit_mba_op(
     fn_name: str,
     rtk: RtkTable,
 ) {
-    emit_mba_op_wb(mut out, dst, ty, a, b, op_kind, variant, uid, uid, seed, fn_name, rtk)
+    emit_mba_op_wb(mut out, dst, ty, a, b, op_kind, variant, uid, uid, "%curdle_dyn_p", seed, fn_name, rtk)
 }
 
 priv fn emit_mba_op_wb(
@@ -1284,12 +1436,13 @@ priv fn emit_mba_op_wb(
     variant: u64,
     uid: u64,
     wb_seq: u64,
+    dyn_p_reg: str,
     seed: str,
     fn_name: str,
     rtk: RtkTable,
 ) {
     if (variant == 7 && op_kind <= 2) || (variant >= 2 && (op_kind == 3 || op_kind == 4)) {
-        emit_wb_eval_call(mut out, dst, ty, a, b, op_kind, uid, wb_seq, seed, fn_name, rtk)
+        emit_wb_eval_call(mut out, dst, ty, a, b, op_kind, uid, wb_seq, dyn_p_reg, seed, fn_name, rtk)
         return
     }
     let slot_a = 4 + (uid % 4)
@@ -1328,7 +1481,7 @@ priv fn emit_mba_op_wb(
             out.push("  %curdle_mm3_${uid} = mul i32 %curdle_mm1_${uid}, %curdle_mm2_${uid}")
             out.push("  %curdle_mm4_${uid} = mul i32 ${b}, ${mk32}")
             if variant >= 3 {
-                emit_wb_eval_call(mut out, "%curdle_mm5_${uid}", "i32", "%curdle_mm3_${uid}", "%curdle_mm4_${uid}", 2, uid, wb_seq, seed, fn_name, rtk)
+                emit_wb_eval_call(mut out, "%curdle_mm5_${uid}", "i32", "%curdle_mm3_${uid}", "%curdle_mm4_${uid}", 2, uid, wb_seq, dyn_p_reg, seed, fn_name, rtk)
             } else {
                 out.push("  %curdle_mm5_${uid} = sub i32 %curdle_mm3_${uid}, %curdle_mm4_${uid}")
             }
@@ -1343,7 +1496,7 @@ priv fn emit_mba_op_wb(
             out.push("  %curdle_mm3_${uid} = mul i64 %curdle_mm1_${uid}, %curdle_mm2_${uid}")
             out.push("  %curdle_mm4_${uid} = mul i64 ${b}, ${mk64}")
             if variant >= 3 {
-                emit_wb_eval_call(mut out, "%curdle_mm5_${uid}", "i64", "%curdle_mm3_${uid}", "%curdle_mm4_${uid}", 2, uid, wb_seq, seed, fn_name, rtk)
+                emit_wb_eval_call(mut out, "%curdle_mm5_${uid}", "i64", "%curdle_mm3_${uid}", "%curdle_mm4_${uid}", 2, uid, wb_seq, dyn_p_reg, seed, fn_name, rtk)
             } else {
                 out.push("  %curdle_mm5_${uid} = sub i64 %curdle_mm3_${uid}, %curdle_mm4_${uid}")
             }
@@ -1944,9 +2097,44 @@ priv fn apply_mba_and_const_hiding(
     let ov_as: Vec<str> = []
     let ov_bs: Vec<str> = []
 
+    let dsfx = ""
+    let dsfx_n: u64 = 0
+    while true {
+        if !mba_fn_uses_ident_or_label(fn_lines, "curdle_dyn_p${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_wbzp${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_ent_v${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_tsc_v${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_stk_v${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_d0a${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_d0${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_d1${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_d2${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_d3${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_zpk1p${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_zpk1${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_zpk2p${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_zpk2${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_zpmp${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_zpm${dsfx}")
+            && !mba_fn_uses_ident_or_label(fn_lines, "curdle_zp0${dsfx}")
+        {
+            break
+        }
+        dsfx = "_${dsfx_n}"
+        dsfx_n += 1
+    }
+    let dyn_p_reg = "%curdle_dyn_p${dsfx}"
+    let wbzp_reg = "%curdle_wbzp${dsfx}"
+
     let uid: u64 = 0
     let block_wb_calls: u64 = 0
     let fn_wb_calls: u64 = 0
+    let used_chain = false
+    let chain_dsts: Vec<str> = []
+    let chain_encs: Vec<str> = []
+    let chain_masks: Vec<str> = []
+    let chain_uidxs: Vec<u64> = []
+    let chain_def_is: Vec<u64> = []
     let i: u64 = 1
     let last_idx = fn_lines.len() - 1
     while i < last_idx {
@@ -1954,6 +2142,11 @@ priv fn apply_mba_and_const_hiding(
         let t = line.trim()
         if mba_extract_block_label(line) is .Some(_) {
             block_wb_calls = 0
+            chain_dsts = []
+            chain_encs = []
+            chain_masks = []
+            chain_uidxs = []
+            chain_def_is = []
         }
 
         if !t.starts_with("%curdle_") {
@@ -2011,7 +2204,7 @@ priv fn apply_mba_and_const_hiding(
                             } else {
                                 v0
                             }
-                            emit_mba_op_wb(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, wb_seq_cur, seed, fn_name, rtk)
+                            emit_mba_op_wb(mut out, dst, ov_tys[oi], ov_as[oi], ov_bs[oi], ov_kinds[oi], variant, uid, wb_seq_cur, dyn_p_reg, seed, fn_name, rtk)
                             uid += 1
                             mba_count += 1
                             matched_ov = true
@@ -2045,13 +2238,22 @@ priv fn apply_mba_and_const_hiding(
                             } else {
                                 5
                             }
+                            let ci_a = mba_find_chain_idx(chain_dsts, ha)
+                            let ci_b = mba_find_chain_idx(chain_dsts, hb)
+                            let su_a = ci_a >= 0 && bop.ty == "i64" && op_kind <= 4 && mba_chain_single_use(out, chain_uidxs[ci_a.to_u64()], fn_lines, chain_def_is[ci_a.to_u64()], i, last_idx, ha)
+                            let su_b = ci_b >= 0 && bop.ty == "i64" && op_kind <= 4 && mba_chain_single_use(out, chain_uidxs[ci_b.to_u64()], fn_lines, chain_def_is[ci_b.to_u64()], i, last_idx, hb)
+                            let do_chain = (su_a || su_b) && block_wb_calls < 3 && fn_wb_calls < 5
                             let mod_n: u64 = if op_kind == 5 { 2 } else if op_kind >= 3 { 5 } else { 7 }
                             let v0 = derive_u64_mask(seed, fn_name, uid + 0x4d42) % mod_n
                             let sub_v = derive_u64_mask(seed, fn_name, uid + 0x4650) % 4
                             let force_wb = block_wb_calls == 0 && fn_wb_calls < 3 && (mba_count - before_mba >= (fn_wb_calls + 1) * 9)
                             let can_wb = block_wb_calls == 0 && fn_wb_calls < 3
                             let wb_seq_cur = fn_wb_calls
-                            let variant = if op_kind == 5 && (v0 == 1 || force_wb) {
+                            let variant = if do_chain {
+                                block_wb_calls += 1
+                                fn_wb_calls += 1
+                                if op_kind >= 3 { 2 } else { 7 }
+                            } else if op_kind == 5 && (v0 == 1 || force_wb) {
                                 if (sub_v >= 2 || force_wb) && can_wb {
                                     block_wb_calls += 1
                                     fn_wb_calls += 1
@@ -2082,7 +2284,32 @@ priv fn apply_mba_and_const_hiding(
                             } else {
                                 v0
                             }
-                            emit_mba_op_wb(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, wb_seq_cur, seed, fn_name, rtk)
+                            let is_direct_wb = (variant == 7 && op_kind <= 2) || (variant >= 2 && (op_kind == 3 || op_kind == 4))
+                            if is_direct_wb && bop.ty == "i64" {
+                                let la_enc = if ci_a >= 0 { chain_encs[ci_a.to_u64()].clone() } else { "" }
+                                let la_msk = if ci_a >= 0 { chain_masks[ci_a.to_u64()].clone() } else { "" }
+                                let rb_enc = if ci_b >= 0 { chain_encs[ci_b.to_u64()].clone() } else { "" }
+                                let rb_msk = if ci_b >= 0 { chain_masks[ci_b.to_u64()].clone() } else { "" }
+                                if !la_enc.is_empty() || !rb_enc.is_empty() {
+                                    used_chain = true
+                                }
+                                let (new_enc, new_msk, new_uidx) = emit_wb_eval_call_chained(mut out, dst, bop.ty, ha, hb, la_enc, la_msk, rb_enc, rb_msk, op_kind, uid, wb_seq_cur, dyn_p_reg, wbzp_reg, seed, fn_name, rtk)
+                                if su_a && !mba_is_unnamed_ssa(chain_dsts[ci_a.to_u64()]) {
+                                    out[chain_uidxs[ci_a.to_u64()]] = ""
+                                }
+                                if su_b && ci_b != ci_a && !mba_is_unnamed_ssa(chain_dsts[ci_b.to_u64()]) {
+                                    out[chain_uidxs[ci_b.to_u64()]] = ""
+                                }
+                                if !new_enc.is_empty() {
+                                    chain_dsts.push(dst.clone())
+                                    chain_encs.push(new_enc)
+                                    chain_masks.push(new_msk)
+                                    chain_uidxs.push(new_uidx)
+                                    chain_def_is.push(i)
+                                }
+                            } else {
+                                emit_mba_op_wb(mut out, dst, bop.ty, ha, hb, op_kind, variant, uid, wb_seq_cur, dyn_p_reg, seed, fn_name, rtk)
+                            }
                             uid += 1
                             mba_count += 1
                             i += 1
@@ -2238,10 +2465,245 @@ priv fn apply_mba_and_const_hiding(
     }
 
     out.push(fn_lines[last_idx].clone())
-    if mba_count > before_mba || const_count > before_const {
-        return ensure_unflattened_rtk_guard(move out, rtk)
+    let clean_out: Vec<str> = []
+    for ol in out {
+        if !ol.is_empty() {
+            clean_out.push(ol.clone())
+        }
     }
-    out
+    let guarded = if mba_count > before_mba || const_count > before_const {
+        ensure_unflattened_rtk_guard(move clean_out, rtk)
+    } else {
+        clean_out
+    }
+    if fn_wb_calls > 0 {
+        return inject_wb_dyn_init(move guarded, rtk, used_chain, dsfx, seed, fn_name)
+    }
+    guarded
+}
+
+priv fn mba_is_unnamed_ssa(reg: str) -> bool {
+    reg.starts_with("%") && mba_is_all_digits(reg[1..reg.len()].clone())
+}
+
+priv fn mba_hex_nibble(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { 'a' + (v - 10) }
+}
+
+priv fn mba_hex_encode_bytes(bs: Vec<u8>) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < bs.len() {
+        let b = bs[i]
+        out.push_byte(mba_hex_nibble((b >> 4) & 15))
+        out.push_byte(mba_hex_nibble(b & 15))
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn mba_unescape_ir_quoted_hex(inner: str) -> str {
+    let raw: Vec<u8> = []
+    let i: u64 = 0
+    let n = inner.len()
+    while i < n {
+        if inner.byte(i) == '\\' && i + 1 < n && inner.byte(i + 1) == '\\' {
+            raw.push('\\')
+            i += 2
+            continue
+        }
+        if inner.byte(i) == '\\' && i + 2 < n {
+            if mba_hex_val(inner.byte(i + 1)) is .Some(hi) {
+                if mba_hex_val(inner.byte(i + 2)) is .Some(lo) {
+                    raw.push((hi << 4) | lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        raw.push(inner.byte(i))
+        i += 1
+    }
+    mba_hex_encode_bytes(raw)
+}
+
+priv fn mba_canon_ssa_name(reg: str) -> str {
+    let bare = if reg.starts_with("%") { reg[1..reg.len()] } else { reg }
+    if bare.is_empty() {
+        return ""
+    }
+    if bare.len() >= 2 && bare.starts_with("\"") && bare.ends_with("\"") {
+        let h = mba_unescape_ir_quoted_hex(bare[1..(bare.len() - 1)].clone())
+        return "N:${h}"
+    }
+    if mba_is_all_digits(bare.clone()) {
+        return "U:${bare}"
+    }
+    let h = mba_hex_encode_bytes(std.bytes.of_str(bare))
+    "N:${h}"
+}
+
+priv fn mba_find_chain_idx(dsts: Vec<str>, name: str) -> i64 {
+    if !name.starts_with("%") {
+        return -1
+    }
+    let cname = mba_canon_ssa_name(name)
+    let i: u64 = 0
+    while i < dsts.len() {
+        if mba_canon_ssa_name(dsts[i]) == cname {
+            return i.to_i64()
+        }
+        i += 1
+    }
+    -1
+}
+
+priv fn mba_line_uses_ssa_reg(ln: str, reg: str) -> bool {
+    let target = mba_canon_ssa_name(reg)
+    if target.is_empty() {
+        return false
+    }
+    let in_q = false
+    let i: u64 = 0
+    let n = ln.len()
+    while i < n {
+        let ch = ln.byte(i)
+        if !in_q && ch == ';' {
+            break
+        }
+        if !in_q && ch == '%' {
+            if i + 1 < n && ln.byte(i + 1) == '"' {
+                let j = i + 2
+                while j < n && ln.byte(j) != '"' {
+                    j += 1
+                }
+                if j < n {
+                    let h = mba_unescape_ir_quoted_hex(ln[(i + 2)..j].clone())
+                    if "N:${h}" == target {
+                        return true
+                    }
+                }
+                i = if j < n { j + 1 } else { n }
+                continue
+            }
+            let j = i + 1
+            while j < n && mba_is_ssa_ident_byte(ln.byte(j)) {
+                j += 1
+            }
+            if j > i + 1 {
+                let tok = ln[(i + 1)..j]
+                let cand = if mba_is_all_digits(tok.clone()) {
+                    "U:${tok}"
+                } else {
+                    let h = mba_hex_encode_bytes(std.bytes.of_str(tok))
+                    "N:${h}"
+                }
+                if cand == target {
+                    return true
+                }
+            }
+            i = j
+            continue
+        }
+        if ch == '"' {
+            in_q = !in_q
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn mba_chain_single_use(out: Vec<str>, uidx: u64, fn_lines: Vec<str>, def_i: u64, cur_i: u64, last_idx: u64, reg: str) -> bool {
+    let oi: u64 = 1
+    while oi < out.len() {
+        if oi != uidx && mba_line_uses_ssa_reg(out[oi], reg) {
+            return false
+        }
+        oi += 1
+    }
+    let fi: u64 = 1
+    while fi < last_idx {
+        if fi != def_i && fi != cur_i && mba_line_uses_ssa_reg(fn_lines[fi], reg) {
+            return false
+        }
+        fi += 1
+    }
+    true
+}
+
+priv fn inject_wb_dyn_init(move fn_lines: Vec<str>, rtk: RtkTable, need_zp: bool, dsfx: str, seed: str, fn_name: str) -> Vec<str> {
+    if fn_lines.len() < 3 {
+        return fn_lines
+    }
+    let init1_stmt = "call void @_curdle_rtk_init_${rtk.tag}()"
+    let init2_stmt = "call void @_curdle_rtk2_init_${rtk.tag}()"
+    let first_body: u64 = 1
+    let last_idx = fn_lines.len() - 1
+    while first_body < last_idx {
+        if !mba_strip_comment_trim(fn_lines[first_body]).is_empty() {
+            break
+        }
+        first_body += 1
+    }
+    let alloca_at = if first_body < last_idx && mba_extract_block_label(fn_lines[first_body]) is .Some(_) {
+        first_body + 1
+    } else {
+        first_body
+    }
+    let init_at: u64 = 0
+    let k: u64 = 1
+    while k < last_idx {
+        let ct = mba_strip_comment_trim(fn_lines[k])
+        if ct == init1_stmt || ct == init2_stmt {
+            let s = k + 1
+            while s < last_idx && s <= k + 4 {
+                if mba_extract_block_label(fn_lines[s]) is .Some(_) {
+                    init_at = s + 1
+                    break
+                }
+                s += 1
+            }
+            if init_at > 0 {
+                break
+            }
+        }
+        k += 1
+    }
+    if init_at == 0 {
+        init_at = alloca_at
+    }
+    let d_mul = derive_u64_mask(seed, "wb:dseed:${fn_name}", 1) | 1
+    let res: Vec<str> = []
+    let idx: u64 = 0
+    while idx < fn_lines.len() {
+        if idx == alloca_at {
+            res.push("  %curdle_dyn_p${dsfx} = alloca i64, align 8")
+        }
+        if idx == init_at {
+            res.push("  %curdle_ent_v${dsfx} = load i64, ptr @_curdle_ent_${rtk.tag}, align 8")
+            res.push("  %curdle_tsc_v${dsfx} = call i64 @llvm.readcyclecounter()")
+            res.push("  %curdle_stk_v${dsfx} = ptrtoint ptr %curdle_dyn_p${dsfx} to i64")
+            res.push("  %curdle_d0a${dsfx} = xor i64 %curdle_ent_v${dsfx}, %curdle_tsc_v${dsfx}")
+            res.push("  %curdle_d0${dsfx} = xor i64 %curdle_d0a${dsfx}, %curdle_stk_v${dsfx}")
+            res.push("  %curdle_d1${dsfx} = mul i64 %curdle_d0${dsfx}, ${d_mul.to_i64()}")
+            res.push("  %curdle_d2${dsfx} = lshr i64 %curdle_d1${dsfx}, 31")
+            res.push("  %curdle_d3${dsfx} = xor i64 %curdle_d1${dsfx}, %curdle_d2${dsfx}")
+            res.push("  store i64 %curdle_d3${dsfx}, ptr %curdle_dyn_p${dsfx}, align 8")
+            if need_zp {
+                res.push("  %curdle_zpk1p${dsfx} = getelementptr inbounds [8 x i64], ptr ${rtk.sym}, i64 0, i64 7")
+                res.push("  %curdle_zpk1${dsfx} = load i64, ptr %curdle_zpk1p${dsfx}, align 8")
+                res.push("  %curdle_zpk2p${dsfx} = getelementptr inbounds [8 x i64], ptr ${rtk.sym}, i64 0, i64 0")
+                res.push("  %curdle_zpk2${dsfx} = load i64, ptr %curdle_zpk2p${dsfx}, align 8")
+                res.push("  %curdle_zpmp${dsfx} = getelementptr inbounds [10960 x i8], ptr @_curdle_wbt_${rtk.tag}, i64 0, i64 10896")
+                res.push("  %curdle_zpm${dsfx} = load i64, ptr %curdle_zpmp${dsfx}, align 8")
+                res.push("  %curdle_zp0${dsfx} = xor i64 %curdle_zpm${dsfx}, %curdle_zpk1${dsfx}")
+                res.push("  %curdle_wbzp${dsfx} = xor i64 %curdle_zp0${dsfx}, %curdle_zpk2${dsfx}")
+            }
+        }
+        res.push(fn_lines[idx].clone())
+        idx += 1
+    }
+    res
 }
 
 priv fn mba_strip_comment_trim(line: str) -> str {
@@ -2910,12 +3372,12 @@ test "startup RTK constructor derives keys from zeroinitializer and encoded shar
     assert !t_only0.contains("define linkonce_odr hidden fastcc i64 @_curdle_wb_eval1_")
     assert !t_only0.contains("define linkonce_odr hidden fastcc i64 @_curdle_wb_eval2_")
     assert t_only0.contains("= comdat any")
-    assert t_only0.contains("linkonce_odr hidden unnamed_addr constant [1366 x i64]")
+    assert t_only0.contains("linkonce_odr hidden unnamed_addr constant [1370 x i64]")
     assert t_only0.contains("define linkonce_odr hidden fastcc i64 @_curdle_at_chk_")
     let (l_mac, _) = format_rtk_globals_and_ctor("rtk-unit-seed", rtk, [], [], "", false, "", "section \"__TEXT,__curdle_x,regular,pure_instructions\"", "macos", false, true, false)
     let t_mac = std.text.join(l_mac, "\n")
     assert !t_mac.contains("comdat")
-    assert t_mac.contains("linkonce_odr hidden unnamed_addr constant [1366 x i64]")
+    assert t_mac.contains("linkonce_odr hidden unnamed_addr constant [1370 x i64]")
     assert t_mac.contains("define linkonce_odr hidden fastcc i64 @_curdle_at_chk_")
     assert t_mac.contains("define linkonce_odr hidden fastcc i64 @_curdle_wb_eval1_")
     assert !t_mac.contains("define linkonce_odr hidden fastcc i64 @_curdle_wb_eval0_")
