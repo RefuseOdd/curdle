@@ -1,6 +1,6 @@
 namespace curdle
 
-pub const CURDLE_VERSION: str = "0.5.13"
+pub const CURDLE_VERSION: str = "0.5.14"
 
 @derive(std.Eq, Copy)
 pub enum VmIsa {

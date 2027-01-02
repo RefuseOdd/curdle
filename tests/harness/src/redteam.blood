@@ -73,28 +73,40 @@ priv fn count_ir_basic_blocks(fn_body: str) -> u64 {
     cnt
 }
 
-priv fn check_wb_o3_no_low16_unmask(o3_ir: str) -> bool {
+priv fn check_wb_o3_full64_no_unmask(o3_ir: str) -> bool {
     let ev: u64 = 0
     while ev < 3 {
         let body = extract_ir_fn_body(o3_ir, "@_curdle_wb_eval${ev}_")
         if !body.is_empty() {
-            let io_base = 3864 + ev * 24
+            let io_base = 6216 + ev * 24
             if body.contains("i64 ${io_base}") || body.contains("i64 ${io_base + 8}") || body.contains("i64 ${io_base + 16}") {
                 return false
             }
-            if !body.contains("lshr i64 %a_enc, 16") {
-                return false
-            }
+            let add_guards: u64 = 0
             for ln in body.lines() {
                 let lt = ln.trim()
+                if lt.contains(" = add i64 ") {
+                    add_guards += 1
+                }
                 if lt.contains(" = xor i64 ") {
-                    if lt.contains("%a_enc") && !lt.contains("xor i64 %a_enc, %b_enc") && !lt.contains("xor i64 %b_enc, %a_enc") {
+                    if lt.contains("%a_enc") || lt.contains("%b_enc") {
                         return false
                     }
-                    if (lt.contains("%b_enc") || lt.contains("%b_eff")) && (lt.contains("%ia_u") || lt.contains("%ib_u") || lt.contains("%io_") || lt.contains("%sa0") || lt.contains("%sb0") || lt.contains("%sr0")) {
+                    let eq_p = lt.find(" = ") catch { NotFound => 0 }
+                    let rhs = if eq_p > 0 { lt[(eq_p + 3)..lt.len()].clone() } else { lt.clone() }
+                    if rhs.contains("%sa0") || rhs.contains("%sb0") || rhs.contains("%sr0") {
+                        return false
+                    }
+                    if (rhs.contains("%ae_hi") && rhs.contains("%sa_hi"))
+                        || (rhs.contains("%be_hi") && rhs.contains("%sb_hi"))
+                        || (rhs.contains("%ae_hi") && rhs.contains("%be_hi"))
+                    {
                         return false
                     }
                 }
+            }
+            if add_guards < 10 {
+                return false
             }
         }
         ev += 1
@@ -271,7 +283,7 @@ priv fn replace_wb_eval_with_dump_switch_ir(ir: str) -> str {
             if t == "%op = and i64 %c_op, 7" {
                 let s0: u64 = if cur_ev == 0 { 6 } else if cur_ev == 1 { 5 } else { 7 }
                 let s2 = (s0 + 2) & 7
-                let io_base = 3864 + cur_ev * 24
+                let io_base = 6216 + cur_ev * 24
                 let op_xor: u64 = if cur_ev == 1 { 2 } else if cur_ev == 2 { 1 } else { 0 }
                 let op_add: u64 = if cur_ev == 1 { 3 } else if cur_ev == 2 { 4 } else { 1 }
                 let op_sub: u64 = if cur_ev == 1 { 0 } else if cur_ev == 2 { 3 } else { 2 }
@@ -279,9 +291,9 @@ priv fn replace_wb_eval_with_dump_switch_ir(ir: str) -> str {
                 let op_or: u64 = if cur_ev == 1 { 1 } else if cur_ev == 2 { 2 } else { 4 }
                 out.push("  %d_k2p = getelementptr inbounds [8 x i64], ptr %rtk, i64 0, i64 ${s2}")
                 out.push("  %d_k2 = load i64, ptr %d_k2p, align 8")
-                out.push("  %d_ap = getelementptr inbounds [3936 x i8], ptr %wbt, i64 0, i64 ${io_base}")
-                out.push("  %d_bp = getelementptr inbounds [3936 x i8], ptr %wbt, i64 0, i64 ${io_base + 8}")
-                out.push("  %d_rp = getelementptr inbounds [3936 x i8], ptr %wbt, i64 0, i64 ${io_base + 16}")
+                out.push("  %d_ap = getelementptr inbounds [6320 x i8], ptr %wbt, i64 0, i64 ${io_base}")
+                out.push("  %d_bp = getelementptr inbounds [6320 x i8], ptr %wbt, i64 0, i64 ${io_base + 8}")
+                out.push("  %d_rp = getelementptr inbounds [6320 x i8], ptr %wbt, i64 0, i64 ${io_base + 16}")
                 out.push("  %d_am = load i64, ptr %d_ap, align 8")
                 out.push("  %d_bm = load i64, ptr %d_bp, align 8")
                 out.push("  %d_rm = load i64, ptr %d_rp, align 8")
@@ -582,8 +594,8 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         rm_rf(tmp)
         return 1
     }
-    if !check_wb_o3_no_low16_unmask(reg_o3_txt) || !check_wb_o3_no_low16_unmask(stk_o3_txt) {
-        std.sys.Stdio.eprintln("redteam: POST-O3 LOW-16-BIT UNMASK DETECTED inside @_curdle_wb_eval*")
+    if !check_wb_o3_full64_no_unmask(reg_o3_txt) || !check_wb_o3_full64_no_unmask(stk_o3_txt) {
+        std.sys.Stdio.eprintln("redteam: POST-O3 FULL-64-BIT UNMASK DETECTED inside @_curdle_wb_eval*")
         rm_rf(tmp)
         return 1
     }
@@ -620,8 +632,8 @@ pub fn cmd_redteam(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sy
         return 1
     }
     let both_o3_txt = std.sys.Fs.read_text(both_o3) catch { _ => "" }
-    if !check_wb_o3_no_low16_unmask(both_o3_txt) {
-        std.sys.Stdio.eprintln("redteam: POST-O3 LOW-16-BIT UNMASK DETECTED inside @_curdle_wb_eval* (both-VM IR)")
+    if !check_wb_o3_full64_no_unmask(both_o3_txt) {
+        std.sys.Stdio.eprintln("redteam: POST-O3 FULL-64-BIT UNMASK DETECTED inside @_curdle_wb_eval* (both-VM IR)")
         rm_rf(tmp)
         return 1
     }

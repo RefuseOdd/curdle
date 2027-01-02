@@ -1,6 +1,6 @@
 Package {
     name: "curdle"
-    version: "0.5.13"
+    version: "0.5.14"
     entry: "curdle.main"
     src: "src"
     ffi: Ffi {}
