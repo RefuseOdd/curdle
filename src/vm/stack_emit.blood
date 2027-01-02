@@ -1266,6 +1266,7 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
 
     let sbin_lbls: Vec<str> = ["svm_add", "svm_sub", "svm_mul", "svm_udiv", "svm_sdiv", "svm_urem", "svm_srem", "svm_and", "svm_or", "svm_xor", "svm_shl", "svm_lshr", "svm_ashr"]
     let sbin_ops: Vec<str> = ["add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "and", "or", "xor", "shl", "lshr", "ashr"]
+    let swb_prim = vm_derive_u64(seed, fn_name, "sh_wb") % 3
     let sbi: u64 = 0
     while sbi < sbin_lbls.len() {
         let lbl = sbin_lbls[sbi]
@@ -1274,14 +1275,20 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
         emit_svm_stk_pop(mut out, "%${lbl}_va", "${lbl}_pa")
         emit_svm_acc_load(mut out, "%${lbl}_vb", "${lbl}_lb")
         if op == "xor" {
-            let v = vm_derive_u64(seed, fn_name, "sh_xor") % 4
+            let v = if swb_prim == 0 { 7 } else { vm_derive_u64(seed, fn_name, "sh_xor") % 4 }
             emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 0, v, 9501, seed, fn_name, rtk)
         } else if op == "add" {
-            let v = vm_derive_u64(seed, fn_name, "sh_add") % 4
+            let v = if swb_prim == 1 { 7 } else { vm_derive_u64(seed, fn_name, "sh_add") % 4 }
             emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 1, v, 9502, seed, fn_name, rtk)
         } else if op == "sub" {
-            let v = vm_derive_u64(seed, fn_name, "sh_sub") % 4
+            let v = if swb_prim == 2 { 7 } else { vm_derive_u64(seed, fn_name, "sh_sub") % 4 }
             emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 2, v, 9503, seed, fn_name, rtk)
+        } else if op == "and" {
+            let v = vm_derive_u64(seed, fn_name, "sh_and") % 3
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 3, v, 9504, seed, fn_name, rtk)
+        } else if op == "or" {
+            let v = vm_derive_u64(seed, fn_name, "sh_or") % 3
+            emit_mba_op(mut out, "%${lbl}_r", "i64", "%${lbl}_va", "%${lbl}_vb", 4, v, 9505, seed, fn_name, rtk)
         } else {
             out.push("  %${lbl}_r = ${op} i64 %${lbl}_va, %${lbl}_vb")
         }
@@ -1302,13 +1309,18 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
     let alt_base: Vec<u64> = [5, 5, 5, 1]
     let alt_dt: Vec<str> = ["sdt_adda", "sdt_suba", "sdt_xora", "sdt_mula"]
     let alt_keys: Vec<str> = ["sha_add", "sha_sub", "sha_xor", "sha_mul"]
+    let swb_pick = vm_derive_u64(seed, fn_name, "sha_wb") % 4
     let al_i: u64 = 0
     while al_i < 4 {
         let px = alt_pfx[al_i]
         out.push("${alt_lbls[al_i]}:")
         emit_svm_stk_pop(mut out, "%${px}_va", "${px}_pa")
         emit_svm_acc_load(mut out, "%${px}_vb", "${px}_lb")
-        let sv = alt_base[al_i] + (vm_derive_u64(seed, fn_name, alt_keys[al_i]) & 1)
+        let sv = if al_i == swb_pick {
+            alt_base[al_i] + 2
+        } else {
+            alt_base[al_i] + (vm_derive_u64(seed, fn_name, alt_keys[al_i]) % 3)
+        }
         emit_mba_op(mut out, "%${px}_r", "i64", "%${px}_va", "%${px}_vb", alt_mba[al_i], sv, 9511 + al_i, seed, fn_name, rtk)
         emit_svm_acc_store(mut out, "%${px}_r", "${px}_sa")
         emit_svm_threaded_dispatch(mut out, alt_dt[al_i], site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -1390,7 +1402,8 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
 
     let sim_lbls: Vec<str> = ["svm_sup_add_imm", "svm_sup_sub_imm", "svm_sup_xor_imm", "svm_sup_mul_imm", "svm_sup_and_imm"]
     let sim_mba: Vec<u64> = [1, 2, 0, 5, 3]
-    let sim_mod: Vec<u64> = [7, 7, 7, 3, 2]
+    let sim_mod: Vec<u64> = [8, 8, 8, 4, 3]
+    let swb_sim = vm_derive_u64(seed, fn_name, "ssup_imm_wb") % 3
     let sim_i: u64 = 0
     while sim_i < 5 {
         let oid = 44 + sim_i
@@ -1400,7 +1413,8 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
         out.push("  %ss${oid}_dst = lshr i64 %ss${oid}_a1, 32")
         out.push("  %ss${oid}_src = and i64 %ss${oid}_a1, 4294967295")
         emit_svm_slot_load(mut out, "%svm_frm", n_regs, "%ss${oid}_src", "%ss${oid}_va", "ss${oid}_l")
-        emit_mba_op(mut out, "%ss${oid}_r", "i64", "%ss${oid}_va", "%ss${oid}_c", sim_mba[sim_i], vm_derive_u64(seed, fn_name, "ssup${oid}") % sim_mod[sim_i], 9521 + sim_i, seed, fn_name, rtk)
+        let sv = if sim_i == swb_sim { 7 } else { vm_derive_u64(seed, fn_name, "ssup${oid}") % sim_mod[sim_i] }
+        emit_mba_op(mut out, "%ss${oid}_r", "i64", "%ss${oid}_va", "%ss${oid}_c", sim_mba[sim_i], sv, 9521 + sim_i, seed, fn_name, rtk)
         emit_svm_acc_store(mut out, "%ss${oid}_r", "ss${oid}_sa")
         emit_svm_slot_store(mut out, "%svm_frm", n_regs, "%ss${oid}_dst", "%ss${oid}_r", "ss${oid}_sf")
         emit_svm_threaded_dispatch(mut out, "sdt_s${oid}", site_id, num_words, bc_sym, ht_sym, slot_perm, rk_mode, indbr_csv, seed, fn_name)
@@ -1424,17 +1438,25 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
     out.push("  ]")
     let s49_ops: Vec<str> = ["add", "sub", "mul", "and", "or", "xor", "shl", "lshr", "ashr"]
     let s49_phis: Vec<str> = []
+    let s49_wb = vm_derive_u64(seed, fn_name, "s49_wb") % 3
     ab_i = 0
     while ab_i < 9 {
         out.push("svm_s49_${ab_i}:")
         if ab_i == 0 {
-            emit_mba_op(mut out, "%ss49_r0", "i64", "%ss49_va", "%ss49_vb", 1, vm_derive_u64(seed, fn_name, "s49_0") % 7, 9530, seed, fn_name, rtk)
+            let v49 = if s49_wb == 0 { 7 } else { vm_derive_u64(seed, fn_name, "s49_0") % 8 }
+            emit_mba_op(mut out, "%ss49_r0", "i64", "%ss49_va", "%ss49_vb", 1, v49, 9530, seed, fn_name, rtk)
         } else if ab_i == 1 {
-            emit_mba_op(mut out, "%ss49_r1", "i64", "%ss49_va", "%ss49_vb", 2, vm_derive_u64(seed, fn_name, "s49_1") % 7, 9531, seed, fn_name, rtk)
+            let v49 = if s49_wb == 1 { 7 } else { vm_derive_u64(seed, fn_name, "s49_1") % 8 }
+            emit_mba_op(mut out, "%ss49_r1", "i64", "%ss49_va", "%ss49_vb", 2, v49, 9531, seed, fn_name, rtk)
         } else if ab_i == 2 {
-            emit_mba_op(mut out, "%ss49_r2", "i64", "%ss49_va", "%ss49_vb", 5, vm_derive_u64(seed, fn_name, "s49_2") % 3, 9532, seed, fn_name, rtk)
+            emit_mba_op(mut out, "%ss49_r2", "i64", "%ss49_va", "%ss49_vb", 5, vm_derive_u64(seed, fn_name, "s49_2") % 4, 9532, seed, fn_name, rtk)
+        } else if ab_i == 3 {
+            emit_mba_op(mut out, "%ss49_r3", "i64", "%ss49_va", "%ss49_vb", 3, vm_derive_u64(seed, fn_name, "s49_3") % 3, 9537, seed, fn_name, rtk)
+        } else if ab_i == 4 {
+            emit_mba_op(mut out, "%ss49_r4", "i64", "%ss49_va", "%ss49_vb", 4, vm_derive_u64(seed, fn_name, "s49_4") % 3, 9538, seed, fn_name, rtk)
         } else if ab_i == 5 {
-            emit_mba_op(mut out, "%ss49_r5", "i64", "%ss49_va", "%ss49_vb", 0, vm_derive_u64(seed, fn_name, "s49_5") % 7, 9533, seed, fn_name, rtk)
+            let v49 = if s49_wb == 2 { 7 } else { vm_derive_u64(seed, fn_name, "s49_5") % 8 }
+            emit_mba_op(mut out, "%ss49_r5", "i64", "%ss49_va", "%ss49_vb", 0, v49, 9533, seed, fn_name, rtk)
         } else {
             out.push("  %ss49_r${ab_i} = ${s49_ops[ab_i]} i64 %ss49_va, %ss49_vb")
         }
@@ -1462,10 +1484,12 @@ priv fn emit_stack_vm_interpreter(fn_name: str, lowered: VmLowered, seed: str, s
     out.push("    i64 2, label %svm_s50_2")
     out.push("  ]")
     let s50_mba: Vec<u64> = [1, 2, 0]
+    let s50_wb = vm_derive_u64(seed, fn_name, "s50_wb") % 3
     let s50_i: u64 = 0
     while s50_i < 3 {
         out.push("svm_s50_${s50_i}:")
-        emit_mba_op(mut out, "%ss50_r${s50_i}", "i64", "%ss50_va", "%ss50_vb", s50_mba[s50_i], vm_derive_u64(seed, fn_name, "s50_${s50_i}") % 7, 9534 + s50_i, seed, fn_name, rtk)
+        let v50 = if s50_i == s50_wb { 7 } else { vm_derive_u64(seed, fn_name, "s50_${s50_i}") % 8 }
+        emit_mba_op(mut out, "%ss50_r${s50_i}", "i64", "%ss50_va", "%ss50_vb", s50_mba[s50_i], v50, 9534 + s50_i, seed, fn_name, rtk)
         out.push("  br label %svm_s50_done")
         s50_i += 1
     }
